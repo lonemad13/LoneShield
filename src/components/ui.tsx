@@ -81,8 +81,7 @@ export function Toggle({ checked, onChange, label, disabled }: { checked: boolea
       className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 disabled:opacity-40 ${checked ? "bg-emerald-500" : "bg-slate-700"}`}
     >
       <span
-        className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200"
-        style={{ transform: `translateX(${checked ? 22 : 2}px)` }}
+        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-[left] duration-200 ${checked ? "left-[22px]" : "left-0.5"}`}
       />
     </button>
   );

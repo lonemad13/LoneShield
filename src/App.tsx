@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { api, errorText, onEvent, onTunnelStatus, type Snapshot } from "./api";
+import { api, errorText, onEvent, onMessage, onTunnelStatus, type Snapshot } from "./api";
 import { translator, type Lang } from "./i18n";
 import { Home } from "./pages/Home";
 import { Servers } from "./pages/Servers";
@@ -56,13 +56,14 @@ export default function App() {
       onTunnelStatus((tunnel) => setSnap((s) => (s ? { ...s, tunnel } : s))),
       onEvent("dataset-changed", () => void reload()),
       onEvent("profiles-changed", () => void reload()),
+      onMessage("settings-effect", (m) => toast(m, "err")),
     ];
     const timer = setInterval(() => void reload(), 15000);
     return () => {
       clearInterval(timer);
       unsubs.forEach((p) => void p.then((u) => u()));
     };
-  }, [reload]);
+  }, [reload, toast]);
 
   if (splash) {
     return (

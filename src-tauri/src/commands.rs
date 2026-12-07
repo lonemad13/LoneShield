@@ -373,29 +373,55 @@ pub async fn save_settings(ctx: Ctx<'_>, app: AppHandle, settings: Settings) -> 
         let d = ctx.data.lock().unwrap();
         (d.settings.kill_switch, d.settings.autostart)
     };
-    // Start-with-Windows: create or remove the logon task now, not at the next launch.
-    if old_autostart != settings.autostart {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let on = settings.autostart;
-        tokio::task::spawn_blocking(move || crate::system::set_autostart(on, &exe))
-            .await
-            .map_err(|e| e.to_string())??;
-    }
-    // Kill switch: applies immediately while a tunnel is up, otherwise at the next connect.
-    if old_ks != settings.kill_switch && ctx.tunnel.snapshot().state == "connected" {
-        if settings.kill_switch {
-            if let Some(bin) = tunnel::find_singbox(&ctx, &settings) {
-                tunnel::enable_kill_switch_for(&ctx, &app, bin).await;
-            }
-        } else {
-            tunnel::disable_kill_switch_now(&ctx, &app).await;
-        }
-    }
+    // Save first, so the UI gets its answer at once. The slow PowerShell steps run in the
+    // background; if one fails, the setting is reverted and the user is told why.
     {
         let mut d = ctx.data.lock().unwrap();
         d.settings = settings.clone();
     }
     ctx.save().map_err(save_err)?;
+
+    if old_autostart != settings.autostart {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let on = settings.autostart;
+        let c = ctx.clone();
+        let a = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || crate::system::set_autostart(on, &exe)).await;
+            let failure = match res {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e),
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(msg) = failure {
+                {
+                    let mut d = c.data.lock().unwrap();
+                    d.settings.autostart = !on;
+                }
+                let _ = c.save();
+                let _ = a.emit("settings-effect", format!("Start with Windows: {msg}"));
+                let _ = a.emit("profiles-changed", ());
+            }
+        });
+    }
+
+    // Kill switch applies at once while a tunnel is up, otherwise at the next connect.
+    if old_ks != settings.kill_switch && ctx.tunnel.snapshot().state == "connected" {
+        let c = ctx.clone();
+        let a = app.clone();
+        let turn_on = settings.kill_switch;
+        let bin = tunnel::find_singbox(&ctx, &settings);
+        tauri::async_runtime::spawn(async move {
+            if turn_on {
+                if let Some(bin) = bin {
+                    tunnel::enable_kill_switch_for(&c, &a, bin).await;
+                }
+            } else {
+                tunnel::disable_kill_switch_now(&c, &a).await;
+            }
+            let _ = a.emit("profiles-changed", ());
+        });
+    }
     Ok(settings)
 }
 

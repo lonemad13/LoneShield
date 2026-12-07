@@ -205,3 +205,8 @@ export function errorText(e: unknown): string {
   if (e instanceof Error) return e.message;
   return "Unexpected error";
 }
+
+/** Listens for a plain-text event payload from the backend. */
+export function onMessage(name: string, cb: (message: string) => void): Promise<UnlistenFn> {
+  return listen<string>(name, (e) => cb(e.payload));
+}

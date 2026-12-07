@@ -209,9 +209,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
                 show_main_window(tray.app_handle());
             }
         });
-    if let Some(icon) = app.default_window_icon() {
-        builder = builder.icon(icon.clone());
-    }
+    builder = builder.icon(tauri::include_image!("icons/64x64.png"));
     builder.build(app)?;
     refresh_tray(app);
     Ok(())
