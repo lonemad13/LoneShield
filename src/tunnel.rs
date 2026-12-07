@@ -864,7 +864,12 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
 }
 
 /// Finds a reachable alternate before changing the active connection, then reconnects through it.
-async fn run_auto_failover(ctx: Arc<AppCtx>, app: AppHandle, failed_profile: Option<String>) {
+fn run_auto_failover(
+    ctx: Arc<AppCtx>,
+    app: AppHandle,
+    failed_profile: Option<String>,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    Box::pin(async move {
     let results = match crate::commands::test_all_profiles_inner(&ctx).await {
         Ok(results) => results,
         Err(e) => {
@@ -900,9 +905,10 @@ async fn run_auto_failover(ctx: Arc<AppCtx>, app: AppHandle, failed_profile: Opt
     let message = format!("Server failed; switching to \"{name}\" ({delay} ms)");
     log_system(&app, &ctx, message.clone(), "warning");
     let _ = app.emit("settings-effect", message);
-    if let Err(e) = connect(ctx.clone(), app.clone()).await {
-        log_system(&app, &ctx, format!("Automatic reconnect failed: {e}"), "error");
-    }
+        if let Err(e) = connect(ctx.clone(), app.clone()).await {
+            log_system(&app, &ctx, format!("Automatic reconnect failed: {e}"), "error");
+        }
+    })
 }
 
 /// If no replacement is available, stop the unmonitored tunnel and restore normal routing.
