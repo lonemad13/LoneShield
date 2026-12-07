@@ -1,0 +1,295 @@
+//! Canonical data models shared by the parsers, the sing-box generator and the UI.
+
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Vless,
+    Vmess,
+    Trojan,
+    Shadowsocks,
+}
+
+impl Protocol {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Protocol::Vless => "vless",
+            Protocol::Vmess => "vmess",
+            Protocol::Trojan => "trojan",
+            Protocol::Shadowsocks => "shadowsocks",
+        }
+    }
+}
+
+/// Transport layer. `kind` is one of: "" / "tcp", "ws", "grpc", "httpupgrade", "http".
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Transport {
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub path: Option<String>,
+    #[serde(default)]
+    pub host: Option<String>,
+    #[serde(default)]
+    pub service_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Reality {
+    pub public_key: String,
+    #[serde(default)]
+    pub short_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Tls {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub insecure: bool,
+    #[serde(default)]
+    pub alpn: Vec<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub reality: Option<Reality>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Profile {
+    pub id: String,
+    pub name: String,
+    pub protocol: Protocol,
+    pub server: String,
+    pub port: u16,
+    #[serde(default)]
+    pub uuid: Option<String>,
+    #[serde(default)]
+    pub flow: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub transport: Transport,
+    #[serde(default)]
+    pub tls: Tls,
+    #[serde(default)]
+    pub subscription_id: Option<String>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+impl Profile {
+    /// Structural validation. Anything that passes here is still checked by `sing-box check`
+    /// before the tunnel starts.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("Name is required".into());
+        }
+        validate_host(&self.server)?;
+        if self.port == 0 {
+            return Err("Port must be between 1 and 65535".into());
+        }
+        match self.protocol {
+            Protocol::Vless | Protocol::Vmess => {
+                let uuid = self.uuid.as_deref().unwrap_or("");
+                if !is_uuid(uuid) {
+                    return Err("UUID is not valid".into());
+                }
+            }
+            Protocol::Trojan => {
+                if self.password.as_deref().unwrap_or("").is_empty() {
+                    return Err("Trojan password is required".into());
+                }
+            }
+            Protocol::Shadowsocks => {
+                if self.password.as_deref().unwrap_or("").is_empty() {
+                    return Err("Shadowsocks password is required".into());
+                }
+                if self.method.as_deref().unwrap_or("").is_empty() {
+                    return Err("Shadowsocks cipher is required".into());
+                }
+            }
+        }
+        if let Some(reality) = &self.tls.reality {
+            if reality.public_key.trim().is_empty() {
+                return Err("REALITY public key is required".into());
+            }
+        }
+        match self.transport.kind.as_str() {
+            "" | "tcp" | "ws" | "grpc" | "httpupgrade" | "http" => {}
+            other => return Err(format!("Unsupported transport: {other}")),
+        }
+        Ok(())
+    }
+}
+
+pub fn is_uuid(s: &str) -> bool {
+    let parts: Vec<&str> = s.split('-').collect();
+    let lens = [8, 4, 4, 4, 12];
+    parts.len() == 5
+        && parts
+            .iter()
+            .zip(lens)
+            .all(|(p, l)| p.len() == l && p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Accepts an IP literal or a DNS hostname (no spaces, no scheme, no path).
+pub fn validate_host(host: &str) -> Result<(), String> {
+    let h = host.trim();
+    if h.is_empty() {
+        return Err("Server address is required".into());
+    }
+    if h.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let ok = h.len() <= 253
+        && h.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        });
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("Server address is not a valid host or IP: {h}"))
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    Domain,
+    DomainSuffix,
+    Ip,
+    Cidr,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum RouteAction {
+    Direct,
+    Proxy,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomRule {
+    #[serde(default)]
+    pub id: String,
+    pub kind: RuleKind,
+    pub value: String,
+    pub action: RouteAction,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum RulePriority {
+    /// User rules are evaluated after the Iranian domain and IP rules (default).
+    AfterIran,
+    /// User rules are evaluated before the Iranian domain and IP rules.
+    BeforeIran,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsProxyType {
+    Udp,
+    Tls,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    /// Absolute path to sing-box.exe. Empty means the app-data default location.
+    #[serde(default)]
+    pub singbox_path: String,
+    /// IP of the resolver used for Iranian domains (reached on the physical NIC).
+    pub direct_dns: String,
+    /// IP of the resolver used for all other domains (reached through the proxy).
+    pub proxy_dns: String,
+    pub proxy_dns_type: DnsProxyType,
+    pub ipv6: bool,
+    pub rule_priority: RulePriority,
+    pub geoip_url: String,
+    pub geosite_url: String,
+    pub auto_update_datasets: bool,
+    pub log_level: String,
+    pub mtu: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            singbox_path: String::new(),
+            direct_dns: "223.5.5.5".into(),
+            proxy_dns: "1.1.1.1".into(),
+            proxy_dns_type: DnsProxyType::Tls,
+            ipv6: true,
+            rule_priority: RulePriority::AfterIran,
+            geoip_url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ir.srs".into(),
+            geosite_url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ir.srs".into(),
+            auto_update_datasets: true,
+            log_level: "info".into(),
+            mtu: 9000,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default)]
+    pub last_updated: Option<u64>,
+    #[serde(default)]
+    pub profile_count: usize,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Persisted {
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub subscriptions: Vec<Subscription>,
+    #[serde(default)]
+    pub rules: Vec<CustomRule>,
+    #[serde(default)]
+    pub settings: Settings,
+    #[serde(default)]
+    pub active_profile_id: Option<String>,
+}
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn new_id() -> String {
+    let bytes: [u8; 16] = rand::random();
+    hex::encode(bytes)
+}

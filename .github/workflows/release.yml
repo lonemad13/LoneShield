@@ -1,0 +1,53 @@
+name: Release
+
+# Pushing a tag such as v0.1.0 builds the installers and publishes them as a GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Check version matches tag
+        run: node scripts/check-version.mjs
+
+      - name: Fetch sing-box core
+        shell: pwsh
+        run: ./scripts/fetch-singbox.ps1
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build and publish release
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: v__VERSION__
+          releaseName: "SmartRoute v__VERSION__"
+          releaseBody: |
+            Windows installers for SmartRoute. Run as administrator (TUN mode needs it).
+            Windows installer: SmartRoute_x.y.z_x64-setup.exe (NSIS) or the .msi.
+          releaseDraft: false
+          prerelease: false

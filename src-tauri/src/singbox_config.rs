@@ -1,0 +1,392 @@
+//! Pure sing-box configuration generator (targets the sing-box 1.14 schema).
+//! No I/O happens here: the caller supplies dataset paths, the Clash API port and secret.
+//!
+//! Route order (first match wins):
+//!   sniff → hijack DNS → private IPs → [user rules if BeforeIran] → Iranian domains →
+//!   Iranian IPs → [user rules if AfterIran] → final = proxy
+
+use crate::model::{CustomRule, Profile, Protocol, RouteAction, RulePriority, RuleKind, Settings, DnsProxyType, Tls, Transport};
+use serde_json::{json, Map, Value};
+use std::net::IpAddr;
+
+pub const TUN_NAME: &str = "SmartRoute";
+pub const PROXY_TAG: &str = "proxy";
+pub const DIRECT_TAG: &str = "direct";
+pub const DNS_DIRECT: &str = "dns-direct";
+pub const DNS_PROXY: &str = "dns-proxy";
+pub const RULESET_GEOIP_IR: &str = "geoip-ir";
+pub const RULESET_GEOSITE_IR: &str = "geosite-ir";
+
+pub struct GenInput<'a> {
+    pub profile: &'a Profile,
+    pub settings: &'a Settings,
+    pub rules: &'a [CustomRule],
+    pub geoip_path: &'a str,
+    pub geosite_path: &'a str,
+    pub cache_path: &'a str,
+    pub clash_port: u16,
+    pub clash_secret: &'a str,
+}
+
+pub fn build_config(i: &GenInput) -> Result<Value, String> {
+    i.profile.validate()?;
+    let s = i.settings;
+    validate_settings(s)?;
+    if !matches!(s.log_level.as_str(), "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "panic") {
+        return Err("Invalid log level".into());
+    }
+
+    let mut dns_rules = Vec::new();
+    // The proxy server's own hostname must be resolved directly, otherwise resolving the
+    // tunnel endpoint would itself go through the tunnel.
+    if i.profile.server.parse::<IpAddr>().is_err() {
+        dns_rules.push(json!({
+            "domain": [i.profile.server.to_lowercase()],
+            "action": "route",
+            "server": DNS_DIRECT
+        }));
+    }
+    dns_rules.push(json!({
+        "rule_set": [RULESET_GEOSITE_IR],
+        "action": "route",
+        "server": DNS_DIRECT
+    }));
+
+    let dns = json!({
+        "servers": dns_servers(s),
+        "rules": dns_rules,
+        "final": DNS_PROXY,
+        "strategy": if s.ipv6 { "prefer_ipv4" } else { "ipv4_only" }
+    });
+
+    let mut addresses = vec!["172.19.0.1/30".to_string()];
+    if s.ipv6 {
+        addresses.push("fdfe:dcba:9876::1/126".to_string());
+    }
+    let tun = json!({
+        "type": "tun",
+        "tag": "tun-in",
+        "interface_name": TUN_NAME,
+        "address": addresses,
+        "mtu": s.mtu,
+        "auto_route": true,
+        "strict_route": true,
+        "stack": "mixed"
+    });
+
+    let iran_rules = vec![
+        json!({ "rule_set": [RULESET_GEOSITE_IR], "outbound": DIRECT_TAG }),
+        json!({ "rule_set": [RULESET_GEOIP_IR], "outbound": DIRECT_TAG }),
+    ];
+    let custom_rules: Vec<Value> = i
+        .rules
+        .iter()
+        .filter(|r| r.enabled)
+        .map(custom_rule_json)
+        .collect::<Result<_, _>>()?;
+
+    let mut route_rules = vec![
+        json!({ "action": "sniff" }),
+        json!({ "protocol": "dns", "action": "hijack-dns" }),
+        json!({ "ip_is_private": true, "outbound": DIRECT_TAG }),
+    ];
+    match s.rule_priority {
+        RulePriority::AfterIran => {
+            route_rules.extend(iran_rules);
+            route_rules.extend(custom_rules);
+        }
+        RulePriority::BeforeIran => {
+            route_rules.extend(custom_rules);
+            route_rules.extend(iran_rules);
+        }
+    }
+
+    let route = json!({
+        "auto_detect_interface": true,
+        "default_domain_resolver": DNS_DIRECT,
+        "rule_set": [
+            { "type": "local", "tag": RULESET_GEOIP_IR, "format": "binary", "path": i.geoip_path },
+            { "type": "local", "tag": RULESET_GEOSITE_IR, "format": "binary", "path": i.geosite_path }
+        ],
+        "rules": route_rules,
+        "final": PROXY_TAG
+    });
+
+    let config = json!({
+        "log": { "level": s.log_level, "timestamp": true },
+        "dns": dns,
+        "inbounds": [tun],
+        "outbounds": [proxy_outbound(i.profile), { "type": "direct", "tag": DIRECT_TAG }],
+        "route": route,
+        "experimental": {
+            "cache_file": { "enabled": true, "path": i.cache_path },
+            "clash_api": {
+                "external_controller": format!("127.0.0.1:{}", i.clash_port),
+                "secret": i.clash_secret
+            }
+        }
+    });
+    Ok(config)
+}
+
+pub fn validate_settings(s: &Settings) -> Result<(), String> {
+    s.direct_dns
+        .parse::<IpAddr>()
+        .map_err(|_| "Direct DNS must be an IP address".to_string())?;
+    s.proxy_dns
+        .parse::<IpAddr>()
+        .map_err(|_| "Proxy DNS must be an IP address".to_string())?;
+    if !(1280..=9000).contains(&s.mtu) {
+        return Err("MTU must be between 1280 and 9000".into());
+    }
+    Ok(())
+}
+
+fn dns_servers(s: &Settings) -> Value {
+    let proxy = match s.proxy_dns_type {
+        DnsProxyType::Udp => json!({
+            "type": "udp", "tag": DNS_PROXY, "server": s.proxy_dns, "detour": PROXY_TAG
+        }),
+        DnsProxyType::Tls => json!({
+            "type": "tls", "tag": DNS_PROXY, "server": s.proxy_dns, "server_port": 853, "detour": PROXY_TAG
+        }),
+    };
+    json!([
+        { "type": "udp", "tag": DNS_DIRECT, "server": s.direct_dns },
+        proxy
+    ])
+}
+
+fn custom_rule_json(r: &CustomRule) -> Result<Value, String> {
+    let outbound = match r.action {
+        RouteAction::Direct => DIRECT_TAG,
+        RouteAction::Proxy => PROXY_TAG,
+    };
+    let value = r.value.trim();
+    let obj = match r.kind {
+        RuleKind::Domain => json!({ "domain": [value.to_lowercase()] }),
+        RuleKind::DomainSuffix => json!({ "domain_suffix": [value.trim_start_matches('.').to_lowercase()] }),
+        RuleKind::Ip => {
+            let ip: IpAddr = value.parse().map_err(|_| format!("Invalid IP address: {value}"))?;
+            let prefix = if ip.is_ipv4() { 32 } else { 128 };
+            json!({ "ip_cidr": [format!("{ip}/{prefix}")] })
+        }
+        RuleKind::Cidr => json!({ "ip_cidr": [value] }),
+    };
+    let mut obj = obj;
+    obj.as_object_mut().unwrap().insert("outbound".into(), json!(outbound));
+    Ok(obj)
+}
+
+fn proxy_outbound(p: &Profile) -> Value {
+    let mut o = Map::new();
+    o.insert("tag".into(), json!(PROXY_TAG));
+    o.insert("type".into(), json!(p.protocol.as_str()));
+    o.insert("server".into(), json!(p.server));
+    o.insert("server_port".into(), json!(p.port));
+    match p.protocol {
+        Protocol::Vless => {
+            o.insert("uuid".into(), json!(p.uuid.clone().unwrap_or_default()));
+            if let Some(flow) = p.flow.as_ref().filter(|f| !f.is_empty()) {
+                o.insert("flow".into(), json!(flow));
+            }
+        }
+        Protocol::Vmess => {
+            o.insert("uuid".into(), json!(p.uuid.clone().unwrap_or_default()));
+            o.insert("security".into(), json!(p.method.clone().unwrap_or_else(|| "auto".into())));
+        }
+        Protocol::Trojan => {
+            o.insert("password".into(), json!(p.password.clone().unwrap_or_default()));
+        }
+        Protocol::Shadowsocks => {
+            o.insert("method".into(), json!(p.method.clone().unwrap_or_default()));
+            o.insert("password".into(), json!(p.password.clone().unwrap_or_default()));
+        }
+    }
+    if p.tls.enabled && p.protocol != Protocol::Shadowsocks {
+        o.insert("tls".into(), tls_json(&p.tls, &p.server));
+    }
+    if p.protocol != Protocol::Shadowsocks {
+        if let Some(t) = transport_json(&p.transport) {
+            o.insert("transport".into(), t);
+        }
+    }
+    Value::Object(o)
+}
+
+fn tls_json(tls: &Tls, server: &str) -> Value {
+    let mut t = Map::new();
+    t.insert("enabled".into(), json!(true));
+    let sni = tls
+        .server_name
+        .clone()
+        .filter(|s| !s.is_empty())
+        .or_else(|| if server.parse::<IpAddr>().is_err() { Some(server.to_string()) } else { None });
+    if let Some(sni) = sni {
+        t.insert("server_name".into(), json!(sni));
+    }
+    if tls.insecure {
+        t.insert("insecure".into(), json!(true));
+    }
+    if !tls.alpn.is_empty() {
+        t.insert("alpn".into(), json!(tls.alpn));
+    }
+    if tls.fingerprint.is_some() || tls.reality.is_some() {
+        t.insert(
+            "utls".into(),
+            json!({ "enabled": true, "fingerprint": tls.fingerprint.clone().unwrap_or_else(|| "chrome".into()) }),
+        );
+    }
+    if let Some(r) = &tls.reality {
+        let mut reality = Map::new();
+        reality.insert("enabled".into(), json!(true));
+        reality.insert("public_key".into(), json!(r.public_key));
+        if let Some(sid) = r.short_id.as_ref().filter(|s| !s.is_empty()) {
+            reality.insert("short_id".into(), json!(sid));
+        }
+        t.insert("reality".into(), Value::Object(reality));
+    }
+    Value::Object(t)
+}
+
+fn transport_json(t: &Transport) -> Option<Value> {
+    match t.kind.as_str() {
+        "ws" => {
+            let mut v = json!({ "type": "ws", "path": t.path.clone().unwrap_or_else(|| "/".into()) });
+            if let Some(host) = t.host.as_ref().filter(|h| !h.is_empty()) {
+                v["headers"] = json!({ "Host": host });
+            }
+            Some(v)
+        }
+        "grpc" => Some(json!({ "type": "grpc", "service_name": t.service_name.clone().unwrap_or_default() })),
+        "httpupgrade" => {
+            let mut v = json!({ "type": "httpupgrade", "path": t.path.clone().unwrap_or_else(|| "/".into()) });
+            if let Some(host) = t.host.as_ref().filter(|h| !h.is_empty()) {
+                v["host"] = json!(host);
+            }
+            Some(v)
+        }
+        "http" => {
+            let mut v = json!({ "type": "http", "path": t.path.clone().unwrap_or_else(|| "/".into()) });
+            if let Some(host) = t.host.as_ref().filter(|h| !h.is_empty()) {
+                v["host"] = json!([host]);
+            }
+            Some(v)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{new_id, Protocol, Settings, Transport};
+
+    fn sample_profile(server: &str) -> Profile {
+        Profile {
+            id: new_id(),
+            name: "t".into(),
+            protocol: Protocol::Vless,
+            server: server.into(),
+            port: 443,
+            uuid: Some("11111111-2222-3333-4444-555555555555".into()),
+            flow: None,
+            password: None,
+            method: None,
+            transport: Transport { kind: "ws".into(), path: Some("/ws".into()), host: Some("h.example.com".into()), service_name: None },
+            tls: Tls { enabled: true, server_name: Some("h.example.com".into()), ..Default::default() },
+            subscription_id: None,
+            created_at: 0,
+        }
+    }
+
+    fn gen(profile: &Profile, settings: &Settings, rules: &[CustomRule]) -> Value {
+        build_config(&GenInput {
+            profile,
+            settings,
+            rules,
+            geoip_path: "C:/x/geoip-ir.srs",
+            geosite_path: "C:/x/geosite-ir.srs",
+            cache_path: "C:/x/cache.db",
+            clash_port: 19090,
+            clash_secret: "s",
+        })
+        .unwrap()
+    }
+
+    fn rule(kind: RuleKind, value: &str, action: RouteAction) -> CustomRule {
+        CustomRule { id: new_id(), kind, value: value.into(), action, enabled: true }
+    }
+
+    #[test]
+    fn default_order_puts_iran_before_custom_and_final_is_proxy() {
+        let p = sample_profile("example.com");
+        let rules = vec![rule(RuleKind::DomainSuffix, "corp.example", RouteAction::Direct)];
+        let cfg = gen(&p, &Settings::default(), &rules);
+        let r = cfg["route"]["rules"].as_array().unwrap();
+        let idx = |pred: &dyn Fn(&Value) -> bool| r.iter().position(|x| pred(x)).unwrap();
+        let private = idx(&|x| x.get("ip_is_private").is_some());
+        let geosite = idx(&|x| x.get("rule_set").map(|v| v[0] == RULESET_GEOSITE_IR).unwrap_or(false));
+        let custom = idx(&|x| x.get("domain_suffix").is_some());
+        assert!(private < geosite && geosite < custom);
+        assert_eq!(cfg["route"]["final"], PROXY_TAG);
+    }
+
+    #[test]
+    fn before_iran_moves_custom_rules_first() {
+        let p = sample_profile("example.com");
+        let mut s = Settings::default();
+        s.rule_priority = RulePriority::BeforeIran;
+        let rules = vec![rule(RuleKind::Domain, "a.example", RouteAction::Proxy)];
+        let cfg = gen(&p, &s, &rules);
+        let r = cfg["route"]["rules"].as_array().unwrap();
+        let custom = r.iter().position(|x| x.get("domain").is_some()).unwrap();
+        let geosite = r.iter().position(|x| x.get("rule_set").is_some()).unwrap();
+        assert!(custom < geosite);
+    }
+
+    #[test]
+    fn hostname_server_resolved_directly() {
+        let cfg = gen(&sample_profile("proxy.example.com"), &Settings::default(), &[]);
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| r["domain"][0] == "proxy.example.com" && r["server"] == DNS_DIRECT));
+    }
+
+    #[test]
+    fn ip_custom_rule_becomes_host_cidr() {
+        let cfg = gen(&sample_profile("1.2.3.4"), &Settings::default(), &[rule(RuleKind::Ip, "8.8.8.8", RouteAction::Proxy)]);
+        let r = cfg["route"]["rules"].as_array().unwrap();
+        assert!(r.iter().any(|x| x["ip_cidr"][0] == "8.8.8.8/32" && x["outbound"] == PROXY_TAG));
+    }
+
+    #[test]
+    fn disabled_rules_are_skipped_and_ipv4_only_drops_v6() {
+        let mut s = Settings::default();
+        s.ipv6 = false;
+        let mut r = rule(RuleKind::Domain, "x.example", RouteAction::Direct);
+        r.enabled = false;
+        let cfg = gen(&sample_profile("1.2.3.4"), &s, &[r]);
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(!rules.iter().any(|x| x.get("domain").is_some()));
+        assert_eq!(cfg["inbounds"][0]["address"].as_array().unwrap().len(), 1);
+        assert_eq!(cfg["dns"]["strategy"], "ipv4_only");
+    }
+
+    #[test]
+    fn invalid_dns_ip_is_rejected() {
+        let mut s = Settings::default();
+        s.direct_dns = "dns.example.com".into();
+        let p = sample_profile("1.2.3.4");
+        let res = build_config(&GenInput {
+            profile: &p,
+            settings: &s,
+            rules: &[],
+            geoip_path: "a",
+            geosite_path: "b",
+            cache_path: "c",
+            clash_port: 1,
+            clash_secret: "s",
+        });
+        assert!(res.is_err());
+    }
+}
