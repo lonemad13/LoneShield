@@ -1,6 +1,6 @@
 [package]
 name = "smartroute"
-version = "0.1.0"
+version = "0.1.1"
 description = "SmartRoute - smart Iranian-direct proxy manager built on sing-box"
 edition = "2021"
 rust-version = "1.77"

@@ -71,10 +71,25 @@ async fn dataset_auto_update(ctx: Arc<AppCtx>, app: AppHandle) {
     }
 }
 
+/// Appends one timestamped line to `%APPDATA%\com.smartroute.desktop\startup.log`. Used before the
+/// Tauri runtime starts, so a failure at launch leaves a trace even in the no-console release build.
+pub fn startup_log(message: &str) {
+    let Ok(appdata) = std::env::var("APPDATA") else { return };
+    let dir = PathBuf::from(appdata).join("com.smartroute.desktop");
+    let _ = std::fs::create_dir_all(&dir);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("startup.log")) {
+        let _ = writeln!(f, "{} {}", model::now_ms(), message);
+    }
+}
+
 pub fn run() {
+    startup_log("run(): building Tauri app");
     let app = tauri::Builder::default()
         .setup(|app| {
+            startup_log("setup(): start");
             let app_data = app.path().app_data_dir()?;
+            startup_log("setup(): app data dir resolved");
             let resource_dir = app.path().resource_dir().ok();
             let runtime = app_data.join("runtime");
             std::fs::create_dir_all(&runtime)?;
@@ -136,6 +151,7 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building SmartRoute");
 
+    startup_log("Tauri app built; entering event loop");
     app.run(|app_handle, event| {
         // Window closed or app quitting: restore the network before the process exits.
         if let RunEvent::Exit = event {
