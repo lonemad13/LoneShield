@@ -1,0 +1,28 @@
+name: Native (CPUI)
+
+# Builds the CPUI shell in native/. Runs on pushes to the cpui-native branch and by hand.
+on:
+  push:
+    branches: [cpui-native]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: native -> target
+      - name: Build native shell
+        run: cargo build --release --manifest-path native/Cargo.toml
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: routex-native
+          path: native/target/release/routex-native.exe
+          if-no-files-found: error
