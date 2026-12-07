@@ -9,6 +9,6 @@ Invoke-WebRequest -Uri $url -OutFile $zip
 if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
 Expand-Archive -Path $zip -DestinationPath $extract -Force
 $dir = Get-ChildItem $extract -Directory | Select-Object -First 1
-New-Item -ItemType Directory -Force -Path "resources/bin" | Out-Null
-Copy-Item -Path (Join-Path $dir.FullName "*") -Destination "resources/bin" -Force
-& "resources/bin/sing-box.exe" version
+New-Item -ItemType Directory -Force -Path "src-tauri/resources/bin" | Out-Null
+Copy-Item -Path (Join-Path $dir.FullName "*") -Destination "src-tauri/resources/bin" -Force
+& "src-tauri/resources/bin/sing-box.exe" version

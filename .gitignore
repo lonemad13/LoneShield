@@ -2,6 +2,6 @@ node_modules/
 dist/
 src-tauri/target/
 src-tauri/gen/
-resources/bin/*.exe
-resources/bin/*.dll
+src-tauri/resources/bin/*.exe
+src-tauri/resources/bin/*.dll
 *.log

@@ -63,7 +63,7 @@ Full design: [ARCHITECTURE.md](ARCHITECTURE.md).
 Requirements: Node.js 20+, Rust stable (MSVC toolchain), Visual Studio Build Tools with the C++ workload.
 
 ```powershell
-# 1. Put sing-box in resources/bin (same script CI uses)
+# 1. Put sing-box in src-tauri/resources/bin (same script CI uses)
 pwsh ./scripts/fetch-singbox.ps1
 # 2. Frontend + backend
 npm ci
@@ -147,7 +147,7 @@ sing-box is licensed under GPL-3.0; its licence file is included in the installe
 نیازمندی‌ها: Node.js نسخه ۲۰ به بالا، Rust نسخه stable (toolchain مربوط به MSVC)، و Visual Studio Build Tools با بخش C++.
 
 ```powershell
-# ۱. قرار دادن sing-box در resources/bin (همان اسکریپتی که CI استفاده می‌کند)
+# ۱. قرار دادن sing-box در src-tauri/resources/bin (همان اسکریپتی که CI استفاده می‌کند)
 pwsh ./scripts/fetch-singbox.ps1
 # ۲. فرانت‌اند و بک‌اند
 npm ci
