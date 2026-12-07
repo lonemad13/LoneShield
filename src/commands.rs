@@ -355,9 +355,9 @@ pub async fn save_settings(ctx: Ctx<'_>, app: AppHandle, settings: Settings) -> 
     if !settings.geoip_url.trim().starts_with("http") || !settings.geosite_url.trim().starts_with("http") {
         return Err("Dataset URLs must start with http:// or https://".into());
     }
-    let (old_ks, old_autostart) = {
+    let (old_ks, old_autostart, old_language) = {
         let d = ctx.data.lock().unwrap();
-        (d.settings.kill_switch, d.settings.autostart)
+        (d.settings.kill_switch, d.settings.autostart, d.settings.language.clone())
     };
     // Save first, so the UI gets its answer at once. The slow PowerShell steps run in the
     // background; if one fails, the setting is reverted and the user is told why.
@@ -407,6 +407,9 @@ pub async fn save_settings(ctx: Ctx<'_>, app: AppHandle, settings: Settings) -> 
             }
             let _ = a.emit("profiles-changed", ());
         });
+    }
+    if old_language != settings.language {
+        let _ = app.emit("profiles-changed", ());
     }
     Ok(settings)
 }

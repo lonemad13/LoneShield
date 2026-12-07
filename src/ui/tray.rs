@@ -2,6 +2,7 @@
 //! through a channel plus `Waker`, as the CPUI `App::update` documentation describes.
 
 use super::Snap;
+use super::i18n::tr;
 use cpui::Waker;
 use std::sync::mpsc::Sender;
 use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -73,9 +74,9 @@ impl Tray {
     /// Rebuilds the menu from the current servers and tunnel state.
     pub fn refresh(&self, snap: &Snap) {
         let running = snap.running();
-        let show = MenuItem::with_id("show", "Show LoneShield", true, None);
-        let toggle = MenuItem::with_id("toggle", if running { "Disconnect" } else { "Connect" }, true, None);
-        let quit = MenuItem::with_id("quit", "Quit LoneShield", true, None);
+        let show = MenuItem::with_id("show", tr("Show LoneShield"), true, None);
+        let toggle = MenuItem::with_id("toggle", if running { tr("Disconnect") } else { tr("Connect") }, true, None);
+        let quit = MenuItem::with_id("quit", tr("Quit LoneShield"), true, None);
         let separator = PredefinedMenuItem::separator();
 
         let checks: Vec<CheckMenuItem> = snap
@@ -91,33 +92,33 @@ impl Tray {
                 )
             })
             .collect();
-        let empty = MenuItem::with_id("none", "No servers yet", false, None);
+        let empty = MenuItem::with_id("none", tr("No servers yet"), false, None);
         let items: Vec<&dyn IsMenuItem> = if checks.is_empty() {
             vec![&empty]
         } else {
             checks.iter().map(|c| c as &dyn IsMenuItem).collect()
         };
-        let label = if running { "Server (disconnect to change)" } else { "Switch server" };
+        let label = if running { tr("Server (disconnect to change)") } else { tr("Switch server") };
         let Ok(servers) = Submenu::with_items(label, true, &items) else { return };
         let current = snap.settings.mode;
         let modes = [
-            ("mode:vpn", "VPN mode", crate::model::Mode::Vpn),
-            ("mode:gaming", "Gaming mode", crate::model::Mode::Gaming),
-            ("mode:proxy", "Proxy mode", crate::model::Mode::Proxy),
+            ("mode:vpn", tr("VPN mode"), crate::model::Mode::Vpn),
+            ("mode:gaming", tr("Gaming mode"), crate::model::Mode::Gaming),
+            ("mode:proxy", tr("Proxy mode"), crate::model::Mode::Proxy),
         ];
         let mode_items: Vec<CheckMenuItem> = modes
             .iter()
             .map(|(id, text, m)| CheckMenuItem::with_id(*id, *text, !running, current == *m, None))
             .collect();
         let mode_refs: Vec<&dyn IsMenuItem> = mode_items.iter().map(|c| c as &dyn IsMenuItem).collect();
-        let Ok(mode_menu) = Submenu::with_items("Mode", true, &mode_refs) else { return };
+        let Ok(mode_menu) = Submenu::with_items(tr("Mode"), true, &mode_refs) else { return };
         let Ok(menu) = Menu::with_items(&[&show, &toggle, &mode_menu, &servers, &separator, &quit]) else { return };
         let _ = self.icon.set_menu(Some(Box::new(menu)));
         let tip = match snap.tunnel.state.as_str() {
-            "connected" => "LoneShield: connected",
-            "starting" => "LoneShield: connecting…",
-            "error" => "LoneShield: error",
-            _ => "LoneShield: disconnected",
+            "connected" => tr("LoneShield: connected"),
+            "starting" => tr("LoneShield: connecting…"),
+            "error" => tr("LoneShield: error"),
+            _ => tr("LoneShield: disconnected"),
         };
         let _ = self.icon.set_tooltip(Some(tip));
     }

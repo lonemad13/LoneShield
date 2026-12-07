@@ -49,6 +49,8 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 - DNS: Iranian domains use a direct resolver, others a resolver reached through the proxy.
 - Kill switch (opt-in): blocks traffic outside the tunnel while connected; firewall defaults are restored on disconnect and after a crash.
 - Start with Windows (elevated, minimised to the tray), tray menu with connect/disconnect and server switching.
+- Choose English or Persian in Settings. Persian localizes the interface and framework controls, right-aligns Persian text and moves navigation to the right.
+- Automatic failover: after repeated connection checks fail, LoneShield tests saved servers and reconnects through the fastest working one.
 - Iranian rule-sets from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), validated before use, with the previous set kept as a fallback and a daily update.
 - Stored credentials encrypted with Windows DPAPI. Crash recovery removes leftover routes and processes.
 - Update check against GitHub Releases, with **Update now** (downloads, installs in place and restarts) and an optional automatic update at start-up while disconnected.
@@ -72,7 +74,7 @@ Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools wit
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
-makensis /DVERSION=1.0.0 installer\loneshield.nsi  # dist\LoneShield_1.0.0_x64-setup.exe
+makensis /DVERSION=1.1.0 installer\loneshield.nsi  # dist\LoneShield_1.1.0_x64-setup.exe
 ```
 
 `cargo test` needs an elevated terminal, because the binary carries the administrator manifest.
@@ -133,6 +135,8 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 - DNS: دامنه‌های ایرانی با resolver مستقیم و بقیه با resolver از طریق پروکسی.
 - کیل‌سوئیچ (اختیاری): وقتی متصلید، ترافیک خارج از تونل بلاک می‌شود؛ تنظیمات فایروال هنگام قطع اتصال و بعد از کرش برگردانده می‌شود.
 - اجرا با ویندوز (با دسترسی ادمین و کوچک‌شده در تری)، و منوی تری برای اتصال، قطع و تغییر سرور.
+- انتخاب زبان English یا فارسی از تنظیمات؛ رابط فارسی با متن راست‌چین و نوار کناری در سمت راست نمایش داده می‌شود.
+- تعویض خودکار سرور: پس از چند بررسی ناموفق، سرورهای ذخیره‌شده را می‌سنجد و با سریع‌ترین سرور سالم دوباره وصل می‌شود.
 - قوانین ایرانی از [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) که قبل از استفاده اعتبارسنجی می‌شوند، با نسخه پشتیبان و بروزرسانی روزانه.
 - اطلاعات ورود سرورها با DPAPI ویندوز رمزنگاری می‌شوند. بعد از کرش، مسیرها و پروسه‌های باقیمانده پاک می‌شوند.
 - بررسی نسخه جدید از Releases گیت‌هاب، با دکمه **Update now** (دانلود، نصب روی همان نسخه و اجرای دوباره) و آپدیت خودکار اختیاری هنگام اجرا وقتی متصل نیستید.
@@ -156,7 +160,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
-makensis /DVERSION=1.0.0 installer\loneshield.nsi  # dist\LoneShield_1.0.0_x64-setup.exe
+makensis /DVERSION=1.1.0 installer\loneshield.nsi  # dist\LoneShield_1.1.0_x64-setup.exe
 ```
 
 اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد.

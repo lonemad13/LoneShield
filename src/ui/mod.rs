@@ -2,6 +2,7 @@
 //! reports back through a channel plus a `Waker` (CPUI guide, section 8).
 
 mod pages;
+mod i18n;
 mod splash;
 mod tray;
 
@@ -698,10 +699,13 @@ fn render_png_sized(app: &mut LoneShield, file: &std::path::Path, height: f32) -
 
 impl App for LoneShield {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        let language = self.ctx.data.lock().unwrap().settings.language.clone();
+        i18n::set_language(&language);
+        ui.set_locale(i18n::framework_locale(&language));
         for (text, kind) in std::mem::take(&mut self.toasts) {
             match kind {
-                ToastKind::Ok => ui.toast(text).success(),
-                ToastKind::Err => ui.toast(text).danger(),
+                ToastKind::Ok => ui.toast(i18n::tr_dynamic(&text)).success(),
+                ToastKind::Err => ui.toast(i18n::tr_dynamic(&text)).danger(),
             };
         }
         if self.splash_page(ui) {
@@ -714,14 +718,25 @@ impl App for LoneShield {
             ui.request_repaint_after(std::time::Duration::from_secs(1));
         }
         ui.row().fill().items_stretch().children(|ui| {
-            self.sidebar(ui, &snap);
-            ui.column().fill().children(|ui| match self.page {
-                Page::Dashboard => self.dashboard(ui, &snap),
-                Page::Servers => self.servers(ui, &snap),
-                Page::Rules => self.rules(ui, &snap),
-                Page::Logs => self.logs_page(ui, &snap),
-                Page::Settings => self.settings_page(ui, &snap),
-            });
+            if snap.settings.language == "fa" {
+                ui.column().fill().children(|ui| match self.page {
+                    Page::Dashboard => self.dashboard(ui, &snap),
+                    Page::Servers => self.servers(ui, &snap),
+                    Page::Rules => self.rules(ui, &snap),
+                    Page::Logs => self.logs_page(ui, &snap),
+                    Page::Settings => self.settings_page(ui, &snap),
+                });
+                self.sidebar(ui, &snap);
+            } else {
+                self.sidebar(ui, &snap);
+                ui.column().fill().children(|ui| match self.page {
+                    Page::Dashboard => self.dashboard(ui, &snap),
+                    Page::Servers => self.servers(ui, &snap),
+                    Page::Rules => self.rules(ui, &snap),
+                    Page::Logs => self.logs_page(ui, &snap),
+                    Page::Settings => self.settings_page(ui, &snap),
+                });
+            }
         });
         if !self.toasts.is_empty() {
             // A page action queued a message; show it on the next frame.
@@ -735,6 +750,8 @@ impl App for LoneShield {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
+        let language = self.ctx.data.lock().unwrap().settings.language.clone();
+        i18n::set_language(&language);
         if self.waker.is_none() {
             let w = app.waker();
             self.bus.set_waker(w.clone());

@@ -272,6 +272,9 @@ pub struct Settings {
     pub autostart: bool,
     /// UI language: "fa" or "en".
     pub language: String,
+    /// Automatically switch to the fastest reachable profile when the active relay fails.
+    #[serde(default = "default_true")]
+    pub auto_failover: bool,
     /// How traffic is captured: system-wide TUN (VPN, Gaming) or a local proxy only.
     pub mode: Mode,
     /// Gaming mode: programs (exe names) that bypass LoneShield completely.
@@ -299,6 +302,7 @@ impl Default for Settings {
             kill_switch: false,
             autostart: false,
             language: "en".into(),
+            auto_failover: true,
             mode: Mode::Vpn,
             games: Vec::new(),
             proxy_port: 10808,

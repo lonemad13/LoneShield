@@ -599,6 +599,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
     let mut direct = (0u64, 0u64);
     let mut proxied = (0u64, 0u64);
     let mut ticks: u64 = 0;
+    let mut failed_probes: u8 = 0;
     let mut apps: HashMap<String, AppAcc> = HashMap::new();
     let mut prev_split: ((u64, u64), (u64, u64)) = ((0, 0), (0, 0));
 
@@ -637,6 +638,14 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                 teardown(&ctx, false).await;
                 emit_status(&app, &ctx);
                 crate::refresh_tray(&app);
+                if ctx.data.lock().unwrap().settings.auto_failover {
+                    let failover_ctx = ctx.clone();
+                    let failover_app = app.clone();
+                    let failed_profile = ctx.tunnel.snapshot().profile_id;
+                    tokio::spawn(async move {
+                        run_auto_failover(failover_ctx, failover_app, failed_profile).await;
+                    });
+                }
             }
             break;
         }
@@ -765,6 +774,12 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                 &format!("/proxies/{}/delay?url={}&timeout=5000", crate::singbox_config::PROXY_TAG, LATENCY_URL),
             )
             .await;
+            let healthy = lat.as_ref().ok().and_then(|x| x.get("delay")).and_then(|d| d.as_u64()).is_some();
+            if healthy {
+                failed_probes = 0;
+            } else {
+                failed_probes = failed_probes.saturating_add(1);
+            }
             ctx.tunnel.set_state(|s| match lat.as_ref().ok().and_then(|x| x.get("delay")).and_then(|d| d.as_u64()) {
                 Some(ms) => {
                     s.latency_ms = Some(ms);
@@ -775,6 +790,15 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                     s.latency_error = Some("Latency probe failed".into());
                 }
             });
+            if failed_probes >= 2 && ctx.data.lock().unwrap().settings.auto_failover {
+                let active_id = ctx.tunnel.snapshot().profile_id;
+                let failover_ctx = ctx.clone();
+                let failover_app = app.clone();
+                tokio::spawn(async move {
+                    run_auto_failover(failover_ctx, failover_app, active_id).await;
+                });
+                break;
+            }
         }
 
         {
@@ -837,6 +861,62 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
         emit_status(&app, &ctx);
         emit_logs(&app);
     }
+}
+
+/// Finds a reachable alternate before changing the active connection, then reconnects through it.
+async fn run_auto_failover(ctx: Arc<AppCtx>, app: AppHandle, failed_profile: Option<String>) {
+    let results = match crate::commands::test_all_profiles_inner(&ctx).await {
+        Ok(results) => results,
+        Err(e) => {
+            finish_failed_failover(&ctx, &app, format!("Automatic failover could not test servers: {e}")).await;
+            return;
+        }
+    };
+    let candidate = results
+        .into_iter()
+        .filter(|r| Some(r.profile_id.as_str()) != failed_profile.as_deref())
+        .filter_map(|r| r.latency_ms.map(|ms| (r.profile_id, ms)))
+        .min_by_key(|(_, ms)| *ms);
+    let Some((profile_id, delay)) = candidate else {
+        finish_failed_failover(&ctx, &app, "Automatic failover found no other reachable server".into()).await;
+        return;
+    };
+    if let Err(e) = disconnect(ctx.clone(), app.clone()).await {
+        log_system(&app, &ctx, format!("Automatic failover could not stop the current connection: {e}"), "error");
+        return;
+    }
+    {
+        let mut data = ctx.data.lock().unwrap();
+        if !data.profiles.iter().any(|p| p.id == profile_id) {
+            return;
+        }
+        data.active_profile_id = Some(profile_id.clone());
+    }
+    if let Err(e) = ctx.save() {
+        log_system(&app, &ctx, format!("Automatic failover could not save the selected server: {e}"), "error");
+        return;
+    }
+    let name = ctx.data.lock().unwrap().profiles.iter().find(|p| p.id == profile_id).map(|p| p.name.clone()).unwrap_or_default();
+    let message = format!("Server failed; switching to \"{name}\" ({delay} ms)");
+    log_system(&app, &ctx, message.clone(), "warning");
+    let _ = app.emit("settings-effect", message);
+    if let Err(e) = connect(ctx.clone(), app.clone()).await {
+        log_system(&app, &ctx, format!("Automatic reconnect failed: {e}"), "error");
+    }
+}
+
+/// If no replacement is available, stop the unmonitored tunnel and restore normal routing.
+async fn finish_failed_failover(ctx: &Arc<AppCtx>, app: &AppHandle, message: String) {
+    let _ = disconnect(ctx.clone(), app.clone()).await;
+    ctx.tunnel.set_state(|s| {
+        s.state = "error".into();
+        s.error = Some(message.clone());
+        s.upload_speed = 0;
+        s.download_speed = 0;
+    });
+    emit_status(app, ctx);
+    log_system(app, ctx, message, "error");
+    crate::refresh_tray(app);
 }
 
 /// Relay delay of one profile: a short-lived sing-box with only that proxy outbound is started,

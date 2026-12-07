@@ -1,6 +1,7 @@
 //! Start-up screen: logo, an update check, and — when a newer release exists — the offer, the
 //! download progress and the hand-off to the installer.
 
+use super::i18n::{is_persian, tr};
 use super::pages::format_bytes;
 use super::{LoneShield, Splash};
 use cpui::{IconName, Ui};
@@ -40,8 +41,8 @@ impl LoneShield {
                 } else {
                     ui.icon(IconName::Navigation);
                 }
-                ui.title("LoneShield");
-                ui.text(format_args!("Version {}", env!("CARGO_PKG_VERSION"))).muted();
+                ui.title(tr("LoneShield")).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start });
+                ui.text(if is_persian() { format!("نسخهٔ {}", env!("CARGO_PKG_VERSION")) } else { format!("Version {}", env!("CARGO_PKG_VERSION")) }).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start }).muted();
             });
 
             match &self.splash {
@@ -49,9 +50,9 @@ impl LoneShield {
                     ui.row().gap(10).items_center().children(|ui| {
                         ui.spinner();
                         ui.text(match self.splash {
-                            Splash::Leaving(_) => "You have the latest version",
-                            _ => "Checking for updates…",
-                        })
+                            Splash::Leaving(_) => tr("You have the latest version"),
+                            _ => tr("Checking for updates…"),
+                        }).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start })
                         .muted();
                     });
                 }
@@ -60,18 +61,19 @@ impl LoneShield {
                     ui.card().w(420).gap(12).children(|ui| {
                         ui.row().gap(10).items_center().children(|ui| {
                             ui.icon(IconName::Download);
-                            ui.heading(format_args!("LoneShield {} is available", info.latest));
+                            ui.heading(if is_persian() { format!("نسخهٔ {} LoneShield در دسترس است", info.latest) } else { format!("LoneShield {} is available", info.latest) }).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start });
                         });
-                        ui.text(format_args!(
-                            "You have {}. The update downloads, installs over this version and restarts LoneShield. Your servers and settings are kept.",
-                            info.current
-                        ))
+                        ui.text(if is_persian() {
+                            format!("نسخهٔ فعلی شما {} است. به‌روزرسانی نصب می‌شود و LoneShield را دوباره راه‌اندازی می‌کند؛ سرورها و تنظیمات شما حفظ می‌شوند.", info.current)
+                        } else {
+                            format!("You have {}. The update downloads, installs over this version and restarts LoneShield. Your servers and settings are kept.", info.current)
+                        }).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start })
                         .muted();
                         ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                            if ui.button("Later").ghost().clicked() {
+                            if ui.button(tr("Later")).ghost().clicked() {
                                 later = true;
                             }
-                            if ui.button("Update now").icon(IconName::Download).primary().clicked() {
+                            if ui.button(tr("Update now")).icon(IconName::Download).primary().clicked() {
                                 update_now = Some(info.clone());
                             }
                         });
@@ -85,17 +87,17 @@ impl LoneShield {
                         if installing {
                             ui.row().gap(10).items_center().children(|ui| {
                                 ui.spinner();
-                                ui.text(format_args!("Installing LoneShield {}… LoneShield restarts in a moment.", info.latest));
+                                ui.text(if is_persian() { format!("در حال نصب LoneShield {}… برنامه لحظاتی دیگر راه‌اندازی می‌شود.", info.latest) } else { format!("Installing LoneShield {}… LoneShield restarts in a moment.", info.latest) }).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start });
                             });
                         } else {
-                            ui.text(format_args!("Downloading LoneShield {}", info.latest));
+                            ui.text(if is_persian() { format!("در حال دریافت LoneShield {}", info.latest) } else { format!("Downloading LoneShield {}", info.latest) }).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start });
                             let fraction = if total > 0 { done as f64 / total as f64 } else { 0.0 };
                             ui.progress(fraction).w_fill();
                             ui.text(if total > 0 {
-                                format!("{} of {}", format_bytes(done), format_bytes(total))
+                                if is_persian() { format!("{} از {}", format_bytes(done), format_bytes(total)) } else { format!("{} of {}", format_bytes(done), format_bytes(total)) }
                             } else {
                                 format_bytes(done)
-                            })
+                            }).text_align(if super::i18n::is_persian() { cpui::Align::End } else { cpui::Align::Start })
                             .muted();
                         }
                     });

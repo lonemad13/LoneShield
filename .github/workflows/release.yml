@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag such as v1.0.0 builds the installer and publishes it as a GitHub Release.
+# Pushing a tag such as v1.1.0 builds the installer and publishes it as a GitHub Release.
 on:
   push:
     tags: ["v*"]
@@ -46,6 +46,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: LoneShield v${{ steps.version.outputs.version }}
-          body_path: RELEASE_NOTES_1.0.0.md
+          body_path: RELEASE_NOTES_1.1.0.md
           files: dist/LoneShield_${{ steps.version.outputs.version }}_x64-setup.exe
           fail_on_unmatched_files: true
