@@ -260,7 +260,7 @@ impl Default for Settings {
             mtu: 9000,
             kill_switch: false,
             autostart: false,
-            language: "fa".into(),
+            language: "en".into(),
         }
     }
 }

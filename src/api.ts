@@ -112,6 +112,7 @@ export interface TunnelStatus {
   proxyDownload: number;
   activeConnections: number;
   apps: AppUsage[];
+  killSwitchError?: string | null;
   datasetSource?: string | null;
 }
 export interface DayTraffic {

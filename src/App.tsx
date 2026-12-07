@@ -28,6 +28,12 @@ export default function App() {
   const [snap, setSnap] = useState<Snapshot | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [splash, setSplash] = useState(true);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setSplash(false), 1900);
+    return () => clearTimeout(timer);
+  }, []);
 
   const toast = useCallback((message: string, tone: "ok" | "err" = "ok") => {
     const id = Date.now() + Math.random();
@@ -58,6 +64,16 @@ export default function App() {
     };
   }, [reload]);
 
+  if (splash) {
+    return (
+      <div className="splash-out fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#070b14]">
+        <img src="/logo.png" alt="" className="anim-pop h-24 w-24 rounded-[28px] shadow-2xl shadow-emerald-900/40" />
+        <div className="anim-fade-up mt-5 text-xl font-black tracking-tight" style={{ animationDelay: "0.3s" }}>RouteX</div>
+        <div className="anim-fade-up mt-1 text-xs text-slate-500" style={{ animationDelay: "0.5s" }}>Smart route manager</div>
+      </div>
+    );
+  }
+
   if (!snap) {
     return (
       <div className="flex h-full items-center justify-center bg-[#070b14] p-8 text-sm text-slate-400">
@@ -66,7 +82,7 @@ export default function App() {
     );
   }
 
-  const lang: Lang = snap.settings.language === "en" ? "en" : "fa";
+  const lang: Lang = snap.settings.language === "fa" ? "fa" : "en";
   const t = translator(lang);
   const props = { snap, reload, toast, t };
   const state = snap.tunnel.state;
@@ -94,11 +110,13 @@ export default function App() {
       )}
 
       <main className="no-scrollbar flex-1 overflow-y-auto px-4 pb-28 pt-2">
+        <div key={page} className="page-enter">
         {page === "home" && <Home {...props} />}
         {page === "servers" && <Servers {...props} />}
         {page === "rules" && <Rules {...props} />}
         {page === "logs" && <Logs {...props} />}
         {page === "settings" && <Settings {...props} />}
+        </div>
       </main>
 
       <nav className="fixed inset-x-3 bottom-3 flex justify-around rounded-2xl border border-white/10 bg-slate-900/90 px-2 py-2 shadow-2xl shadow-black/50 backdrop-blur-xl">

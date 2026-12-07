@@ -52,6 +52,9 @@ pub struct TunnelStatus {
     pub dataset_source: Option<String>,
     /// Per-application usage, busiest first. Names come from the process executable.
     pub apps: Vec<AppUsage>,
+    /// Why the kill switch could not be enabled for the current session, if it could not.
+    #[serde(default)]
+    pub kill_switch_error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -870,8 +873,14 @@ pub async fn enable_kill_switch_for(ctx: &Arc<AppCtx>, app: &AppHandle, bin: Pat
     .await
     .unwrap_or(Err("task failed".into()));
     match result {
-        Ok(()) => log_system(app, ctx, "Kill switch enabled: non-tunnel traffic is blocked", "info"),
-        Err(e) => log_system(app, ctx, format!("Kill switch not enabled: {e}"), "error"),
+        Ok(()) => {
+            ctx.tunnel.set_state(|s| s.kill_switch_error = None);
+            log_system(app, ctx, "Kill switch enabled: non-tunnel traffic is blocked", "info");
+        }
+        Err(e) => {
+            ctx.tunnel.set_state(|s| s.kill_switch_error = Some(e.clone()));
+            log_system(app, ctx, format!("Kill switch not enabled: {e}"), "error");
+        }
     }
 }
 

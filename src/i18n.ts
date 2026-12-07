@@ -49,6 +49,11 @@ export const en = {
   history: "Last 7 days",
   noHistory: "No traffic recorded yet.",
   killSwitchLocked: "Network is blocked by the kill switch.",
+  ksActive: "Kill switch is active: traffic outside the tunnel is blocked.",
+  ksArmed: "Kill switch is on. It activates when you connect.",
+  ksFailed: "Kill switch could not be enabled:",
+  resetRule: "Reset",
+  ruleReset: "Rule removed",
   unlockNetwork: "Unlock network",
   unlocked: "Network unlocked",
 
@@ -206,6 +211,11 @@ export const fa: typeof en = {
   history: "۷ روز اخیر",
   noHistory: "هنوز ترافیکی ثبت نشده.",
   killSwitchLocked: "اینترنت توسط کیل‌سوئیچ بسته شده.",
+  ksActive: "کیل‌سوئیچ فعال است: ترافیک خارج از تونل بلاک است.",
+  ksArmed: "کیل‌سوئیچ روشن است و موقع اتصال فعال می‌شود.",
+  ksFailed: "کیل‌سوئیچ فعال نشد:",
+  resetRule: "ریست",
+  ruleReset: "قانون حذف شد",
   unlockNetwork: "باز کردن اینترنت",
   unlocked: "اینترنت باز شد",
 

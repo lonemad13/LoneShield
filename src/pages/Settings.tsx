@@ -77,14 +77,32 @@ export function Settings({ snap, reload, toast, t }: PageProps) {
           <Row label={t("killSwitch")} hint={t("killSwitchHint")}>
             <Toggle label={t("killSwitch")} checked={snap.settings.killSwitch} onChange={(v) => instantToggle("killSwitch", v)} />
           </Row>
+          {(snap.killSwitchActive || snap.settings.killSwitch || snap.tunnel.killSwitchError) && (
+            <div className={`-mt-1 mb-2 rounded-xl px-3 py-2 text-[11px] ring-1 ${
+              snap.tunnel.killSwitchError ? "bg-rose-500/10 text-rose-200 ring-rose-500/25"
+              : snap.killSwitchActive ? "bg-emerald-500/10 text-emerald-200 ring-emerald-500/25"
+              : "bg-amber-500/10 text-amber-200 ring-amber-500/25"}`}>
+              {snap.tunnel.killSwitchError ? `${t("ksFailed")} ${snap.tunnel.killSwitchError}` : snap.killSwitchActive ? t("ksActive") : t("ksArmed")}
+            </div>
+          )}
           <Row label={t("autostart")} hint={t("autostartHint")}>
             <Toggle label={t("autostart")} checked={snap.autostart} onChange={(v) => instantToggle("autostart", v)} />
           </Row>
           <Row label={t("language")}>
-            <Select value={snap.settings.language} onChange={(e) => void save({ ...snap.settings, language: e.target.value as "fa" | "en" })} className="!w-auto">
-              <option value="fa">{t("langFa")}</option>
-              <option value="en">{t("langEn")}</option>
-            </Select>
+            <div className="flex rounded-xl bg-slate-950 p-1 ring-1 ring-white/10">
+              {(["en", "fa"] as const).map((l) => {
+                const on = snap.settings.language === l;
+                return (
+                  <button
+                    key={l}
+                    onClick={() => !on && void save({ ...snap.settings, language: l })}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition ${on ? "bg-emerald-500 text-slate-950 shadow-lg shadow-emerald-900/40" : "text-slate-400 hover:text-slate-200"}`}
+                  >
+                    {l === "en" ? t("langEn") : t("langFa")}
+                  </button>
+                );
+              })}
+            </div>
           </Row>
         </div>
         {snap.killSwitchActive && (

@@ -76,6 +76,17 @@ export function Home({ snap, reload, toast, t }: PageProps) {
     }
   }
 
+  async function resetRule(app: AppUsage) {
+    try {
+      const rules = snap.rules.filter((r) => !(r.kind === "process_name" && r.value === app.name.toLowerCase()));
+      await api.saveRules(rules);
+      toast(t("ruleReset"));
+      await reload();
+    } catch (e) {
+      toast(errorText(e), "err");
+    }
+  }
+
   async function unlock() {
     try {
       await api.unlockNetwork();
@@ -103,7 +114,7 @@ export function Home({ snap, reload, toast, t }: PageProps) {
         <button
           onClick={toggle}
           disabled={busy || tun.state === "stopping" || (!running && !canConnect)}
-          className={`relative h-40 w-40 rounded-full bg-gradient-to-br ${ringTone} text-base font-bold text-white shadow-2xl transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40`}
+          className={`relative h-40 w-40 rounded-full bg-gradient-to-br ${ringTone} ${running ? "" : "anim-glow"} text-base font-bold text-white shadow-2xl transition active:scale-95 disabled:cursor-not-allowed disabled:opacity-40`}
         >
           <span className={`absolute inset-2 rounded-full ring-2 ${running ? "ring-rose-200/30 animate-pulse" : "ring-emerald-100/30"}`} />
           <span className="relative">{busy ? "…" : running ? t("disconnect") : t("connect")}</span>
@@ -163,12 +174,25 @@ export function Home({ snap, reload, toast, t }: PageProps) {
                   <span className="tabular-nums">↑ {formatBytes(a.up)} · ↓ {formatBytes(a.down)}</span>
                   <span className="tabular-nums">{a.direct} / {a.proxy} {t("openDirectProxy")}</span>
                 </div>
-                {a.name !== "Unknown" && (
-                  <div className="mt-2 flex gap-2">
-                    <button onClick={() => quickRule(a, "DIRECT")} className="flex-1 rounded-lg bg-sky-500/10 py-1.5 text-[11px] font-medium text-sky-300 ring-1 ring-sky-500/20">{t("alwaysDirect")}</button>
-                    <button onClick={() => quickRule(a, "PROXY")} className="flex-1 rounded-lg bg-emerald-500/10 py-1.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/20">{t("alwaysProxy")}</button>
-                  </div>
-                )}
+                {a.name !== "Unknown" && (() => {
+                  const rule = snap.rules.find((r) => r.kind === "process_name" && r.value === a.name.toLowerCase());
+                  if (rule) {
+                    return (
+                      <div className="mt-2 flex items-center gap-2">
+                        <span className={`flex-1 rounded-lg py-1.5 text-center text-[11px] font-medium ring-1 ${rule.action === "DIRECT" ? "bg-sky-500/10 text-sky-300 ring-sky-500/25" : "bg-emerald-500/10 text-emerald-300 ring-emerald-500/25"}`}>
+                          {rule.action === "DIRECT" ? t("alwaysDirect") : t("alwaysProxy")}
+                        </span>
+                        <button onClick={() => resetRule(a)} className="rounded-lg bg-white/5 px-3 py-1.5 text-[11px] font-semibold text-slate-200 ring-1 ring-white/10 transition hover:bg-white/10">{t("resetRule")}</button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="mt-2 flex gap-2">
+                      <button onClick={() => quickRule(a, "DIRECT")} className="flex-1 rounded-lg bg-sky-500/10 py-1.5 text-[11px] font-medium text-sky-300 ring-1 ring-sky-500/20 transition hover:bg-sky-500/20">{t("alwaysDirect")}</button>
+                      <button onClick={() => quickRule(a, "PROXY")} className="flex-1 rounded-lg bg-emerald-500/10 py-1.5 text-[11px] font-medium text-emerald-300 ring-1 ring-emerald-500/20 transition hover:bg-emerald-500/20">{t("alwaysProxy")}</button>
+                    </div>
+                  );
+                })()}
               </li>
             ))}
           </ul>
