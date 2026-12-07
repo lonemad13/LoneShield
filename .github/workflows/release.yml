@@ -1,9 +1,11 @@
 name: Release
 
-# Pushing a tag such as v0.3.0 builds the installer and publishes it as a GitHub Release.
+# Pushing a tag such as v1.0.0 builds the installer and publishes it as a GitHub Release.
 on:
   push:
     tags: ["v*"]
+  # Re-run for an existing tag if GitHub missed the push: gh workflow run release.yml --ref vX.Y.Z
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -44,8 +46,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: LoneShield v${{ steps.version.outputs.version }}
-          body: |
-            Windows installer for LoneShield. Run it and accept the administrator prompt (TUN mode needs it).
-            Your servers, rules and settings carry over from earlier versions.
+          body_path: RELEASE_NOTES_1.0.0.md
           files: dist/LoneShield_${{ steps.version.outputs.version }}_x64-setup.exe
           fail_on_unmatched_files: true

@@ -54,6 +54,9 @@ pub fn normalize_rule(mut r: CustomRule) -> Result<CustomRule, String> {
             format!("{ip}/{prefix}")
         }
     };
+    if let Some(p) = r.program.take().filter(|p| !p.trim().is_empty()) {
+        r.program = Some(crate::model::program_name(&p)?);
+    }
     if r.id.is_empty() {
         r.id = new_id();
     }
@@ -92,7 +95,7 @@ mod tests {
     use crate::model::RouteAction;
 
     fn r(kind: RuleKind, value: &str) -> CustomRule {
-        CustomRule { id: String::new(), kind, value: value.into(), action: RouteAction::Direct, enabled: true }
+        CustomRule { id: String::new(), kind, value: value.into(), action: RouteAction::Direct, enabled: true, program: None }
     }
 
     #[test]

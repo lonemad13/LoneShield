@@ -193,6 +193,7 @@ pub struct LoneShield {
     pub(crate) startup_warning: Option<String>,
     pub(crate) programs: Vec<String>,
     pub(crate) game_input: String,
+    pub(crate) expanded_app: Option<String>,
     pub(crate) splash: Splash,
     pub(crate) splash_started: bool,
     pub(crate) download: Arc<commands::DownloadProgress>,
@@ -267,6 +268,7 @@ impl LoneShield {
             startup_warning,
             programs: Vec::new(),
             game_input: String::new(),
+            expanded_app: None,
             splash: Splash::Hidden,
             splash_started: false,
             download: Arc::new(commands::DownloadProgress::default()),
@@ -536,9 +538,10 @@ fn load_demo(app: &mut LoneShield) {
             last_error: None,
         }];
         d.rules = vec![
-            CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true },
-            CustomRule { id: "r2".into(), kind: RuleKind::ProcessName, value: "telegram.exe".into(), action: RouteAction::Proxy, enabled: true },
-            CustomRule { id: "r3".into(), kind: RuleKind::Cidr, value: "10.20.0.0/16".into(), action: RouteAction::Direct, enabled: false },
+            CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true, program: None },
+            CustomRule { id: "r2".into(), kind: RuleKind::ProcessName, value: "telegram.exe".into(), action: RouteAction::Proxy, enabled: true, program: None },
+            CustomRule { id: "r3".into(), kind: RuleKind::Cidr, value: "10.20.0.0/16".into(), action: RouteAction::Direct, enabled: false, program: None },
+            CustomRule { id: "r4".into(), kind: RuleKind::DomainSuffix, value: "youtube.com".into(), action: RouteAction::Proxy, enabled: true, program: Some("chrome.exe".into()) },
         ];
         d.traffic_history = traffic;
         d.settings.kill_switch = true;
@@ -562,15 +565,39 @@ fn load_demo(app: &mut LoneShield) {
         s.proxy_upload = 32_000_000;
         s.proxy_download = 594_000_000;
         s.active_connections = 23;
+        let host = |host: &str, route: &str, down: u64, open: u32| crate::tunnel::HostUsage {
+            host: host.into(),
+            route: route.into(),
+            up: down / 20,
+            down,
+            open,
+        };
         s.apps = vec![
-            AppUsage { name: "chrome.exe".into(), route: "MIXED".into(), up: 21_000_000, down: 466_000_000, direct: 6, proxy: 9 },
-            AppUsage { name: "telegram.exe".into(), route: "PROXY".into(), up: 9_400_000, down: 188_000_000, direct: 0, proxy: 4 },
-            AppUsage { name: "spotify.exe".into(), route: "PROXY".into(), up: 1_100_000, down: 96_000_000, direct: 0, proxy: 2 },
-            AppUsage { name: "steam.exe".into(), route: "DIRECT".into(), up: 600_000, down: 74_000_000, direct: 2, proxy: 0 },
+            AppUsage {
+                name: "chrome.exe".into(),
+                route: "MIXED".into(),
+                up: 21_000_000,
+                down: 466_000_000,
+                direct: 6,
+                proxy: 9,
+                hosts: vec![
+                    host("www.youtube.com", "PROXY", 212_000_000, 3),
+                    host("www.digikala.com", "DIRECT", 96_000_000, 2),
+                    host("www.aparat.com", "DIRECT", 61_000_000, 2),
+                    host("github.com", "PROXY", 38_000_000, 2),
+                    host("www.google.com", "PROXY", 22_000_000, 2),
+                    host("fonts.gstatic.com", "PROXY", 4_800_000, 0),
+                    host("185.143.233.120", "DIRECT", 2_100_000, 1),
+                ],
+            },
+            AppUsage { name: "telegram.exe".into(), route: "PROXY".into(), up: 9_400_000, down: 188_000_000, direct: 0, proxy: 4, ..Default::default() },
+            AppUsage { name: "spotify.exe".into(), route: "PROXY".into(), up: 1_100_000, down: 96_000_000, direct: 0, proxy: 2, ..Default::default() },
+            AppUsage { name: "steam.exe".into(), route: "DIRECT".into(), up: 600_000, down: 74_000_000, direct: 2, proxy: 0, ..Default::default() },
         ];
     }
     app.public_ip = Some((connected_at, "203.0.113.24".into()));
     app.singbox_version = Some("sing-box version 1.14.8".into());
+    app.expanded_app = Some("chrome.exe".into());
 }
 
 /// Development aid: renders every page with CPUI's `Offscreen` target and writes PNG files, so
@@ -615,13 +642,17 @@ pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Re
         render_png(&mut app, &dir.join(format!("{name}.png")))?;
     }
 
+    // The whole dashboard, for the sections below the fold.
+    app.page = Page::Dashboard;
+    render_png_sized(&mut app, &dir.join("dashboard-full.png"), 1700.0)?;
+
     // The start-up screen in its three states.
     let info = UpdateInfo {
         current: env!("CARGO_PKG_VERSION").into(),
-        latest: "0.4.0".into(),
+        latest: "1.0.1".into(),
         url: "https://github.com/lonemad13/LoneShield/releases".into(),
         update_available: true,
-        installer_url: Some("https://github.com/lonemad13/LoneShield/releases/download/v0.4.0/LoneShield_0.4.0_x64-setup.exe".into()),
+        installer_url: Some("https://github.com/lonemad13/LoneShield/releases/download/v1.0.1/LoneShield_1.0.1_x64-setup.exe".into()),
     };
     let states = [
         (Splash::Checking(std::time::Instant::now()), "splash-checking"),
@@ -640,8 +671,12 @@ pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Re
 
 /// Draws `app` into a 1120×740 offscreen target and writes it as a PNG file.
 fn render_png(app: &mut LoneShield, file: &std::path::Path) -> Result<(), String> {
+    render_png_sized(app, file, 740.0)
+}
+
+fn render_png_sized(app: &mut LoneShield, file: &std::path::Path, height: f32) -> Result<(), String> {
     use cpui::{Context, Offscreen};
-    let mut target = Offscreen::new(1120.0, 740.0, 1.0).map_err(|e| format!("{e:?}"))?;
+    let mut target = Offscreen::new(1120.0, height, 1.0).map_err(|e| format!("{e:?}"))?;
     let mut cx = Context::new(theme());
     // Several frames, spaced out, let layout settle and transitions finish.
     for _ in 0..8 {

@@ -45,6 +45,7 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 - Smart routing: private IPs → Iranian domains → Iranian IP ranges (IPv4 + IPv6) → your rules → proxy.
 - Custom rules by domain, domain suffix, IP, CIDR or **program** (`chrome.exe`), each Direct or Proxy.
 - Dashboard: latency, public IP, live speeds, direct/proxy split, the programs using the tunnel and the route each takes, with one-click "Always direct" / "Always proxy" / "Reset" per program, and a 7-day traffic chart.
+- Per-site control inside a program: open a mixed app such as Chrome to see every site it reaches, and set Direct or Proxy for one site in that program only (a rule matching both the site and the program).
 - DNS: Iranian domains use a direct resolver, others a resolver reached through the proxy.
 - Kill switch (opt-in): blocks traffic outside the tunnel while connected; firewall defaults are restored on disconnect and after a crash.
 - Start with Windows (elevated, minimised to the tray), tray menu with connect/disconnect and server switching.
@@ -71,7 +72,7 @@ Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools wit
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
-makensis /DVERSION=0.3.0 installer\loneshield.nsi  # dist\LoneShield_0.3.0_x64-setup.exe
+makensis /DVERSION=1.0.0 installer\loneshield.nsi  # dist\LoneShield_1.0.0_x64-setup.exe
 ```
 
 `cargo test` needs an elevated terminal, because the binary carries the administrator manifest.
@@ -128,6 +129,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 - مسیریابی هوشمند: آی‌پی‌های خصوصی ← دامنه‌های ایرانی ← آی‌پی‌های ایرانی (IPv4 و IPv6) ← قوانین شما ← پروکسی.
 - قوانین سفارشی بر اساس دامنه، پسوند دامنه، آی‌پی، CIDR یا **برنامه** (مثلاً `chrome.exe`)، هرکدام مستقیم یا پروکسی.
 - داشبورد: تأخیر، آی‌پی عمومی، سرعت زنده، تقسیم مستقیم/پروکسی، برنامه‌هایی که از تونل استفاده می‌کنند و مسیر هرکدام، با دکمه‌های «همیشه مستقیم»، «همیشه پروکسی» و «ریست»، و نمودار ترافیک ۷ روزه.
+- کنترل هر سایت داخل یک برنامه: یک برنامه ترکیبی مثل کروم را باز کنید تا همه سایت‌هایی که به آن‌ها وصل می‌شود را ببینید، و برای یک سایت فقط در همان برنامه مستقیم یا پروکسی تعیین کنید.
 - DNS: دامنه‌های ایرانی با resolver مستقیم و بقیه با resolver از طریق پروکسی.
 - کیل‌سوئیچ (اختیاری): وقتی متصلید، ترافیک خارج از تونل بلاک می‌شود؛ تنظیمات فایروال هنگام قطع اتصال و بعد از کرش برگردانده می‌شود.
 - اجرا با ویندوز (با دسترسی ادمین و کوچک‌شده در تری)، و منوی تری برای اتصال، قطع و تغییر سرور.
@@ -154,7 +156,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
-makensis /DVERSION=0.3.0 installer\loneshield.nsi  # dist\LoneShield_0.3.0_x64-setup.exe
+makensis /DVERSION=1.0.0 installer\loneshield.nsi  # dist\LoneShield_1.0.0_x64-setup.exe
 ```
 
 اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد.

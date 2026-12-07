@@ -215,7 +215,12 @@ fn custom_rule_json(r: &CustomRule) -> Result<Value, String> {
         RuleKind::ProcessName => json!({ "process_name": [value.to_ascii_lowercase()] }),
     };
     let mut obj = obj;
-    obj.as_object_mut().unwrap().insert("outbound".into(), json!(outbound));
+    let map = obj.as_object_mut().unwrap();
+    if let Some(program) = r.program.as_ref().filter(|p| !p.is_empty()) {
+        // Combined with the site above: sing-box matches both, so only this program is affected.
+        map.insert("process_name".into(), json!([program.to_ascii_lowercase()]));
+    }
+    map.insert("outbound".into(), json!(outbound));
     Ok(obj)
 }
 
@@ -356,7 +361,7 @@ mod tests {
     }
 
     fn rule(kind: RuleKind, value: &str, action: RouteAction) -> CustomRule {
-        CustomRule { id: new_id(), kind, value: value.into(), action, enabled: true }
+        CustomRule { id: new_id(), kind, value: value.into(), action, enabled: true, program: None }
     }
 
     #[test]
@@ -456,6 +461,17 @@ mod tests {
         assert_eq!(rules[0]["outbound"], DIRECT_TAG);
         assert_eq!(rules[1]["action"], "sniff");
         assert_eq!(cfg["inbounds"][0]["type"], "tun");
+    }
+
+    #[test]
+    fn program_scoped_rule_matches_site_and_program_together() {
+        let mut r = rule(RuleKind::DomainSuffix, "youtube.com", RouteAction::Direct);
+        r.program = Some("chrome.exe".into());
+        let cfg = gen(&sample_profile("1.2.3.4"), &Settings::default(), &[r]);
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        let found = rules.iter().find(|x| x["domain_suffix"][0] == "youtube.com").unwrap();
+        assert_eq!(found["process_name"], json!(["chrome.exe"]));
+        assert_eq!(found["outbound"], DIRECT_TAG);
     }
 
     #[test]
