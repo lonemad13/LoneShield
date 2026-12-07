@@ -1,5 +1,5 @@
 import type { ReactNode, InputHTMLAttributes, SelectHTMLAttributes } from "react";
-import { Button as HButton, Card as HCard, Switch } from "@heroui/react";
+import { Button as HButton, Card as HCard } from "@heroui/react";
 
 /** Panel with an optional header row. Built on the HeroUI Card. */
 export function Card({ title, actions, children, className = "" }: { title?: string; actions?: ReactNode; children: ReactNode; className?: string }) {
@@ -68,14 +68,23 @@ export function Textarea(props: React.TextareaHTMLAttributes<HTMLTextAreaElement
   return <textarea {...props} className={`${inputCls} font-mono text-xs ${props.className ?? ""}`} />;
 }
 
-/** HeroUI Switch with a plain boolean API. */
-export function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+/** On/off switch. A plain button with role="switch", so it always reacts to a click. */
+export function Toggle({ checked, onChange, label, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
   return (
-    <Switch isSelected={checked} onChange={onChange} aria-label={label}>
-      <Switch.Control>
-        <Switch.Thumb />
-      </Switch.Control>
-    </Switch>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-200 disabled:opacity-40 ${checked ? "bg-emerald-500" : "bg-slate-700"}`}
+    >
+      <span
+        className="absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform duration-200"
+        style={{ transform: `translateX(${checked ? 22 : 2}px)` }}
+      />
+    </button>
   );
 }
 

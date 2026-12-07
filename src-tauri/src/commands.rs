@@ -63,12 +63,12 @@ fn save_err(e: String) -> String {
 pub async fn get_snapshot(ctx: Ctx<'_>, app: AppHandle) -> Result<Snapshot, String> {
     crate::refresh_tray(&app);
     let ctx = ctx.inner().clone();
-    let elevated = tokio::task::spawn_blocking(netwin::is_elevated).await.unwrap_or(false);
+    let elevated = ctx.elevated;
     let singbox_path = {
         let settings = ctx.data.lock().unwrap().settings.clone();
         tunnel::find_singbox(&ctx, &settings).map(|p| p.to_string_lossy().into_owned())
     };
-    let autostart = tokio::task::spawn_blocking(crate::system::autostart_enabled).await.unwrap_or(false);
+    let autostart = ctx.data.lock().unwrap().settings.autostart;
     let kill_switch_on = ctx.dirs.runtime.join("killswitch.json").exists();
     let d = ctx.data.lock().unwrap();
     Ok(Snapshot {

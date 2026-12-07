@@ -38,6 +38,8 @@ pub struct AppCtx {
     pub dirs: Dirs,
     pub datasets: Datasets,
     pub http: reqwest::Client,
+    /// Checked once at startup: TUN mode needs administrator rights.
+    pub elevated: bool,
 }
 
 impl AppCtx {
@@ -236,6 +238,7 @@ pub fn run() {
                     resource_dir,
                 },
                 datasets: Datasets::new(app_data.join("datasets")),
+                elevated: netwin::is_elevated(),
                 http: reqwest::Client::builder()
                     .user_agent("RouteX")
                     .build()

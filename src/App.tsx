@@ -137,15 +137,35 @@ export default function App() {
         })}
       </nav>
 
-      <div className="pointer-events-none fixed inset-x-4 top-16 flex flex-col gap-2">
+      <div className="pointer-events-none fixed inset-x-3 top-14 z-40 flex flex-col gap-2">
         {toasts.map((x) => (
           <div
             key={x.id}
-            className={`mx-auto max-w-xs rounded-xl px-4 py-2.5 text-center text-xs shadow-xl ${
-              x.tone === "err" ? "bg-rose-600 text-white" : "bg-slate-800 text-slate-100 ring-1 ring-white/10"
-            }`}
+            className="toast-in pointer-events-auto overflow-hidden rounded-2xl bg-slate-900/95 shadow-2xl shadow-black/60 ring-1 ring-white/10 backdrop-blur-xl"
           >
-            {x.message}
+            <div className="flex items-start gap-3 px-3.5 py-3">
+              <span
+                className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+                  x.tone === "err" ? "bg-rose-500/20 text-rose-300" : "bg-emerald-500/20 text-emerald-300"
+                }`}
+              >
+                {x.tone === "err" ? "!" : "✓"}
+              </span>
+              <p className="min-w-0 flex-1 break-words text-[12.5px] leading-relaxed text-slate-100">{x.message}</p>
+              <button
+                onClick={() => setToasts((t) => t.filter((y) => y.id !== x.id))}
+                className="shrink-0 rounded-md px-1 text-slate-500 transition hover:text-slate-200"
+                aria-label="Dismiss"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="h-0.5 w-full bg-white/5">
+              <div
+                className={`toast-bar h-full ${x.tone === "err" ? "bg-rose-400" : "bg-emerald-400"}`}
+                style={{ animationDuration: `${x.tone === "err" ? 6 : 2.8}s` }}
+              />
+            </div>
           </div>
         ))}
       </div>
