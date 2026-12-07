@@ -370,11 +370,99 @@ impl RouteX {
     }
 }
 
+/// Replaces the in-memory state with made-up servers and a connected session, for README images.
+/// Nothing is saved: `screenshots` only renders and exits.
+fn load_demo(app: &mut RouteX) {
+    use crate::model::{now_ms, DayTraffic, RouteAction, RuleKind, Subscription};
+    use crate::tunnel::AppUsage;
+    const ID: &str = "3f1c2a7e-5b4d-4e8a-9c1f-6a2b8d0e4f17";
+    let links = [
+        format!("vless://{ID}@de1.example.com:443?security=tls&type=ws&path=%2Fws#Germany 1"),
+        format!("vless://{ID}@nl.example.com:443?security=reality&pbk=AbCdEf123&sid=ab&fp=chrome&type=tcp#Netherlands"),
+        "trojan://secret@uk.example.net:443?sni=uk.example.net#United Kingdom".to_string(),
+        format!("vless://{ID}@fi.example.org:8443?security=tls&type=grpc&serviceName=api#Finland"),
+        "ss://YWVzLTI1Ni1nY206ZGVtb3Bhc3M@us.example.com:8388#United States".to_string(),
+    ];
+    let mut profiles: Vec<_> = links.iter().filter_map(|l| crate::parse::parse_link(l).ok()).collect();
+    let sub_id = "demo-sub".to_string();
+    for p in profiles.iter_mut().skip(3) {
+        p.subscription_id = Some(sub_id.clone());
+    }
+    let latencies = [182u64, 214, 266, 301, 395];
+    for (p, ms) in profiles.iter().zip(latencies) {
+        app.latency.insert(p.id.clone(), Ok(ms));
+    }
+    let active = profiles.first().map(|p| p.id.clone());
+    let now = now_ms();
+    let traffic: Vec<DayTraffic> = (0..7)
+        .map(|i| {
+            let day = chrono::Local::now() - chrono::Duration::days(6 - i);
+            let f = [0.6, 0.9, 0.4, 1.0, 0.7, 0.8, 0.5][i as usize];
+            DayTraffic {
+                day: day.format("%Y-%m-%d").to_string(),
+                direct_up: (40e6 * f) as u64,
+                direct_down: (620e6 * f) as u64,
+                proxy_up: (60e6 * f) as u64,
+                proxy_down: (900e6 * f) as u64,
+            }
+        })
+        .collect();
+    {
+        let mut d = app.ctx.data.lock().unwrap();
+        d.profiles = profiles;
+        d.active_profile_id = active.clone();
+        d.subscriptions = vec![Subscription {
+            id: sub_id,
+            name: "My provider".into(),
+            url: "https://provider.example.com/sub".into(),
+            last_updated: Some(now - 2 * 3600 * 1000),
+            profile_count: 3,
+            last_error: None,
+        }];
+        d.rules = vec![
+            CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true },
+            CustomRule { id: "r2".into(), kind: RuleKind::ProcessName, value: "telegram.exe".into(), action: RouteAction::Proxy, enabled: true },
+            CustomRule { id: "r3".into(), kind: RuleKind::Cidr, value: "10.20.0.0/16".into(), action: RouteAction::Direct, enabled: false },
+        ];
+        d.traffic_history = traffic;
+        d.settings.kill_switch = true;
+    }
+    let connected_at = Some(now - 47 * 60 * 1000);
+    {
+        let mut s = app.ctx.tunnel.status.lock().unwrap();
+        s.state = "connected".into();
+        s.profile_id = active;
+        s.profile_name = Some("Germany 1".into());
+        s.connected_at = connected_at;
+        s.latency_ms = Some(182);
+        s.upload_speed = 86_000;
+        s.download_speed = 2_450_000;
+        s.total_upload = 41_000_000;
+        s.total_download = 912_000_000;
+        s.direct_upload = 9_000_000;
+        s.direct_download = 318_000_000;
+        s.proxy_upload = 32_000_000;
+        s.proxy_download = 594_000_000;
+        s.active_connections = 23;
+        s.apps = vec![
+            AppUsage { name: "chrome.exe".into(), route: "MIXED".into(), up: 21_000_000, down: 466_000_000, direct: 6, proxy: 9 },
+            AppUsage { name: "telegram.exe".into(), route: "PROXY".into(), up: 9_400_000, down: 188_000_000, direct: 0, proxy: 4 },
+            AppUsage { name: "spotify.exe".into(), route: "PROXY".into(), up: 1_100_000, down: 96_000_000, direct: 0, proxy: 2 },
+            AppUsage { name: "steam.exe".into(), route: "DIRECT".into(), up: 600_000, down: 74_000_000, direct: 2, proxy: 0 },
+        ];
+    }
+    app.public_ip = Some((connected_at, "203.0.113.24".into()));
+    app.singbox_version = Some("sing-box version 1.14.8".into());
+}
+
 /// Development aid: renders every page with CPUI's `Offscreen` target and writes PNG files, so
 /// the design can be checked without a window (`routex --screenshots <dir>`).
-pub fn screenshots(mut app: RouteX, dir: &std::path::Path) -> Result<(), String> {
+pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result<(), String> {
     use cpui::{Context, Offscreen};
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    if demo {
+        load_demo(&mut app);
+    }
     let pages = [
         (Page::Dashboard, "dashboard"),
         (Page::Servers, "servers"),

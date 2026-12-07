@@ -244,11 +244,11 @@ impl RouteX {
                 } else {
                     let columns = [
                         TableColumn::new("Application").w_fill(),
-                        TableColumn::new("Route").w(90),
-                        TableColumn::new("Open (direct / proxy)").w(150),
-                        TableColumn::new("Upload").w(90),
-                        TableColumn::new("Download").w(90),
-                        TableColumn::new("Rule").w(250),
+                        TableColumn::new("Route").w(80),
+                        TableColumn::new("Open").w(64),
+                        TableColumn::new("Upload").w(84),
+                        TableColumn::new("Download").w(88),
+                        TableColumn::new("Rule").w(224),
                     ];
                     let rules = &snap.rules;
                     ui.table(&columns, t.apps.len()).show(|row, i| {
@@ -390,7 +390,8 @@ impl RouteX {
                 let mut delete = None;
                 let latency = &self.latency;
                 let busy = &self.busy;
-                ui.table(&columns, snap.profiles.len()).h(420).show(|row, i| {
+                let table_h = (40 + snap.profiles.len() * 28).min(420) as f32;
+                ui.table(&columns, snap.profiles.len()).h(table_h).show(|row, i| {
                     let p = &snap.profiles[i];
                     let is_active = snap.active.as_deref() == Some(p.id.as_str());
                     row.cell(|ui| {
@@ -782,7 +783,7 @@ impl RouteX {
                     let columns = [
                         TableColumn::new("Type").w(150),
                         TableColumn::new("Value").w_fill(),
-                        TableColumn::new("Route").w(90),
+                        TableColumn::new("Route").w(80),
                         TableColumn::new("On").w(70),
                         TableColumn::new("").w(90),
                     ];

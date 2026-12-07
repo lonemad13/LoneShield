@@ -13,6 +13,18 @@ The interface is native Rust drawn with [CPUI](https://cpui.io), rendered on the
 
 > This project was vibe-coded with [Claude](https://claude.ai) (Claude Code). Review the code before relying on it for anything important.
 
+### Screenshots
+
+![Dashboard: connection, live speeds, routing split and the programs using the tunnel](docs/screenshots/dashboard.png)
+
+| Servers | Rules |
+|---|---|
+| ![Servers and subscriptions with relay delay](docs/screenshots/servers.png) | ![Evaluation order and custom rules](docs/screenshots/rules.png) |
+| **Connection logs** | **Settings** |
+| ![Connection logs with route, duration and status](docs/screenshots/logs.png) | ![Kill switch, DNS and sing-box settings](docs/screenshots/settings.png) |
+
+*Screenshots use sample data; the servers and addresses shown are not real.*
+
 ### Features
 
 - Import share links (`vless://`, `vmess://`, `trojan://`, `ss://`), V2Ray/Xray JSON and base64 subscription bodies.
@@ -50,7 +62,7 @@ makensis /DVERSION=0.3.0 installer\routex.nsi  # dist\RouteX_0.3.0_x64-setup.exe
 ```
 
 `cargo test` needs an elevated terminal, because the binary carries the administrator manifest.
-`routex --screenshots <folder>` renders every page to PNG files with CPUI's offscreen renderer.
+`routex --screenshots <folder>` renders every page to PNG files with CPUI's offscreen renderer; add `--demo` to render sample data instead of your own (this is how the README images are made).
 Set `ROUTEX_DATA_DIR` to run a development build with its own data folder.
 
 ### CI and releases
@@ -72,6 +84,18 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 رابط کاربری به‌صورت native با Rust و [CPUI](https://cpui.io) ساخته شده و با CPU رسم می‌شود: بدون مرورگر و WebView، با فایل اجرایی کوچک و مصرف حافظه کم.
 
 > این پروژه با [Claude](https://claude.ai) (Claude Code) و به روش «وایب کدینگ» ساخته شده است. پیش از استفاده در کارهای مهم، کد را بررسی کنید.
+
+### تصاویر
+
+![داشبورد: اتصال، سرعت زنده، تقسیم مسیر و برنامه‌هایی که از تونل استفاده می‌کنند](docs/screenshots/dashboard.png)
+
+| سرورها | قوانین |
+|---|---|
+| ![سرورها و اشتراک‌ها با تأخیر رله](docs/screenshots/servers.png) | ![ترتیب بررسی و قوانین سفارشی](docs/screenshots/rules.png) |
+| **گزارش اتصال‌ها** | **تنظیمات** |
+| ![گزارش اتصال‌ها با مسیر، مدت و وضعیت](docs/screenshots/logs.png) | ![کیل‌سوئیچ، DNS و تنظیمات sing-box](docs/screenshots/settings.png) |
+
+*تصاویر با داده نمونه ساخته شده‌اند؛ سرورها و آدرس‌های نشان‌داده‌شده واقعی نیستند.*
 
 ### امکانات
 
@@ -110,7 +134,7 @@ makensis /DVERSION=0.3.0 installer\routex.nsi  # dist\RouteX_0.3.0_x64-setup.exe
 ```
 
 اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد.
-دستور `routex --screenshots <folder>` همه صفحه‌ها را با رندر offscreen خود CPUI به فایل PNG تبدیل می‌کند.
+دستور `routex --screenshots <folder>` همه صفحه‌ها را با رندر offscreen خود CPUI به فایل PNG تبدیل می‌کند؛ با افزودن `--demo` به جای داده شما از داده نمونه استفاده می‌شود (تصاویر README همین‌طور ساخته شده‌اند).
 با متغیر `ROUTEX_DATA_DIR` می‌توانید نسخه توسعه را با پوشه داده جداگانه اجرا کنید.
 
 ### CI و ریلیز

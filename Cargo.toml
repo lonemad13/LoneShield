@@ -1,6 +1,6 @@
 [package]
 name = "routex"
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 rust-version = "1.89"
 description = "RouteX - Iranian-direct smart proxy manager on sing-box, native CPUI interface"

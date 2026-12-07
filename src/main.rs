@@ -48,7 +48,8 @@ fn main() {
     let routex = ui::RouteX::new(ctx, app, runtime, bus, start_hidden, warning);
     if let Some(i) = args.iter().position(|a| a == "--screenshots") {
         let dir = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "screenshots".into());
-        if let Err(e) = ui::screenshots(routex, &dir) {
+        let demo = args.iter().any(|a| a == "--demo");
+        if let Err(e) = ui::screenshots(routex, &dir, demo) {
             eprintln!("RouteX: screenshots failed: {e}");
         }
         return;
