@@ -160,5 +160,5 @@ pub fn autostart_enabled() -> bool {
 /// Windows path as a plain string: strips the `\?\` extended-length prefix some APIs return.
 pub fn plain_path(p: &Path) -> String {
     let s = p.to_string_lossy().into_owned();
-    s.strip_prefix(r"\?\").map(|x| x.to_string()).unwrap_or(s)
+    s.strip_prefix(r"\\?\").map(|x| x.to_string()).unwrap_or(s)
 }
