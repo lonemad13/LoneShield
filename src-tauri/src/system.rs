@@ -75,6 +75,8 @@ fn read_firewall_defaults() -> Result<Vec<SavedProfile>, String> {
 /// The original defaults are written to `state_file` first; on any failure they are restored.
 pub fn enable_kill_switch(state_file: &Path, singbox: &Path, routex_exe: &Path, tun: &str) -> Result<(), String> {
     let saved = read_firewall_defaults()?;
+    let singbox_plain = plain_path(singbox);
+    let routex_plain = plain_path(routex_exe);
     let file = KillSwitchFile { profiles: saved };
     let body = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
     std::fs::write(state_file, body).map_err(|e| format!("Cannot save kill-switch state: {e}"))?;
@@ -87,12 +89,12 @@ pub fn enable_kill_switch(state_file: &Path, singbox: &Path, routex_exe: &Path, 
          New-NetFirewallRule -DisplayName '{KS_PREFIX}-routex' -Direction Outbound -Program {rx} -Action Allow -Profile Any | Out-Null; \
          Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Block",
         tun = ps_quote(tun),
-        sb = ps_quote(&singbox.to_string_lossy()),
-        rx = ps_quote(&routex_exe.to_string_lossy()),
+        sb = ps_quote(&singbox_plain),
+        rx = ps_quote(&routex_plain),
     );
     if let Err(e) = run_ps(&script) {
         let _ = disable_kill_switch(state_file);
-        return Err(format!("Kill switch could not be enabled: {e}"));
+        return Err(format!("{e} (sing-box: {singbox_plain}, RouteX: {routex_plain})"));
     }
     Ok(())
 }
@@ -154,3 +156,9 @@ pub fn autostart_enabled() -> bool {
     .unwrap_or(false)
 }
 
+
+/// Windows path as a plain string: strips the `\?\` extended-length prefix some APIs return.
+pub fn plain_path(p: &Path) -> String {
+    let s = p.to_string_lossy().into_owned();
+    s.strip_prefix(r"\?\").map(|x| x.to_string()).unwrap_or(s)
+}

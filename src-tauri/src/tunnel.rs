@@ -162,7 +162,10 @@ pub fn find_singbox(ctx: &AppCtx, settings: &Settings) -> Option<PathBuf> {
     if let Some(res) = &ctx.dirs.resource_dir {
         candidates.push(res.join("bin").join("sing-box.exe"));
     }
-    candidates.into_iter().find(|p| p.is_file())
+    candidates
+        .into_iter()
+        .find(|p| p.is_file())
+        .map(|p| PathBuf::from(crate::system::plain_path(&p)))
 }
 
 fn free_local_port() -> Result<u16, String> {
