@@ -73,13 +73,40 @@ pub struct AppUsage {
     pub down: u64,
     pub direct: u32,
     pub proxy: u32,
+    /// Destinations this program reached this session (domain, or IP when no domain was seen),
+    /// busiest first, so a mixed app such as a browser can be opened and tuned per site.
+    #[serde(default)]
+    pub hosts: Vec<HostUsage>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HostUsage {
+    pub host: String,
+    /// "DIRECT" | "PROXY": the route of its most recent connection.
+    pub route: String,
+    pub up: u64,
+    pub down: u64,
+    /// Connections to it that are open right now.
+    pub open: u32,
+}
+
+#[derive(Default)]
+struct HostAcc {
+    route: String,
+    up: u64,
+    down: u64,
 }
 
 #[derive(Default)]
 struct AppAcc {
     up: u64,
     down: u64,
+    hosts: HashMap<String, HostAcc>,
 }
+
+/// Most destinations kept per program, busiest first.
+const HOSTS_PER_APP: usize = 60;
 
 pub struct Tunnel {
     pub status: Mutex<TunnelStatus>,
@@ -639,6 +666,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
         let conns = v.get("connections").and_then(|c| c.as_array()).unwrap_or(&empty);
         let mut seen: Vec<String> = Vec::with_capacity(conns.len());
         let mut open_counts: HashMap<String, (u32, u32)> = HashMap::new();
+        let mut open_hosts: HashMap<(String, String), u32> = HashMap::new();
         for c in conns {
             let id = c.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
             if id.is_empty() {
@@ -693,9 +721,20 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                 proxied.1 += dd;
             }
             let app = app_name(meta);
+            let host = meta
+                .and_then(|m| m.get("host").and_then(|x| x.as_str()))
+                .filter(|h| !h.is_empty())
+                .or_else(|| meta.and_then(|m| m.get("destinationIP").and_then(|x| x.as_str())))
+                .unwrap_or("unknown")
+                .to_ascii_lowercase();
             let acc = apps.entry(app.clone()).or_default();
             acc.up += du;
             acc.down += dd;
+            let h = acc.hosts.entry(host.clone()).or_default();
+            h.up += du;
+            h.down += dd;
+            h.route = if is_direct { "DIRECT".into() } else { "PROXY".into() };
+            *open_hosts.entry((app.clone(), host)).or_insert(0) += 1;
             let counts = open_counts.entry(app).or_insert((0, 0));
             if is_direct {
                 counts.0 += 1;
@@ -755,6 +794,19 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                     (true, false) => "DIRECT",
                     _ => "PROXY",
                 };
+                let mut hosts: Vec<HostUsage> = acc
+                    .hosts
+                    .iter()
+                    .map(|(host, h)| HostUsage {
+                        host: host.clone(),
+                        route: h.route.clone(),
+                        up: h.up,
+                        down: h.down,
+                        open: open_hosts.get(&(name.clone(), host.clone())).copied().unwrap_or(0),
+                    })
+                    .collect();
+                hosts.sort_by(|a, b| (b.open > 0).cmp(&(a.open > 0)).then((b.up + b.down).cmp(&(a.up + a.down))));
+                hosts.truncate(HOSTS_PER_APP);
                 AppUsage {
                     name: name.clone(),
                     route: route.into(),
@@ -762,6 +814,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                     down: acc.down,
                     direct: direct_n,
                     proxy: proxy_n,
+                    hosts,
                 }
             })
             .collect();

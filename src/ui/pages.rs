@@ -297,6 +297,8 @@ impl RouteX {
 
             // Applications
             let mut action: Option<(String, Option<RouteAction>)> = None;
+            let mut site_action: Option<(String, String, Option<RouteAction>)> = None;
+            let mut toggle_sites: Option<String> = None;
             ui.card().w_fill().gap(10).children(|ui| {
                 ui.row().w_fill().justify_between().children(|ui| {
                     ui.heading("Applications");
@@ -310,12 +312,14 @@ impl RouteX {
                     let columns = [
                         TableColumn::new("Application").w_fill(),
                         TableColumn::new("Route").w(80),
-                        TableColumn::new("Open").w(64),
-                        TableColumn::new("Upload").w(84),
-                        TableColumn::new("Download").w(88),
-                        TableColumn::new("Rule").w(224),
+                        TableColumn::new("Open").w(60),
+                        TableColumn::new("Upload").w(80),
+                        TableColumn::new("Download").w(84),
+                        TableColumn::new("Sites").w(84),
+                        TableColumn::new("Rule").w(222),
                     ];
                     let rules = &snap.rules;
+                    let expanded = self.expanded_app.clone();
                     ui.table(&columns, t.apps.len()).show(|row, i| {
                         let a = &t.apps[i];
                         row.text(&a.name);
@@ -330,6 +334,19 @@ impl RouteX {
                         row.text(format_args!("{} / {}", a.direct, a.proxy)).muted();
                         row.text(format_bytes(a.up));
                         row.text(format_bytes(a.down));
+                        row.cell(|ui| {
+                            if a.hosts.is_empty() {
+                                ui.text("—").muted();
+                                return;
+                            }
+                            let open = expanded.as_deref() == Some(a.name.as_str());
+                            let label = format!("{} {}", a.hosts.len(), if open { "▴" } else { "▾" });
+                            let b = ui.button(label).small().tooltip("Show the sites this program reaches");
+                            let b = if open { b.primary() } else { b.outline() };
+                            if b.clicked() {
+                                toggle_sites = Some(a.name.clone());
+                            }
+                        });
                         row.cell(|ui| {
                             if a.name == "Unknown" {
                                 ui.text("—").muted();
@@ -354,8 +371,70 @@ impl RouteX {
                             });
                         });
                     });
+
+                    // Sites of the opened program, each with its own route for this program only.
+                    if let Some(app) = self.expanded_app.as_ref().and_then(|n| t.apps.iter().find(|a| &a.name == n)) {
+                        ui.separator();
+                        ui.row().w_fill().gap(12).items_center().children(|ui| {
+                            ui.icon(IconName::Globe);
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.text(format_args!("Sites used by {}", app.name)).font_semibold();
+                                ui.text("A route set here applies only to this site inside this program. Everything else keeps its normal route.").muted();
+                            });
+                            if ui.button("Close").ghost().small().clicked() {
+                                toggle_sites = Some(app.name.clone());
+                            }
+                        });
+                        let site_columns = [
+                            TableColumn::new("Site").w_fill(),
+                            TableColumn::new("Route").w(80),
+                            TableColumn::new("Open").w(56),
+                            TableColumn::new("Download").w(90),
+                            TableColumn::new("Rule for this program").w(236),
+                        ];
+                        let height = (40 + app.hosts.len() * 28).min(300) as f32;
+                        ui.table(&site_columns, app.hosts.len()).h(height).show(|row, i| {
+                            let h = &app.hosts[i];
+                            row.text(&h.host).mono();
+                            row.cell(|ui| {
+                                let b = ui.badge(if h.route == "DIRECT" { "Direct" } else { "Proxy" });
+                                if h.route == "DIRECT" { b } else { b.success() };
+                            });
+                            row.text(if h.open > 0 { h.open.to_string() } else { "—".into() }).muted();
+                            row.text(format_bytes(h.down));
+                            row.cell(|ui| {
+                                if h.host == "unknown" {
+                                    ui.text("—").muted();
+                                    return;
+                                }
+                                let (_, value) = site_rule(&h.host);
+                                let existing = rules
+                                    .iter()
+                                    .find(|r| r.program.as_deref() == Some(app.name.as_str()) && r.value == value);
+                                ui.row().gap(6).children(|ui| match existing {
+                                    Some(r) => {
+                                        ui.text(if r.action == RouteAction::Direct { "Always direct" } else { "Always proxy" }).muted();
+                                        if ui.button("Reset").small().outline().clicked() {
+                                            site_action = Some((app.name.clone(), h.host.clone(), None));
+                                        }
+                                    }
+                                    None => {
+                                        if ui.button("Direct").small().outline().clicked() {
+                                            site_action = Some((app.name.clone(), h.host.clone(), Some(RouteAction::Direct)));
+                                        }
+                                        if ui.button("Proxy").small().outline().clicked() {
+                                            site_action = Some((app.name.clone(), h.host.clone(), Some(RouteAction::Proxy)));
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    }
                 }
             });
+            if let Some(name) = toggle_sites {
+                self.expanded_app = if self.expanded_app.as_deref() == Some(name.as_str()) { None } else { Some(name) };
+            }
             if let Some((name, act)) = action {
                 let mut rules: Vec<CustomRule> = snap
                     .rules
@@ -364,11 +443,31 @@ impl RouteX {
                     .cloned()
                     .collect();
                 if let Some(act) = act {
-                    rules.push(CustomRule { id: String::new(), kind: RuleKind::ProcessName, value: name.clone(), action: act, enabled: true });
+                    rules.push(CustomRule { id: String::new(), kind: RuleKind::ProcessName, value: name.clone(), action: act, enabled: true, program: None });
                 }
                 let ctx = self.ctx.clone();
                 if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
                     self.toast_ok(if act.is_some() { "Rule saved. It applies on the next connect." } else { "Rule removed" });
+                }
+            }
+            if let Some((program, host, act)) = site_action {
+                let (kind, value) = site_rule(&host);
+                let mut rules: Vec<CustomRule> = snap
+                    .rules
+                    .iter()
+                    .filter(|r| !(r.program.as_deref() == Some(program.as_str()) && r.value == value))
+                    .cloned()
+                    .collect();
+                if let Some(act) = act {
+                    rules.push(CustomRule { id: String::new(), kind, value: value.clone(), action: act, enabled: true, program: Some(program.clone()) });
+                }
+                let ctx = self.ctx.clone();
+                if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
+                    self.toast_ok(match act {
+                        Some(RouteAction::Direct) => format!("{value} goes direct in {program} from the next connect"),
+                        Some(RouteAction::Proxy) => format!("{value} goes through the proxy in {program} from the next connect"),
+                        None => format!("Rule for {value} in {program} removed"),
+                    });
                 }
             }
 
@@ -949,6 +1048,7 @@ impl RouteX {
                             value: self.new_rule_value.trim().to_string(),
                             action: self.new_rule_action,
                             enabled: true,
+                            program: None,
                         });
                         self.new_rule_value.clear();
                         dirty = true;
@@ -969,7 +1069,14 @@ impl RouteX {
                     ui.table(&columns, draft.len()).show(|row, i| {
                         let r = &draft[i];
                         row.text(kind_label(r.kind)).muted();
-                        row.text(&r.value).mono();
+                        row.cell(|ui| {
+                            ui.row().gap(8).items_center().children(|ui| {
+                                ui.text(&r.value).mono();
+                                if let Some(p) = &r.program {
+                                    ui.text(format_args!("in {p}")).muted();
+                                }
+                            });
+                        });
                         row.cell(|ui| {
                             let b = ui.badge(if r.action == RouteAction::Direct { "Direct" } else { "Proxy" });
                             if r.action == RouteAction::Direct { b } else { b.success() };
@@ -1399,5 +1506,15 @@ impl RouteX {
             }
         }
         self.settings_draft = if draft != snap.settings { Some(draft) } else { None };
+    }
+}
+
+/// The rule for one site: an IP rule for an address, otherwise a domain-suffix rule without
+/// a leading "www." so the site's other subdomains follow it.
+fn site_rule(host: &str) -> (RuleKind, String) {
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        (RuleKind::Ip, host.to_string())
+    } else {
+        (RuleKind::DomainSuffix, host.trim_start_matches("www.").to_string())
     }
 }

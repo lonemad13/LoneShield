@@ -195,6 +195,9 @@ pub struct CustomRule {
     pub action: RouteAction,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// When set, the rule only applies to this program (exe name), e.g. one site in a browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
 }
 
 fn default_true() -> bool {
