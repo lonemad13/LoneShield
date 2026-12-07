@@ -105,7 +105,7 @@ export function Dashboard({ snap, reload, toast }: PageProps) {
                 value={snap.activeProfileId ?? ""}
                 disabled={running || busy}
                 onChange={(e) => void chooseProfile(e.target.value)}
-                className="mt-2 w-full max-w-md rounded-xl border border-white/10 bg-slate-950/80 px-4 py-2.5 text-lg font-semibold text-slate-100 focus:border-emerald-400/70 focus:outline-none disabled:opacity-60"
+                className="mt-2 w-full max-w-md truncate rounded-xl border border-white/10 bg-slate-950/80 px-4 py-2.5 text-base font-semibold text-slate-100 focus:border-emerald-400/70 focus:outline-none disabled:opacity-60"
               >
                 <option value="">— none selected —</option>
                 {snap.profiles.map((p) => (
@@ -194,7 +194,7 @@ function AppTable({ apps }: { apps: AppUsage[] }) {
         <tbody>
           {apps.map((a) => (
             <tr key={a.name} className="border-t border-white/5">
-              <td className="py-3 font-medium text-slate-100">{a.name}</td>
+              <td className="max-w-[16rem] truncate py-3 font-medium text-slate-100" title={a.name}>{a.name}</td>
               <td>
                 <Badge tone={ROUTE_TONE[a.route as keyof typeof ROUTE_TONE] ?? "slate"}>{a.route}</Badge>
               </td>
@@ -215,7 +215,7 @@ function Meta({ label, value, mono }: { label: string; value: string; mono?: boo
   return (
     <div>
       <div className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">{label}</div>
-      <div className={`mt-1 text-slate-200 ${mono ? "font-mono" : ""}`}>{value}</div>
+      <div className={`mt-1 break-words text-slate-200 ${mono ? "break-all font-mono text-xs" : "text-sm"}`}>{value}</div>
     </div>
   );
 }

@@ -119,7 +119,7 @@ export function Profiles({ snap, reload, toast }: PageProps) {
                       {p.subscriptionId && <span className="ml-2"><Badge tone="sky">subscription</Badge></span>}
                     </td>
                     <td className="uppercase text-slate-400">{p.protocol}</td>
-                    <td className="font-mono text-xs text-slate-400">{p.server}:{p.port}</td>
+                    <td className="max-w-[14rem] break-all font-mono text-xs text-slate-400">{p.server}:{p.port}</td>
                     <td className="text-slate-400">{p.transport.kind || "tcp"}{p.tls.reality ? " · reality" : p.tls.enabled ? " · tls" : ""}</td>
                     <td>
                       {lat?.latencyMs != null ? <span className="text-emerald-300">{lat.latencyMs} ms</span> : lat?.error ? <span className="text-xs text-rose-300">{lat.error}</span> : <span className="text-slate-600">—</span>}

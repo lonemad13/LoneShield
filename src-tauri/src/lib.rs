@@ -18,7 +18,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use store::Store;
-use tauri::menu::{Menu, MenuItem};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tunnel::Tunnel;
@@ -81,36 +81,120 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// Tray icon with Show / Connect-Disconnect / Quit. Closing the window only hides it; Quit is the
-/// only way to exit, and it tears down the tunnel first.
-fn build_tray(app: &AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Show RouteX", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", "Connect / Disconnect", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit RouteX", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &toggle, &quit])?;
+/// Snapshot of what the tray menu needs, read from the shared state.
+fn tray_state(app: &AppHandle) -> Option<(Vec<model::Profile>, Option<String>, String)> {
+    let ctx = app.try_state::<Arc<AppCtx>>()?;
+    let (profiles, active) = {
+        let d = ctx.data.lock().unwrap();
+        (d.profiles.clone(), d.active_profile_id.clone())
+    };
+    Some((profiles, active, ctx.tunnel.snapshot().state))
+}
 
+/// Rebuilds the tray menu from the current profiles and tunnel state. Called on startup, after
+/// every snapshot reload, and when the tunnel connects or disconnects.
+pub fn refresh_tray(app: &AppHandle) {
+    let Some((profiles, active, state)) = tray_state(app) else { return };
+    let running = state == "connected" || state == "starting";
+    let Some(tray) = app.tray_by_id("main-tray") else { return };
+
+    let build = || -> tauri::Result<Menu<tauri::Wry>> {
+        let show = MenuItem::with_id(app, "show", "Show RouteX", true, None::<&str>)?;
+        let toggle_label = if running { "Disconnect" } else { "Connect" };
+        let toggle = MenuItem::with_id(app, "toggle", toggle_label, true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, "quit", "Quit RouteX", true, None::<&str>)?;
+
+        let mut checks: Vec<CheckMenuItem<tauri::Wry>> = Vec::with_capacity(profiles.len());
+        for p in &profiles {
+            let checked = active.as_deref() == Some(p.id.as_str());
+            checks.push(CheckMenuItem::with_id(
+                app,
+                format!("profile:{}", p.id),
+                &p.name,
+                !running,
+                checked,
+                None::<&str>,
+            )?);
+        }
+        let empty = MenuItem::with_id(app, "no-profiles", "No configurations yet", false, None::<&str>)?;
+        let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = if checks.is_empty() {
+            vec![&empty]
+        } else {
+            checks.iter().map(|c| c as &dyn tauri::menu::IsMenuItem<tauri::Wry>).collect()
+        };
+        let label = if running { "Configuration (disconnect to change)" } else { "Switch configuration" };
+        let sub = Submenu::with_items(app, label, true, &refs)?;
+
+        Menu::with_items(app, &[&show, &toggle, &sub, &quit])
+    };
+
+    if let Ok(menu) = build() {
+        let _ = tray.set_menu(Some(menu));
+    }
+    let tip = match state.as_str() {
+        "connected" => "RouteX: connected",
+        "starting" => "RouteX: connecting…",
+        "error" => "RouteX: error",
+        _ => "RouteX: disconnected",
+    };
+    let _ = tray.set_tooltip(Some(tip));
+}
+
+/// Makes a profile the active one from the tray. Refused while the tunnel is running.
+fn activate_profile_from_tray(app: &AppHandle, id: &str) {
+    let Some(ctx) = app.try_state::<Arc<AppCtx>>() else { return };
+    let state = ctx.tunnel.snapshot().state;
+    if state == "connected" || state == "starting" {
+        return;
+    }
+    let changed = {
+        let mut d = ctx.data.lock().unwrap();
+        if d.profiles.iter().any(|p| p.id == id) {
+            d.active_profile_id = Some(id.to_string());
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        let _ = ctx.save();
+        refresh_tray(app);
+        let _ = app.emit("profiles-changed", ());
+    }
+}
+
+/// Tray icon: Show, Connect/Disconnect, configuration switcher, Quit. Closing the window only
+/// hides it; Quit is the only way to exit, and it tears the tunnel down first.
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
     let mut builder = TrayIconBuilder::with_id("main-tray")
         .tooltip("RouteX")
-        .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "show" => show_main_window(app),
-            "toggle" => {
-                if let Some(ctx) = app.try_state::<Arc<AppCtx>>() {
-                    let ctx = ctx.inner().clone();
-                    let handle = app.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let state = ctx.tunnel.snapshot().state;
-                        if state == "connected" || state == "starting" {
-                            let _ = tunnel::disconnect(ctx, handle).await;
-                        } else {
-                            let _ = tunnel::connect(ctx, handle).await;
-                        }
-                    });
-                }
+        .on_menu_event(|app, event| {
+            let id = event.id.as_ref();
+            if let Some(profile_id) = id.strip_prefix("profile:") {
+                activate_profile_from_tray(app, profile_id);
+                return;
             }
-            "quit" => app.exit(0),
-            _ => {}
+            match id {
+                "show" => show_main_window(app),
+                "toggle" => {
+                    if let Some(ctx) = app.try_state::<Arc<AppCtx>>() {
+                        let ctx = ctx.inner().clone();
+                        let handle = app.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let state = ctx.tunnel.snapshot().state;
+                            if state == "connected" || state == "starting" {
+                                let _ = tunnel::disconnect(ctx, handle.clone()).await;
+                            } else {
+                                let _ = tunnel::connect(ctx, handle.clone()).await;
+                            }
+                            let _ = handle.emit("profiles-changed", ());
+                        });
+                    }
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -126,6 +210,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<()> {
         builder = builder.icon(icon.clone());
     }
     builder.build(app)?;
+    refresh_tray(app);
     Ok(())
 }
 

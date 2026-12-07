@@ -57,6 +57,7 @@ export default function App() {
       }),
     );
     unsubs.push(onEvent("dataset-changed", () => void reload()));
+    unsubs.push(onEvent("profiles-changed", () => void reload()));
     const timer = setInterval(() => void reload(), 15000);
     return () => {
       clearInterval(timer);
@@ -109,7 +110,7 @@ export default function App() {
           <h1 className="text-lg font-semibold">{current.label}</h1>
           {!snap.elevated && <Notice tone="warn">Not running as administrator: TUN mode is unavailable.</Notice>}
         </header>
-        <div className="flex-1 overflow-y-auto p-8">
+        <div className="no-scrollbar flex-1 overflow-y-auto p-8">
           {page === "dashboard" && <Dashboard {...props} />}
           {page === "profiles" && <Profiles {...props} />}
           {page === "subscriptions" && <Subscriptions {...props} />}

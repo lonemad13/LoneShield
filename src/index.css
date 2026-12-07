@@ -19,3 +19,12 @@ textarea,
 select {
   user-select: text;
 }
+
+/* Scrollable content without a visible scrollbar. */
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}

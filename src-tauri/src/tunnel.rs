@@ -350,6 +350,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         s.error = None;
     });
     emit_status(&app, &ctx);
+    crate::refresh_tray(&app);
     log_system(&app, &ctx, format!("Tunnel connected via \"{}\"", profile.name), "info");
 
     tokio::spawn(monitor_loop(ctx.clone(), app.clone(), port, secret, rx));
@@ -377,6 +378,7 @@ pub async fn disconnect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus
         *s = TunnelStatus { state: "disconnected".into(), ..Default::default() };
     });
     emit_status(&app, &ctx);
+    crate::refresh_tray(&app);
     log_system(&app, &ctx, "Tunnel stopped; routes restored", "info");
     Ok(ctx.tunnel.snapshot())
 }
@@ -586,6 +588,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                 log_system(&app, &ctx, msg, "error");
                 teardown(&ctx, false).await;
                 emit_status(&app, &ctx);
+                crate::refresh_tray(&app);
             }
             break;
         }

@@ -56,7 +56,8 @@ fn save_err(e: String) -> String {
 }
 
 #[tauri::command]
-pub async fn get_snapshot(ctx: Ctx<'_>) -> Result<Snapshot, String> {
+pub async fn get_snapshot(ctx: Ctx<'_>, app: AppHandle) -> Result<Snapshot, String> {
+    crate::refresh_tray(&app);
     let ctx = ctx.inner().clone();
     let elevated = tokio::task::spawn_blocking(netwin::is_elevated).await.unwrap_or(false);
     let singbox_path = {
