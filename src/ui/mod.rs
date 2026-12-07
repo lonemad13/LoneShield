@@ -1,6 +1,7 @@
 //! CPUI front end. The app owns its state (CPUI rule 1); slow work runs on the Tokio runtime and
 //! reports back through a channel plus a `Waker` (CPUI guide, section 8).
 
+mod kit;
 mod pages;
 mod splash;
 mod tray;
@@ -11,7 +12,7 @@ use crate::datasets::DatasetStatus;
 use crate::model::{CustomRule, DayTraffic, Profile, RouteAction, RuleKind, Settings, Subscription};
 use crate::shim::{AppHandle, Sink};
 use crate::tunnel::TunnelStatus;
-use cpui::{App, AppControl, BaseColor, Bitmap, Color, Options, Theme, Ui, Waker, Window};
+use cpui::{App, AppControl, Bitmap, Options, Theme, Ui, Waker, Window};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -111,7 +112,37 @@ impl Snap {
     }
 }
 
-fn snapshot(ctx: &AppCtx) -> Snap {
+/// The parts of a snapshot that read files: refreshed every few seconds or after a change,
+/// not on every frame (a frame runs on each pointer move).
+#[derive(Clone)]
+pub(crate) struct SlowState {
+    at: std::time::Instant,
+    singbox_path_setting: String,
+    dataset: DatasetStatus,
+    singbox: Option<String>,
+    kill_switch_active: bool,
+}
+
+const SLOW_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn slow_state(ctx: &AppCtx, settings: &Settings, cache: &mut Option<SlowState>) -> SlowState {
+    if let Some(c) = cache.as_ref() {
+        if c.at.elapsed() < SLOW_TTL && c.singbox_path_setting == settings.singbox_path {
+            return c.clone();
+        }
+    }
+    let fresh = SlowState {
+        at: std::time::Instant::now(),
+        singbox_path_setting: settings.singbox_path.clone(),
+        dataset: ctx.datasets.status(),
+        singbox: crate::tunnel::find_singbox(ctx, settings).map(|p| p.to_string_lossy().into_owned()),
+        kill_switch_active: ctx.dirs.runtime.join("killswitch.json").exists(),
+    };
+    *cache = Some(fresh.clone());
+    fresh
+}
+
+fn snapshot(ctx: &AppCtx, cache: &mut Option<SlowState>) -> Snap {
     let d = ctx.data.lock().unwrap();
     let settings = d.settings.clone();
     let snap = Snap {
@@ -122,16 +153,14 @@ fn snapshot(ctx: &AppCtx) -> Snap {
         traffic: d.traffic_history.clone(),
         settings: settings.clone(),
         tunnel: ctx.tunnel.snapshot(),
-        dataset: ctx.datasets.status(),
+        dataset: DatasetStatus::default(),
         singbox: None,
-        kill_switch_active: ctx.dirs.runtime.join("killswitch.json").exists(),
+        kill_switch_active: false,
         elevated: ctx.elevated,
     };
     drop(d);
-    Snap {
-        singbox: crate::tunnel::find_singbox(ctx, &settings).map(|p| p.to_string_lossy().into_owned()),
-        ..snap
-    }
+    let slow = slow_state(ctx, &settings, cache);
+    Snap { dataset: slow.dataset, singbox: slow.singbox, kill_switch_active: slow.kill_switch_active, ..snap }
 }
 
 /// The start-up screen: checks for an update, offers it, or shows the download and install.
@@ -198,13 +227,13 @@ pub struct RouteX {
     pub(crate) splash_started: bool,
     pub(crate) download: Arc<commands::DownloadProgress>,
     pub(crate) logo: Option<Bitmap>,
+    pub(crate) slow: Option<SlowState>,
+    /// Log entries shown on the Logs page, with the filter and time they were read.
+    pub(crate) logs_cache: Option<(std::time::Instant, Option<&'static str>, Option<&'static str>, Arc<Vec<crate::logs::LogEntry>>)>,
 }
 
 pub fn theme() -> Theme {
-    Theme::dark()
-        .with_base_color(BaseColor::Slate)
-        .with_accent(Color::hex(0x10b981))
-        .with_radius(8.0)
+    kit::theme()
 }
 
 /// Options shared by every window (theme, fonts). The window itself opens from `update`.
@@ -273,6 +302,8 @@ impl RouteX {
             splash_started: false,
             download: Arc::new(commands::DownloadProgress::default()),
             logo: Bitmap::from_png(include_bytes!("../../assets/window.png")).ok(),
+            slow: None,
+            logs_cache: None,
         }
     }
 
@@ -325,6 +356,7 @@ impl RouteX {
         let ctx = self.ctx.clone();
         let app = self.app.clone();
         let ok = self.run(async move { commands::save_settings(&ctx, app, s).await }).is_some();
+        self.slow = None;
         if ok {
             self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -393,6 +425,8 @@ impl RouteX {
     fn drain_results(&mut self) {
         while let Ok(r) = self.results_rx.try_recv() {
             self.busy.remove(&r.key);
+            // Files may have changed (rule-set, sing-box, firewall state).
+            self.slow = None;
             if r.key == "install" && r.outcome.is_err() && matches!(self.splash, Splash::Installing(_)) {
                 // The update failed: go on to the app and say why.
                 self.splash = Splash::Hidden;
@@ -707,7 +741,7 @@ impl App for RouteX {
         if self.splash_page(ui) {
             return;
         }
-        let snap = snapshot(&self.ctx);
+        let snap = snapshot(&self.ctx, &mut self.slow);
         self.maybe_fetch_ip(&snap);
         if snap.tunnel.state == "connected" {
             // Live speeds and app usage change every second while connected.
@@ -806,7 +840,8 @@ impl App for RouteX {
 
         if self.bus.tray_dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
             if let Some(t) = &self.tray {
-                let snap = snapshot(&self.ctx);
+                self.slow = None;
+                let snap = snapshot(&self.ctx, &mut self.slow);
                 t.refresh(&snap);
             }
         }

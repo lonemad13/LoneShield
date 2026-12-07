@@ -30,7 +30,7 @@ pub struct DatasetMeta {
     pub geosite_url: String,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DatasetStatus {
     pub active: Option<DatasetMeta>,

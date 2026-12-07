@@ -1,10 +1,13 @@
-//! Pages of the desktop window: a fixed sidebar and a scrolling content area (CPUI layout guide,
-//! "A common page structure"). Every value shown is read from the backend; nothing is mocked.
+//! Pages of the desktop window: a fixed sidebar and a content area that scrolls without a visible
+//! scrollbar. Every value shown is read from the backend; nothing is mocked.
 
+use super::kit::{self, card_title, dot, hint, icon_tile, inset, panel, route_tag, stat, tag, tag_neutral};
+use super::kit::{AMBER, BG, BORDER_SOFT, DIRECT, GREEN, GREEN_TEXT, MIXED, PROXY, RED, SURFACE, TEXT_FAINT, TEXT_MUTED};
 use super::{Done, Page, RouteX, Snap};
 use crate::commands;
 use crate::model::{CustomRule, DnsProxyType, Mode, RouteAction, RuleKind, RulePriority, Settings};
-use cpui::{IconName, Rect, Sizing, TableColumn, Ui};
+use cpui::{Color, IconName, Rect, Sizing, TableColumn, Ui};
+use std::sync::Arc;
 
 pub fn format_bytes(n: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
@@ -24,8 +27,13 @@ pub fn format_bytes(n: u64) -> String {
     }
 }
 
-fn format_rate(n: u64) -> String {
-    format!("{}/s", format_bytes(n))
+/// A rate split into number and unit, for the stat cards ("1.2", "MB/s").
+fn rate_parts(n: u64) -> (String, String) {
+    let s = format_bytes(n);
+    match s.split_once(' ') {
+        Some((v, u)) => (v.to_string(), format!("{u}/s")),
+        None => (s, String::new()),
+    }
 }
 
 fn format_time(ms: Option<u64>) -> String {
@@ -53,28 +61,34 @@ fn kind_label(k: RuleKind) -> &'static str {
     }
 }
 
-/// Page heading: title, one-line description, optional actions on the right.
-fn header(ui: &mut Ui<'_>, title: &str, description: &str, actions: impl FnOnce(&mut Ui<'_>)) {
-    ui.row().w_fill().gap(16).items_center().children(|ui| {
-        ui.column().w_fill().gap(4).children(|ui| {
-            ui.title(title);
-            ui.text(description).muted();
-        });
-        ui.row().gap(8).children(|ui| {
-            actions(ui);
-        });
-    });
+fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Vpn => "VPN",
+        Mode::Gaming => "Gaming",
+        Mode::Proxy => "Proxy",
+    }
 }
 
-/// A small stat card: label above a large value.
-fn stat(ui: &mut Ui<'_>, icon: IconName, label: &str, value: &str) {
-    ui.card().w_fill().gap(6).children(|ui| {
-        ui.row().gap(6).items_center().children(|ui| {
-            ui.icon(icon);
-            ui.text(label).muted();
-        });
-        ui.heading(value);
-    });
+/// Colour and label of the tunnel state.
+fn state_look(state: &str) -> (Color, &'static str) {
+    match state {
+        "connected" => (GREEN, "Connected"),
+        "starting" => (AMBER, "Connecting"),
+        "stopping" => (AMBER, "Stopping"),
+        "error" => (RED, "Error"),
+        _ => (TEXT_FAINT, "Disconnected"),
+    }
+}
+
+/// Relay delay coloured by how good it is.
+fn delay_color(ms: u64) -> Color {
+    if ms < 250 {
+        GREEN_TEXT
+    } else if ms < 500 {
+        AMBER
+    } else {
+        RED
+    }
 }
 
 /// A labelled field in a column of a given width (fields have no size of their own).
@@ -89,51 +103,55 @@ fn field_w(ui: &mut Ui<'_>, width: Option<f32>, label: &str, f: impl FnOnce(&mut
     });
 }
 
+/// A one-pixel divider.
+fn divider(ui: &mut Ui<'_>) {
+    ui.row().w_fill().h(1).bg(BORDER_SOFT).children(|_| {});
+}
+
 impl RouteX {
     // ---------------------------------------------------------------- sidebar
 
     pub(crate) fn sidebar(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
-        ui.column().w(232).h_fill().p(16).gap(4).bg_muted().children(|ui| {
-            ui.row().gap(10).items_center().pb(18).pl(4).children(|ui| {
-                ui.icon(IconName::Navigation);
-                ui.heading("RouteX");
-            });
-            ui.sidebar_label("Overview");
-            ui.sidebar_item(&mut self.page, Page::Dashboard, "Dashboard").icon(IconName::Home);
-            ui.sidebar_item(&mut self.page, Page::Servers, "Servers").icon(IconName::Server);
-            ui.sidebar_label("Routing");
-            ui.sidebar_item(&mut self.page, Page::Rules, "Rules").icon(IconName::ShieldCheck);
-            ui.sidebar_item(&mut self.page, Page::Logs, "Connection logs").icon(IconName::List);
-            ui.sidebar_label("App");
-            ui.sidebar_item(&mut self.page, Page::Settings, "Settings").icon(IconName::Settings);
-            ui.spacer();
-            ui.card().w_fill().gap(6).children(|ui| {
-                let state = snap.tunnel.state.as_str();
-                let badge = ui.badge(match state {
-                    "connected" => "Connected",
-                    "starting" => "Connecting",
-                    "stopping" => "Stopping",
-                    "error" => "Error",
-                    _ => "Disconnected",
+        ui.row().w(kit::SIDEBAR_W).h_fill().children(|ui| {
+            ui.column().w_fill().h_fill().px(10).pt(18).pb(14).gap(2).bg(BG).children(|ui| {
+                ui.row().gap(11).items_center().px(6).pb(16).children(|ui| {
+                    ui.row().w(36).h(36).rounded(11).overflow_hidden().children(|ui| match &self.logo {
+                        Some(logo) => {
+                            ui.image(logo).size(36, 36);
+                        }
+                        None => {
+                            ui.icon(IconName::Navigation);
+                        }
+                    });
+                    ui.text("RouteX").text_size(18).font_extrabold();
                 });
-                match state {
-                    "connected" => badge.success(),
-                    "starting" | "stopping" => badge.warning(),
-                    "error" => badge.danger(),
-                    _ => badge,
-                };
+                ui.sidebar_label("Overview");
+                ui.sidebar_item(&mut self.page, Page::Dashboard, "Dashboard").icon(IconName::Home);
+                ui.sidebar_item(&mut self.page, Page::Servers, "Servers").icon(IconName::Server);
+                ui.sidebar_label("Routing");
+                ui.sidebar_item(&mut self.page, Page::Rules, "Rules").icon(IconName::ShieldCheck);
+                ui.sidebar_item(&mut self.page, Page::Logs, "Connection logs").icon(IconName::List);
+                ui.sidebar_label("App");
+                ui.sidebar_item(&mut self.page, Page::Settings, "Settings").icon(IconName::Settings);
+                ui.spacer();
+
+                let (color, label) = state_look(&snap.tunnel.state);
                 let name = snap.tunnel.profile_name.clone().or_else(|| {
                     snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id)).map(|p| p.name.clone())
                 });
-                ui.text(name.unwrap_or_else(|| "No server selected".into())).muted();
-                ui.text(match snap.settings.mode {
-                    Mode::Vpn => "VPN mode",
-                    Mode::Gaming => "Gaming mode",
-                    Mode::Proxy => "Proxy mode",
-                })
-                .muted();
+                ui.column().w_fill().p(13).gap(7).bg(SURFACE).border(1, color.alpha(0.3)).rounded(12).children(|ui| {
+                    ui.row().gap(8).items_center().children(|ui| {
+                        ui.row().w(16).h(16).rounded(8).bg(color.alpha(0.18)).center().children(|ui| dot(ui, color, 7.0));
+                        tag(ui, label, if color == TEXT_FAINT { TEXT_MUTED } else { color });
+                    });
+                    ui.text(name.unwrap_or_else(|| "No server selected".into())).font_semibold().truncate();
+                    hint(ui, format_args!("Mode: {}", mode_label(snap.settings.mode)));
+                });
+                ui.row().w_fill().justify_center().pt(10).children(|ui| {
+                    ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).text_sm().text_color(TEXT_FAINT);
+                });
             });
-            ui.text(format_args!("Version {}", env!("CARGO_PKG_VERSION"))).muted();
+            ui.column().w(1).h_fill().bg(BORDER_SOFT).children(|_| {});
         });
     }
 
@@ -148,73 +166,137 @@ impl RouteX {
             && snap.singbox.is_some()
             && snap.dataset.in_use.is_some();
 
-        ui.scroll().fill().p(28).gap(20).children(|ui| {
-            header(ui, "Dashboard", "Iranian destinations go direct. Everything else goes through your proxy.", |_| {});
+        kit::page(ui, 22.0, |ui| {
+            kit::header(ui, "Dashboard", "Your connection, live traffic and what is using the tunnel.", |_| {});
 
             if let Some(err) = &t.error {
                 ui.alert(err).danger().title("Connection problem");
             }
             if !running {
-                let mut missing = Vec::new();
-                if !snap.elevated {
-                    missing.push("Run RouteX as administrator; TUN mode needs it.");
-                }
-                if snap.singbox.is_none() {
-                    missing.push("sing-box.exe was not found. Set its path in Settings.");
-                }
-                if snap.dataset.in_use.is_none() {
-                    missing.push("No Iranian rule-set yet. Use Update now in Rules.");
-                }
-                if active.is_none() {
-                    missing.push("Choose a server below.");
-                }
-                if !missing.is_empty() {
-                    ui.alert(missing.join("  ")).warning().title("Before you connect");
+                let checks = [
+                    (snap.elevated || !snap.settings.mode.uses_tun(), "Running as administrator", "Run RouteX as administrator; VPN and Gaming modes need it"),
+                    (snap.singbox.is_some(), "sing-box core found", "sing-box.exe was not found; set its path in Settings"),
+                    (snap.dataset.in_use.is_some(), "Iranian rule-set installed", "Iranian rule-set not installed yet; use Update now in Rules"),
+                    (active.is_some(), "Server chosen", "Choose a server below"),
+                ];
+                if checks.iter().any(|c| !c.0) {
+                    ui.row().w_fill().gap(12).px(16).py(13).bg(AMBER.alpha(0.08)).border(1, AMBER.alpha(0.3)).rounded(11).children(|ui| {
+                        ui.icon(IconName::Warning).text_color(AMBER);
+                        ui.column().w_fill().gap(4).children(|ui| {
+                            ui.text("Before you connect").font_semibold();
+                            for (ok, done, todo) in checks {
+                                ui.row().gap(8).items_center().children(|ui| {
+                                    if ok {
+                                        ui.icon(IconName::Check).size(14).text_color(GREEN);
+                                        ui.text(done).text_sm().text_color(TEXT_MUTED);
+                                    } else {
+                                        ui.icon(IconName::Circle).size(14).text_color(AMBER);
+                                        ui.text(todo).text_sm().text_color(AMBER);
+                                    }
+                                });
+                            }
+                        });
+                    });
                 }
             }
 
-            // Connection: mode, server, connect
-            let mode = snap.settings.mode;
-            ui.card().w_fill().gap(14).children(|ui| {
-                ui.row().w_fill().gap(12).items_center().children(|ui| {
-                    ui.text("Mode").muted().w(48);
-                    let mut chosen = mode;
-                    let mut changed = false;
-                    ui.row().disabled(running).children(|ui| {
-                        changed = ui.segmented(&mut chosen).aria_label("Mode").children(|g| {
-                            g.item(Mode::Vpn, "VPN");
-                            g.item(Mode::Gaming, "Gaming");
-                            g.item(Mode::Proxy, "Proxy");
-                        });
-                    });
-                    if changed && chosen != mode {
-                        if self.update_settings(|s| s.mode = chosen) && chosen == Mode::Gaming {
-                            self.load_programs();
+            self.connection_card(ui, snap, running, can_connect);
+            self.add_game_dialog(ui, snap);
+
+            // Live numbers
+            let ip = match &self.public_ip {
+                Some((_, ip)) => ip.clone(),
+                None if t.state == "connected" => "checking…".into(),
+                None => "—".into(),
+            };
+            let (latency, latency_unit) = match (t.latency_ms, &t.latency_error) {
+                (Some(ms), _) => (ms.to_string(), "ms"),
+                (None, Some(_)) => ("—".into(), "no answer"),
+                _ => ("—".into(), ""),
+            };
+            let (up, up_unit) = rate_parts(t.upload_speed);
+            let (down, down_unit) = rate_parts(t.download_speed);
+            ui.grid(170).w_fill().gap(16).children(|ui| {
+                stat(ui, IconName::Timer, DIRECT, "Latency", &latency, latency_unit, false);
+                stat(ui, IconName::Globe, MIXED, "Public IP", &ip, "", true);
+                stat(ui, IconName::Upload, GREEN, "Upload speed", &up, &up_unit, false);
+                stat(ui, IconName::Download, PROXY, "Download speed", &down, &down_unit, false);
+            });
+
+            // Routing split
+            let direct = t.direct_upload + t.direct_download;
+            let proxied = t.proxy_upload + t.proxy_download;
+            let total = direct + proxied;
+            let fraction = if total > 0 { direct as f32 / total as f32 } else { 0.0 };
+            panel(ui).children(|ui| {
+                ui.row().w_fill().items_center().justify_between().children(|ui| {
+                    ui.text("Routing split").text_size(16).font_bold();
+                    ui.text(format_args!("{} direct  ·  {} proxied", format_bytes(direct), format_bytes(proxied))).mono().text_sm().text_color(TEXT_MUTED);
+                });
+                ui.canvas(Sizing::FILL, 14).paint(|p| {
+                    let (w, h) = p.size();
+                    p.rounded(Rect::new(0.0, 0.0, w, h), 7.0, kit::INSET);
+                    if total > 0 {
+                        let split = (w * fraction).round();
+                        if fraction < 1.0 {
+                            p.rounded(Rect::new(0.0, 0.0, w, h), 7.0, PROXY);
+                        }
+                        if fraction > 0.0 {
+                            p.rounded(Rect::new(0.0, 0.0, split.max(h), h), 7.0, DIRECT);
+                            if fraction < 1.0 {
+                                // Square the joint between the two parts.
+                                p.rect(Rect::new((split - 7.0).max(0.0), 0.0, 7.0_f32.min(split), h), DIRECT);
+                            }
                         }
                     }
-                    ui.text(match mode {
-                        Mode::Vpn => "Every app goes through RouteX. Iranian sites go direct, the rest through the proxy.",
-                        Mode::Gaming => "Like VPN, but the games below bypass RouteX completely.",
-                        Mode::Proxy => "No system-wide tunnel. Apps that you point at the local proxy use RouteX.",
-                    })
-                    .muted()
-                    .w_fill();
                 });
-                ui.separator();
+                ui.row().gap(10).children(|ui| {
+                    let pct = (fraction * 100.0).round();
+                    tag(ui, &format!("● Direct  {pct:.0}%"), DIRECT);
+                    tag(ui, &format!("● Proxy  {:.0}%", if total > 0 { 100.0 - pct } else { 0.0 }), PROXY);
+                });
+            });
+
+            self.applications_card(ui, snap, running);
+            history_card(ui, snap);
+        });
+    }
+
+    /// The hero card: state, server, Connect, mode and the mode's own panel.
+    fn connection_card(&mut self, ui: &mut Ui<'_>, snap: &Snap, running: bool, can_connect: bool) {
+        let t = &snap.tunnel;
+        let mode = snap.settings.mode;
+        let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
+        let (color, _) = state_look(&t.state);
+        let accent = if t.state == "disconnected" || t.state.is_empty() { kit::BORDER_STRONG } else { color };
+        let fill = if running { SURFACE.mix(accent, 0.05) } else { SURFACE };
+        ui.column().w_fill().bg(fill).border(1, accent.alpha(0.45)).rounded(18).children(|ui| {
+            ui.column().w_fill().px(26).pt(22).pb(24).gap(16).children(|ui| {
                 ui.row().w_fill().gap(16).items_center().children(|ui| {
-                    ui.column().w_fill().gap(6).children(|ui| {
-                        ui.text("Server").muted();
-                        let mut options: Vec<(String, String)> = vec![(String::new(), "Choose a server".into())];
-                        options.extend(snap.profiles.iter().map(|p| (p.id.clone(), format!("{}  ·  {}", p.name, p.protocol.as_str()))));
-                        let mut selected = snap.active.clone().unwrap_or_default();
-                        let changed = ui.select(&mut selected, &options).w_fill().disabled(running).changed();
-                        if changed {
-                            let ctx = self.ctx.clone();
-                            let id = if selected.is_empty() { None } else { Some(selected) };
-                            self.run(async move { commands::set_active_profile(&ctx, id).await });
-                        }
-                        if running {
-                            ui.text("Disconnect to change the server or the mode.").muted();
+                    ui.row().w(56).h(56).rounded(28).bg(accent.alpha(0.12)).center().children(|ui| {
+                        ui.row().w(42).h(42).rounded(21).border(1, accent.alpha(0.4)).center().children(|ui| {
+                            ui.icon(if running { IconName::Zap } else { IconName::Power }).size(20).text_color(if running { color } else { TEXT_MUTED });
+                        });
+                    });
+                    ui.column().w_fill().gap(2).children(|ui| {
+                        ui.text(match t.state.as_str() {
+                            "connected" => "Connected",
+                            "starting" => "Connecting…",
+                            "stopping" => "Disconnecting…",
+                            "error" => "Connection failed",
+                            _ => "Not connected",
+                        })
+                        .text_size(20)
+                        .font_extrabold();
+                        match active {
+                            Some(p) => {
+                                ui.row().gap(6).items_center().children(|ui| {
+                                    ui.text(&p.name).text_color(TEXT_MUTED).truncate();
+                                    ui.text("·").text_color(TEXT_FAINT);
+                                    ui.text(format_args!("{}:{}", p.server, p.port)).mono().text_sm().text_color(TEXT_MUTED).truncate();
+                                });
+                            }
+                            None => hint(ui, "Choose a server below, then connect."),
                         }
                     });
                     let label = if running { "Disconnect" } else { "Connect" };
@@ -229,279 +311,247 @@ impl RouteX {
                     }
                 });
 
+                divider(ui);
+
+                ui.row().w_fill().gap(14).items_center().children(|ui| {
+                    let mut chosen = mode;
+                    let mut changed = false;
+                    ui.row().disabled(running).children(|ui| {
+                        changed = ui.segmented(&mut chosen).aria_label("Mode").children(|g| {
+                            g.item(Mode::Vpn, "VPN").icon(IconName::Shield);
+                            g.item(Mode::Gaming, "Gaming").icon(IconName::Play);
+                            g.item(Mode::Proxy, "Proxy").icon(IconName::Link);
+                        });
+                    });
+                    if changed && chosen != mode && self.update_settings(|s| s.mode = chosen) && chosen == Mode::Gaming {
+                        self.load_programs();
+                    }
+                    ui.text(match mode {
+                        Mode::Vpn => "Every program on this PC: Iranian destinations direct, everything else through the proxy.",
+                        Mode::Gaming => "Like VPN, but the games below bypass RouteX and connect directly.",
+                        Mode::Proxy => "No system-wide tunnel: a local SOCKS5/HTTP proxy for the apps you point at it.",
+                    })
+                    .text_sm()
+                    .text_color(TEXT_MUTED)
+                    .w_fill();
+                });
+
+                ui.row().w_fill().gap(12).items_center().children(|ui| {
+                    let mut options: Vec<(String, String)> = vec![(String::new(), "Choose a server".into())];
+                    options.extend(snap.profiles.iter().map(|p| (p.id.clone(), format!("{}  ·  {}  ·  {}:{}", p.name, p.protocol.as_str(), p.server, p.port))));
+                    let mut selected = snap.active.clone().unwrap_or_default();
+                    ui.column().w_fill().max_w(440).children(|ui| {
+                        if ui.select(&mut selected, &options).w_fill().disabled(running).changed() {
+                            let ctx = self.ctx.clone();
+                            let id = if selected.is_empty() { None } else { Some(selected.clone()) };
+                            self.run(async move { commands::set_active_profile(&ctx, id).await });
+                        }
+                    });
+                    if running {
+                        hint(ui, "Disconnect to change the server or the mode");
+                    }
+                });
+
                 match mode {
                     Mode::Proxy => {
                         let address = format!("127.0.0.1:{}", snap.settings.proxy_port);
-                        ui.separator();
-                        ui.row().w_fill().gap(12).items_center().children(|ui| {
-                            ui.icon(IconName::Link);
-                            ui.column().w_fill().gap(2).children(|ui| {
-                                ui.text(format_args!("SOCKS5 and HTTP proxy at {address}")).font_semibold();
-                                ui.text(if running {
-                                    "Running. Set this address in an app's proxy settings to send it through RouteX."
-                                } else {
-                                    "Opens when you connect. Change the port in Settings."
-                                })
-                                .muted();
+                        inset(ui).children(|ui| {
+                            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                                ui.column().w_fill().gap(2).children(|ui| {
+                                    ui.row().gap(6).items_center().children(|ui| {
+                                        ui.text("SOCKS5 and HTTP proxy at");
+                                        ui.text(&address).mono().font_semibold();
+                                    });
+                                    hint(ui, if running {
+                                        "Running. Point any app's proxy settings here."
+                                    } else {
+                                        "Opens when you connect. Change the port in Settings."
+                                    });
+                                });
+                                if ui.button("Copy").icon(IconName::Copy).small().outline().clicked() {
+                                    ui.copy_text(address.clone());
+                                    self.toast_ok("Proxy address copied");
+                                }
                             });
-                            if ui.button("Copy").icon(IconName::Copy).small().outline().clicked() {
-                                ui.copy_text(address.clone());
-                                self.toast_ok("Proxy address copied");
-                            }
                         });
                     }
-                    Mode::Gaming => {
-                        ui.separator();
-                        self.games_panel(ui, snap, running);
-                    }
+                    Mode::Gaming => self.games_panel(ui, snap, running),
                     Mode::Vpn => {}
                 }
             });
-            self.add_game_dialog(ui, snap);
+        });
+    }
 
-
-            // Live numbers
-            let ip = match &self.public_ip {
-                Some((_, ip)) => ip.clone(),
-                None if t.state == "connected" => "checking…".into(),
-                None => "—".into(),
-            };
-            let latency = match (t.latency_ms, &t.latency_error) {
-                (Some(ms), _) => format!("{ms} ms"),
-                (None, Some(_)) => "no answer".into(),
-                _ => "—".into(),
-            };
-            ui.grid(170).w_fill().gap(16).children(|ui| {
-                stat(ui, IconName::Timer, "Latency", &latency);
-                stat(ui, IconName::Globe, "Public IP", &ip);
-                stat(ui, IconName::Upload, "Upload", &format_rate(t.upload_speed));
-                stat(ui, IconName::Download, "Download", &format_rate(t.download_speed));
-            });
-
-            // Routing split
-            let direct = t.direct_upload + t.direct_download;
-            let proxied = t.proxy_upload + t.proxy_download;
-            let total = direct + proxied;
-            ui.card().w_fill().gap(10).children(|ui| {
-                ui.row().w_fill().justify_between().children(|ui| {
-                    ui.heading("Routing split");
-                    ui.text(format_args!("{} this session", format_bytes(total))).muted();
+    fn applications_card(&mut self, ui: &mut Ui<'_>, snap: &Snap, running: bool) {
+        let t = &snap.tunnel;
+        let mut action: Option<(String, Option<RouteAction>)> = None;
+        let mut site_action: Option<(String, String, Option<RouteAction>)> = None;
+        let mut toggle_sites: Option<String> = None;
+        panel(ui).children(|ui| {
+            card_title(ui, "Applications", running.then_some(format!("{} active", t.apps.len())).as_deref());
+            if !running {
+                ui.empty("Not connected").icon(IconName::Monitor).description("Connect to see which programs use the tunnel and which route they take.");
+                return;
+            }
+            if t.apps.is_empty() {
+                hint(ui, "No application traffic yet.");
+                return;
+            }
+            let columns = [
+                TableColumn::new("Program").w_fill(),
+                TableColumn::new("Route").w(72),
+                TableColumn::new("Direct / Proxy").w(104),
+                TableColumn::new("Upload").w(72),
+                TableColumn::new("Download").w(76),
+                TableColumn::new("Sites").w(98),
+                TableColumn::new("Rule").w(188),
+            ];
+            let rules = &snap.rules;
+            let expanded = self.expanded_app.clone();
+            let height = kit::table_height(ui, t.apps.len());
+            ui.table(&columns, t.apps.len()).h(height).show(|row, i| {
+                let a = &t.apps[i];
+                row.text(&a.name).font_semibold();
+                row.cell(|ui| route_tag(ui, &a.route));
+                row.text(format_args!("{} / {}", a.direct, a.proxy)).mono().text_sm().text_color(TEXT_MUTED);
+                row.text(format_bytes(a.up)).mono().text_sm();
+                row.text(format_bytes(a.down)).mono().text_sm();
+                row.cell(|ui| {
+                    if a.hosts.is_empty() {
+                        ui.text("—").text_color(TEXT_FAINT);
+                        return;
+                    }
+                    let open = expanded.as_deref() == Some(a.name.as_str());
+                    let b = ui
+                        .button(format_args!("Sites ({})", a.hosts.len()))
+                        .icon_end(if open { IconName::ChevronUp } else { IconName::ChevronDown })
+                        .small()
+                        .tooltip("Show the sites this program reaches");
+                    let b = if open { b.outline() } else { b.ghost() };
+                    if b.clicked() {
+                        toggle_sites = Some(a.name.clone());
+                    }
                 });
-                let fraction = if total > 0 { direct as f64 / total as f64 } else { 0.0 };
-                ui.progress(fraction).w_fill();
-                ui.row().w_fill().justify_between().children(|ui| {
-                    ui.text(format_args!("Direct  {}  ·  {:.0}%", format_bytes(direct), fraction * 100.0));
-                    ui.text(format_args!("Proxy  {}  ·  {:.0}%", format_bytes(proxied), if total > 0 { 100.0 - fraction * 100.0 } else { 0.0 }));
-                });
-            });
-
-            // Applications
-            let mut action: Option<(String, Option<RouteAction>)> = None;
-            let mut site_action: Option<(String, String, Option<RouteAction>)> = None;
-            let mut toggle_sites: Option<String> = None;
-            ui.card().w_fill().gap(10).children(|ui| {
-                ui.row().w_fill().justify_between().children(|ui| {
-                    ui.heading("Applications");
-                    ui.text(format_args!("{} active", t.apps.len())).muted();
-                });
-                if !running {
-                    ui.empty("Not connected").icon(IconName::Monitor).description("Connect to see which programs use the tunnel and which route they take.");
-                } else if t.apps.is_empty() {
-                    ui.text("No application traffic yet.").muted();
-                } else {
-                    let columns = [
-                        TableColumn::new("Application").w_fill(),
-                        TableColumn::new("Route").w(80),
-                        TableColumn::new("Open").w(60),
-                        TableColumn::new("Upload").w(80),
-                        TableColumn::new("Download").w(84),
-                        TableColumn::new("Sites").w(84),
-                        TableColumn::new("Rule").w(222),
-                    ];
-                    let rules = &snap.rules;
-                    let expanded = self.expanded_app.clone();
-                    ui.table(&columns, t.apps.len()).show(|row, i| {
-                        let a = &t.apps[i];
-                        row.text(&a.name);
-                        row.cell(|ui| {
-                            let b = ui.badge(&a.route);
-                            match a.route.as_str() {
-                                "DIRECT" => b,
-                                "PROXY" => b.success(),
-                                _ => b.warning(),
-                            };
-                        });
-                        row.text(format_args!("{} / {}", a.direct, a.proxy)).muted();
-                        row.text(format_bytes(a.up));
-                        row.text(format_bytes(a.down));
-                        row.cell(|ui| {
-                            if a.hosts.is_empty() {
-                                ui.text("—").muted();
-                                return;
+                row.cell(|ui| {
+                    if a.name == "Unknown" {
+                        ui.text("—").text_color(TEXT_FAINT);
+                        return;
+                    }
+                    let existing = rules.iter().find(|r| r.kind == RuleKind::ProcessName && r.value == a.name.to_lowercase());
+                    ui.row().gap(6).items_center().children(|ui| match existing {
+                        Some(r) => {
+                            tag(ui, if r.action == RouteAction::Direct { "Always direct" } else { "Always proxy" }, if r.action == RouteAction::Direct { DIRECT } else { PROXY });
+                            if ui.button("Reset").small().ghost().clicked() {
+                                action = Some((a.name.clone(), None));
                             }
-                            let open = expanded.as_deref() == Some(a.name.as_str());
-                            let label = format!("{} {}", a.hosts.len(), if open { "▴" } else { "▾" });
-                            let b = ui.button(label).small().tooltip("Show the sites this program reaches");
-                            let b = if open { b.primary() } else { b.outline() };
-                            if b.clicked() {
-                                toggle_sites = Some(a.name.clone());
+                        }
+                        None => {
+                            if ui.button("Always direct").small().ghost().clicked() {
+                                action = Some((a.name.clone(), Some(RouteAction::Direct)));
                             }
-                        });
-                        row.cell(|ui| {
-                            if a.name == "Unknown" {
-                                ui.text("—").muted();
-                                return;
+                            if ui.button("Always proxy").small().ghost().clicked() {
+                                action = Some((a.name.clone(), Some(RouteAction::Proxy)));
                             }
-                            let existing = rules.iter().find(|r| r.kind == RuleKind::ProcessName && r.value == a.name.to_lowercase());
-                            ui.row().gap(6).children(|ui| match existing {
-                                Some(r) => {
-                                    ui.text(if r.action == RouteAction::Direct { "Always direct" } else { "Always proxy" }).muted();
-                                    if ui.button("Reset").small().outline().clicked() {
-                                        action = Some((a.name.clone(), None));
-                                    }
-                                }
-                                None => {
-                                    if ui.button("Always direct").small().outline().clicked() {
-                                        action = Some((a.name.clone(), Some(RouteAction::Direct)));
-                                    }
-                                    if ui.button("Always proxy").small().outline().clicked() {
-                                        action = Some((a.name.clone(), Some(RouteAction::Proxy)));
-                                    }
-                                }
-                            });
-                        });
+                        }
                     });
+                });
+            });
 
-                    // Sites of the opened program, each with its own route for this program only.
-                    if let Some(app) = self.expanded_app.as_ref().and_then(|n| t.apps.iter().find(|a| &a.name == n)) {
-                        ui.separator();
-                        ui.row().w_fill().gap(12).items_center().children(|ui| {
-                            ui.icon(IconName::Globe);
+            // Sites of the opened program, each with its own route for this program only.
+            if let Some(app) = self.expanded_app.as_ref().and_then(|n| t.apps.iter().find(|a| &a.name == n)) {
+                ui.row().w_fill().pl(24).children(|ui| {
+                    inset(ui).children(|ui| {
+                        ui.row().w_fill().gap(10).items_center().children(|ui| {
+                            icon_tile(ui, IconName::Globe, DIRECT, 28.0);
                             ui.column().w_fill().gap(2).children(|ui| {
                                 ui.text(format_args!("Sites used by {}", app.name)).font_semibold();
-                                ui.text("A route set here applies only to this site inside this program. Everything else keeps its normal route.").muted();
+                                hint(ui, format_args!("Actions here apply only to this site inside {}.", app.name));
                             });
-                            if ui.button("Close").ghost().small().clicked() {
+                            if ui.button("Close").icon(IconName::Close).ghost().small().clicked() {
                                 toggle_sites = Some(app.name.clone());
                             }
                         });
                         let site_columns = [
                             TableColumn::new("Site").w_fill(),
-                            TableColumn::new("Route").w(80),
+                            TableColumn::new("Route").w(76),
                             TableColumn::new("Open").w(56),
-                            TableColumn::new("Download").w(90),
-                            TableColumn::new("Rule for this program").w(236),
+                            TableColumn::new("Download").w(86),
+                            TableColumn::new("Rule for this program").w(212),
                         ];
-                        let height = (40 + app.hosts.len() * 28).min(300) as f32;
+                        let height = kit::table_height(ui, app.hosts.len());
                         ui.table(&site_columns, app.hosts.len()).h(height).show(|row, i| {
                             let h = &app.hosts[i];
-                            row.text(&h.host).mono();
-                            row.cell(|ui| {
-                                let b = ui.badge(if h.route == "DIRECT" { "Direct" } else { "Proxy" });
-                                if h.route == "DIRECT" { b } else { b.success() };
-                            });
-                            row.text(if h.open > 0 { h.open.to_string() } else { "—".into() }).muted();
-                            row.text(format_bytes(h.down));
+                            row.text(&h.host).mono().text_sm();
+                            row.cell(|ui| route_tag(ui, if h.route == "DIRECT" { "DIRECT" } else { "PROXY" }));
+                            row.text(if h.open > 0 { h.open.to_string() } else { "—".into() }).mono().text_sm().text_color(TEXT_MUTED);
+                            row.text(format_bytes(h.down)).mono().text_sm();
                             row.cell(|ui| {
                                 if h.host == "unknown" {
-                                    ui.text("—").muted();
+                                    ui.text("—").text_color(TEXT_FAINT);
                                     return;
                                 }
                                 let (_, value) = site_rule(&h.host);
-                                let existing = rules
-                                    .iter()
-                                    .find(|r| r.program.as_deref() == Some(app.name.as_str()) && r.value == value);
-                                ui.row().gap(6).children(|ui| match existing {
+                                let existing = rules.iter().find(|r| r.program.as_deref() == Some(app.name.as_str()) && r.value == value);
+                                ui.row().gap(6).items_center().children(|ui| match existing {
                                     Some(r) => {
-                                        ui.text(if r.action == RouteAction::Direct { "Always direct" } else { "Always proxy" }).muted();
-                                        if ui.button("Reset").small().outline().clicked() {
+                                        tag(ui, if r.action == RouteAction::Direct { "Always direct" } else { "Always proxy" }, if r.action == RouteAction::Direct { DIRECT } else { PROXY });
+                                        if ui.button("Reset").small().ghost().clicked() {
                                             site_action = Some((app.name.clone(), h.host.clone(), None));
                                         }
                                     }
                                     None => {
-                                        if ui.button("Direct").small().outline().clicked() {
+                                        if ui.button("Direct").small().ghost().clicked() {
                                             site_action = Some((app.name.clone(), h.host.clone(), Some(RouteAction::Direct)));
                                         }
-                                        if ui.button("Proxy").small().outline().clicked() {
+                                        if ui.button("Proxy").small().ghost().clicked() {
                                             site_action = Some((app.name.clone(), h.host.clone(), Some(RouteAction::Proxy)));
                                         }
                                     }
                                 });
                             });
                         });
-                    }
-                }
-            });
-            if let Some(name) = toggle_sites {
-                self.expanded_app = if self.expanded_app.as_deref() == Some(name.as_str()) { None } else { Some(name) };
-            }
-            if let Some((name, act)) = action {
-                let mut rules: Vec<CustomRule> = snap
-                    .rules
-                    .iter()
-                    .filter(|r| !(r.kind == RuleKind::ProcessName && r.value == name.to_lowercase()))
-                    .cloned()
-                    .collect();
-                if let Some(act) = act {
-                    rules.push(CustomRule { id: String::new(), kind: RuleKind::ProcessName, value: name.clone(), action: act, enabled: true, program: None });
-                }
-                let ctx = self.ctx.clone();
-                if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
-                    self.toast_ok(if act.is_some() { "Rule saved. It applies on the next connect." } else { "Rule removed" });
-                }
-            }
-            if let Some((program, host, act)) = site_action {
-                let (kind, value) = site_rule(&host);
-                let mut rules: Vec<CustomRule> = snap
-                    .rules
-                    .iter()
-                    .filter(|r| !(r.program.as_deref() == Some(program.as_str()) && r.value == value))
-                    .cloned()
-                    .collect();
-                if let Some(act) = act {
-                    rules.push(CustomRule { id: String::new(), kind, value: value.clone(), action: act, enabled: true, program: Some(program.clone()) });
-                }
-                let ctx = self.ctx.clone();
-                if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
-                    self.toast_ok(match act {
-                        Some(RouteAction::Direct) => format!("{value} goes direct in {program} from the next connect"),
-                        Some(RouteAction::Proxy) => format!("{value} goes through the proxy in {program} from the next connect"),
-                        None => format!("Rule for {value} in {program} removed"),
                     });
-                }
+                });
             }
-
-            // Traffic history
-            ui.card().w_fill().gap(10).children(|ui| {
-                ui.heading("Last 7 days");
-                let days: Vec<_> = snap.traffic.iter().rev().take(7).rev().cloned().collect();
-                if days.is_empty() {
-                    ui.text("No traffic recorded yet.").muted();
-                    return;
-                }
-                let max = days.iter().map(|d| d.direct_up + d.direct_down + d.proxy_up + d.proxy_down).max().unwrap_or(1).max(1) as f32;
-                ui.canvas(Sizing::FILL, 140).paint(|p| {
-                    let (w, h) = p.size();
-                    let theme = *p.theme();
-                    let slot = w / days.len() as f32;
-                    let bar = (slot * 0.5).min(48.0);
-                    for (i, d) in days.iter().enumerate() {
-                        let x = i as f32 * slot + (slot - bar) / 2.0;
-                        let direct = (d.direct_up + d.direct_down) as f32 / max * h;
-                        let proxy = (d.proxy_up + d.proxy_down) as f32 / max * h;
-                        p.rounded(Rect { x, y: 0.0, w: bar, h }, 6.0, theme.muted);
-                        p.rounded(Rect { x, y: h - direct - proxy, w: bar, h: proxy }, 6.0, theme.accent);
-                        p.rounded(Rect { x, y: h - direct, w: bar, h: direct }, 6.0, theme.secondary_foreground);
-                    }
-                });
-                ui.row().w_fill().justify_around().children(|ui| {
-                    for d in &days {
-                        ui.text(&d.day[5..]).muted();
-                    }
-                });
-                ui.text("Light: direct  ·  Green: through the proxy").muted();
-            });
         });
+        if let Some(name) = toggle_sites {
+            self.expanded_app = if self.expanded_app.as_deref() == Some(name.as_str()) { None } else { Some(name) };
+        }
+        if let Some((name, act)) = action {
+            let mut rules: Vec<CustomRule> = snap
+                .rules
+                .iter()
+                .filter(|r| !(r.kind == RuleKind::ProcessName && r.value == name.to_lowercase()))
+                .cloned()
+                .collect();
+            if let Some(act) = act {
+                rules.push(CustomRule { id: String::new(), kind: RuleKind::ProcessName, value: name.clone(), action: act, enabled: true, program: None });
+            }
+            let ctx = self.ctx.clone();
+            if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
+                self.toast_ok(if act.is_some() { "Rule saved. It applies on the next connect." } else { "Rule removed" });
+            }
+        }
+        if let Some((program, host, act)) = site_action {
+            let (kind, value) = site_rule(&host);
+            let mut rules: Vec<CustomRule> = snap
+                .rules
+                .iter()
+                .filter(|r| !(r.program.as_deref() == Some(program.as_str()) && r.value == value))
+                .cloned()
+                .collect();
+            if let Some(act) = act {
+                rules.push(CustomRule { id: String::new(), kind, value: value.clone(), action: act, enabled: true, program: Some(program.clone()) });
+            }
+            let ctx = self.ctx.clone();
+            if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
+                self.toast_ok(match act {
+                    Some(RouteAction::Direct) => format!("{value} goes direct in {program} from the next connect"),
+                    Some(RouteAction::Proxy) => format!("{value} goes through the proxy in {program} from the next connect"),
+                    None => format!("Rule for {value} in {program} removed"),
+                });
+            }
+        }
     }
 
     // ---------------------------------------------------------------- gaming mode
@@ -511,35 +561,36 @@ impl RouteX {
         let games = snap.settings.games.clone();
         let mut remove = None;
         let mut open = false;
-        ui.row().w_fill().gap(12).items_center().children(|ui| {
-            ui.icon(IconName::Play);
-            ui.column().w_fill().gap(2).children(|ui| {
-                ui.text("Games that bypass RouteX").font_semibold();
-                ui.text("Their traffic and DNS leave unchanged, so a game booster or gaming DNS keeps working.").muted();
-            });
-            if ui.button("Add game").icon(IconName::Plus).small().outline().disabled(running).clicked() {
-                open = true;
-            }
-        });
-        if games.is_empty() {
-            ui.text("No games yet. Add the game you play, or pick it while it runs.").muted();
-        } else {
-            ui.flow().w_fill().gap(8).children(|ui| {
-                for g in &games {
-                    ui.key(g, |ui| {
-                        ui.row().gap(4).px(10).py(4).bg_muted().rounded_full().items_center().children(|ui| {
-                            ui.text(g).mono();
-                            if ui.button("").icon(IconName::Close).small().ghost().disabled(running).tooltip("Remove").clicked() {
-                                remove = Some(g.clone());
-                            }
-                        });
-                    });
+        inset(ui).children(|ui| {
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                ui.column().w_fill().gap(2).children(|ui| {
+                    ui.text("Games that bypass RouteX").font_semibold();
+                    hint(ui, "Their traffic and DNS leave unchanged, so a game booster or gaming DNS keeps working.");
+                });
+                if ui.button("Add game").icon(IconName::Plus).small().outline().disabled(running).clicked() {
+                    open = true;
                 }
             });
-        }
-        if running {
-            ui.text("Changes to the list apply on the next connect.").muted();
-        }
+            if games.is_empty() {
+                hint(ui, "No games yet. Add the game you play, or pick it while it runs.");
+            } else {
+                ui.flow().w_fill().gap(8).children(|ui| {
+                    for g in &games {
+                        ui.key(g, |ui| {
+                            ui.row().gap(2).pl(10).pr(2).h(26).bg(kit::MUTED).rounded(7).items_center().children(|ui| {
+                                ui.text(g).mono().text_sm();
+                                if ui.button("Remove").icon(IconName::Close).icon_only().small().ghost().disabled(running).tooltip("Remove").clicked() {
+                                    remove = Some(g.clone());
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+            if running {
+                hint(ui, "Changes to the list apply on the next connect.");
+            }
+        });
         if open {
             self.game_input.clear();
             self.load_programs();
@@ -557,7 +608,7 @@ impl RouteX {
         let mut refresh = false;
         let loading = self.is_busy("programs");
         ui.dialog("add-game").title("Add a game").children(|ui| {
-            ui.text("Pick the game while it runs, choose its .exe file, or type its name.").muted();
+            hint(ui, "Pick the game while it runs, choose its .exe file, or type its name.");
             ui.row().w_fill().justify_between().items_center().children(|ui| {
                 ui.text("Running now").font_semibold();
                 if ui.button("Refresh").icon(IconName::Refresh).small().ghost().loading(loading).clicked() {
@@ -566,22 +617,22 @@ impl RouteX {
             });
             let available: Vec<&String> = self.programs.iter().filter(|p| !snap.settings.games.contains(p)).collect();
             if available.is_empty() {
-                ui.text(if loading { "Looking for running programs…" } else { "No other programs with a window are running." }).muted();
+                hint(ui, if loading { "Looking for running programs…" } else { "No other programs with a window are running." });
             } else {
-                ui.scroll().w_fill().max_h(220).gap(4).children(|ui| {
-                    for p in available {
-                        ui.key(p, |ui| {
-                            ui.row().w_fill().gap(8).items_center().children(|ui| {
-                                ui.text(p).mono().w_fill();
-                                if ui.button("Add").small().clicked() {
-                                    add = Some(p.clone());
-                                }
-                            });
-                        });
-                    }
+                // A list, not a scroll area: virtualised, and its height fits up to eight rows.
+                let rows = available.len();
+                let height = (rows.min(8) as f32) * 34.0;
+                ui.list(rows).row_height(34).h(height).show(|ui, i| {
+                    let p = available[i];
+                    ui.row().w_fill().h_fill().gap(8).items_center().children(|ui| {
+                        ui.text(p).mono().w_fill().truncate();
+                        if ui.button("Add").small().clicked() {
+                            add = Some(p.clone());
+                        }
+                    });
                 });
             }
-            ui.separator();
+            divider(ui);
             ui.row().w_fill().gap(8).children(|ui| {
                 ui.text_input(&mut self.game_input).placeholder("game.exe").w_fill();
                 if ui.button("Add").disabled(self.game_input.trim().is_empty()).clicked() {
@@ -620,16 +671,16 @@ impl RouteX {
 
     pub(crate) fn servers(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
         let running = snap.running();
-        ui.scroll().fill().p(28).gap(20).children(|ui| {
+        kit::page(ui, 20.0, |ui| {
             let mut open_import = false;
             let mut test_all = false;
             let mut best = false;
             let busy_tests = self.is_busy("tests");
-            header(ui, "Servers", "Your proxy configurations. Relay delay measures a real request through each one.", |ui| {
-                if ui.button("Import").icon(IconName::Plus).clicked() {
+            kit::header(ui, "Servers", "Your proxy configurations. Relay delay measures a real request through each one.", |ui| {
+                if ui.button("Import").icon(IconName::Plus).outline().clicked() {
                     open_import = true;
                 }
-                if ui.button("Test all").icon(IconName::Timer).loading(busy_tests).disabled(snap.profiles.is_empty()).clicked() {
+                if ui.button("Test all").icon(IconName::Timer).outline().loading(busy_tests).disabled(snap.profiles.is_empty()).clicked() {
                     test_all = true;
                 }
                 if ui.button("Use fastest").icon(IconName::Zap).primary().disabled(running || snap.profiles.is_empty() || busy_tests).clicked() {
@@ -648,17 +699,18 @@ impl RouteX {
                 self.spawn("tests", async move { commands::select_best_profile(&ctx).await.map(Done::Best) });
             }
 
-            ui.card().w_fill().gap(10).children(|ui| {
+            panel(ui).children(|ui| {
+                card_title(ui, "All servers", Some(&format!("{} servers", snap.profiles.len())));
                 if snap.profiles.is_empty() {
                     ui.empty("No servers yet").icon(IconName::Server).description("Import share links, a V2Ray JSON file or a subscription.");
                     return;
                 }
                 let columns = [
                     TableColumn::new("Name").w_fill(),
-                    TableColumn::new("Protocol").w(80),
+                    TableColumn::new("Protocol").w(108),
                     TableColumn::new("Address").w(180),
                     TableColumn::new("Relay delay").w(96),
-                    TableColumn::new("").w(200),
+                    TableColumn::new("").w(186),
                 ];
                 let mut use_id = None;
                 let mut test_id = None;
@@ -666,41 +718,42 @@ impl RouteX {
                 let mut delete = None;
                 let latency = &self.latency;
                 let busy = &self.busy;
-                let table_h = (40 + snap.profiles.len() * 28).min(420) as f32;
-                ui.table(&columns, snap.profiles.len()).h(table_h).show(|row, i| {
+                let height = kit::table_height(ui, snap.profiles.len());
+                ui.table(&columns, snap.profiles.len()).h(height).show(|row, i| {
                     let p = &snap.profiles[i];
                     let is_active = snap.active.as_deref() == Some(p.id.as_str());
                     row.cell(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
                             let source = if p.subscription_id.is_some() { "From a subscription" } else { "Added by hand" };
-                            ui.text(&p.name).truncate().w_fill().tooltip(source);
+                            let name = ui.text(&p.name).truncate().w_fill().tooltip(source);
                             if is_active {
-                                ui.badge("Active").success();
+                                drop(name.font_semibold());
+                                tag(ui, "Active", GREEN);
                             }
                         });
                     });
-                    row.text(p.protocol.as_str()).muted();
-                    row.text(format_args!("{}:{}", p.server, p.port)).mono().muted();
+                    row.cell(|ui| tag_neutral(ui, p.protocol.as_str()));
+                    row.text(format_args!("{}:{}", p.server, p.port)).mono().text_sm().text_color(TEXT_MUTED).truncate();
                     row.cell(|ui| match latency.get(&p.id) {
                         Some(Ok(ms)) => {
-                            ui.text(format_args!("{ms} ms"));
+                            ui.text(format_args!("{ms} ms")).mono().text_sm().font_semibold().text_color(delay_color(*ms));
                         }
                         Some(Err(e)) => {
-                            ui.text("failed").muted().tooltip(e.as_str());
+                            ui.text("failed").text_sm().text_color(RED).tooltip(e.as_str());
                         }
                         None => {
-                            ui.text("—").muted();
+                            ui.text("—").text_color(TEXT_FAINT);
                         }
                     });
                     row.cell(|ui| {
-                        ui.row().gap(6).children(|ui| {
-                            if ui.button("Use").small().disabled(running || is_active).clicked() {
+                        ui.row().gap(4).items_center().children(|ui| {
+                            if ui.button("Use").small().outline().disabled(running || is_active).clicked() {
                                 use_id = Some(p.id.clone());
                             }
-                            if ui.button("Test").small().outline().loading(busy.contains(&format!("test:{}", p.id))).clicked() {
+                            if ui.button("Test").small().ghost().loading(busy.contains(&format!("test:{}", p.id))).clicked() {
                                 test_id = Some(p.id.clone());
                             }
-                            let more = ui.button("More").icon(IconName::ChevronDown).small().ghost().response();
+                            let more = ui.button("More").icon_end(IconName::ChevronDown).small().ghost().response();
                             let locked = running && is_active;
                             ui.dropdown_menu(&more).children(|ui| {
                                 if ui.menu_item("Edit").icon(IconName::Edit).disabled(locked).clicked() {
@@ -759,11 +812,8 @@ impl RouteX {
     }
 
     fn subscriptions_card(&mut self, ui: &mut Ui<'_>, snap: &Snap, running: bool) {
-        ui.card().w_fill().gap(12).children(|ui| {
-            ui.row().w_fill().justify_between().children(|ui| {
-                ui.heading("Subscriptions");
-                ui.text("Refreshed every 6 hours").muted();
-            });
+        panel(ui).children(|ui| {
+            card_title(ui, "Subscriptions", Some("Refreshed every 6 hours"));
             let adding = self.is_busy("sub-add");
             let mut add = false;
             ui.row().w_fill().gap(8).children(|ui| {
@@ -794,34 +844,34 @@ impl RouteX {
                 });
             }
             if snap.subscriptions.is_empty() {
-                ui.text("No subscriptions yet.").muted();
+                hint(ui, "No subscriptions yet.");
                 return;
             }
             let columns = [
                 TableColumn::new("Name").w_fill(),
                 TableColumn::new("Servers").w(80),
                 TableColumn::new("Updated").w(140),
-                TableColumn::new("Status").w(90),
-                TableColumn::new("").w(170),
+                TableColumn::new("Status").w(84),
+                TableColumn::new("").w(160),
             ];
             let mut refresh = None;
             let mut remove = None;
             let busy = &self.busy;
-            ui.table(&columns, snap.subscriptions.len()).show(|row, i| {
+            let height = kit::table_height(ui, snap.subscriptions.len());
+            ui.table(&columns, snap.subscriptions.len()).h(height).show(|row, i| {
                 let s = &snap.subscriptions[i];
-                row.text(&s.name);
-                row.text(s.profile_count);
-                row.text(format_time(s.last_updated)).muted();
+                row.text(&s.name).font_semibold();
+                row.text(s.profile_count).mono().text_sm();
+                row.text(format_time(s.last_updated)).mono().text_sm().text_color(TEXT_MUTED);
                 row.cell(|ui| match &s.last_error {
                     Some(e) => {
-                        ui.badge("Error").danger().tooltip(e.as_str());
+                        let ((), r) = ui.row().children_with_response(|ui| tag(ui, "Error", RED));
+                        ui.tooltip(&r, e.as_str());
                     }
-                    None => {
-                        ui.badge("OK").success();
-                    }
+                    None => tag(ui, "OK", GREEN),
                 });
                 row.cell(|ui| {
-                    ui.row().gap(6).children(|ui| {
+                    ui.row().gap(4).children(|ui| {
                         if ui.button("Refresh").small().outline().loading(busy.contains(&format!("sub:{}", s.id))).disabled(running).clicked() {
                             refresh = Some(s.id.clone());
                         }
@@ -854,21 +904,18 @@ impl RouteX {
 
     fn import_dialog(&mut self, ui: &mut Ui<'_>) {
         let mut import = false;
-        ui.dialog("import")
-            .title("Import servers")
-
-            .children(|ui| {
-                ui.text("Paste vless://, vmess://, trojan:// or ss:// links, a V2Ray JSON document, or a base64 subscription body.").muted();
-                ui.text_input(&mut self.import_text).multiline(8).placeholder("One link per line").w_fill();
-                for e in &self.import_errors {
-                    ui.text(e).muted();
+        ui.dialog("import").title("Import servers").children(|ui| {
+            hint(ui, "Paste vless://, vmess://, trojan:// or ss:// links, a V2Ray JSON document, or a base64 subscription body.");
+            ui.text_input(&mut self.import_text).multiline(8).placeholder("One link per line").w_fill();
+            for e in &self.import_errors {
+                ui.text(e).text_sm().text_color(RED);
+            }
+            ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                if ui.button("Import").primary().disabled(self.import_text.trim().is_empty()).clicked() {
+                    import = true;
                 }
-                ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                    if ui.button("Import").primary().disabled(self.import_text.trim().is_empty()).clicked() {
-                        import = true;
-                    }
-                });
             });
+        });
         if import {
             let ctx = self.ctx.clone();
             let text = self.import_text.clone();
@@ -979,46 +1026,53 @@ impl RouteX {
         let mut draft = self.rules_draft.clone().unwrap_or_else(|| snap.rules.clone());
         let mut dirty = self.rules_draft.is_some();
 
-        ui.scroll().fill().p(28).gap(20).children(|ui| {
-            header(ui, "Rules", "Decide what goes direct and what goes through the proxy.", |_| {});
+        kit::page(ui, 20.0, |ui| {
+            kit::header(ui, "Rules", "Decide what goes direct and what goes through the proxy.", |_| {});
 
-            ui.card().w_fill().gap(10).children(|ui| {
-                ui.heading("Evaluation order");
+            panel(ui).children(|ui| {
+                card_title(ui, "Evaluation order", Some("First match wins"));
                 let after = snap.settings.rule_priority == RulePriority::AfterIran;
-                for (i, line) in [
-                    "Private and local network addresses → Direct",
-                    if after { "Iranian domains → Direct" } else { "Your rules" },
-                    if after { "Iranian IP ranges (IPv4 and IPv6) → Direct" } else { "Iranian domains → Direct" },
-                    if after { "Your rules" } else { "Iranian IP ranges (IPv4 and IPv6) → Direct" },
-                    "Everything else → Proxy",
-                ]
-                .iter()
-                .enumerate()
-                {
-                    ui.text(format_args!("{}.  {}", i + 1, line));
-                }
+                let steps: [(&str, Option<&str>); 5] = [
+                    ("Private and local network addresses", Some("DIRECT")),
+                    (if after { "Iranian domains" } else { "Your rules" }, if after { Some("DIRECT") } else { None }),
+                    (if after { "Iranian IP ranges (IPv4 and IPv6)" } else { "Iranian domains" }, Some("DIRECT")),
+                    (if after { "Your rules" } else { "Iranian IP ranges (IPv4 and IPv6)" }, if after { None } else { Some("DIRECT") }),
+                    ("Everything else", Some("PROXY")),
+                ];
+                ui.column().w_fill().gap(8).children(|ui| {
+                    for (i, (line, route)) in steps.iter().enumerate() {
+                        ui.row().w_fill().gap(12).items_center().children(|ui| {
+                            ui.row().w(24).h(24).rounded(12).bg(kit::MUTED).center().children(|ui| {
+                                ui.text(i + 1).text_sm().font_bold().text_color(TEXT_MUTED);
+                            });
+                            ui.text(*line).w_fill();
+                            match route {
+                                Some(r) => route_tag(ui, r),
+                                None => tag_neutral(ui, "Yours"),
+                            }
+                        });
+                    }
+                });
                 let mut priority = snap.settings.rule_priority.clone();
                 let options = [(RulePriority::AfterIran, "Your rules run after the Iranian rules"), (RulePriority::BeforeIran, "Your rules run before the Iranian rules")];
-                if ui.select(&mut priority, &options).changed() {
-                    let ctx = self.ctx.clone();
-                    let app = self.app.clone();
-                    let mut s = snap.settings.clone();
-                    s.rule_priority = priority;
-                    self.run(async move { commands::save_settings(&ctx, app, s).await });
-                }
+                ui.column().w(340).children(|ui| {
+                    if ui.select(&mut priority, &options).w_fill().changed() {
+                        self.update_settings(|s| s.rule_priority = priority.clone());
+                    }
+                });
             });
 
-            ui.card().w_fill().gap(12).children(|ui| {
+            panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.heading(format_args!("Custom rules ({})", draft.len()));
-                    ui.row().gap(8).children(|ui| {
-                        if ui.button("Copy as JSON").ghost().icon(IconName::Copy).clicked() {
+                    ui.text(format_args!("Custom rules ({})", draft.len())).text_size(16).font_bold();
+                    ui.row().gap(6).children(|ui| {
+                        if ui.button("Copy as JSON").ghost().small().icon(IconName::Copy).clicked() {
                             if let Ok(json) = crate::routing::export_rules(&draft) {
                                 ui.copy_text(json);
                                 self.toast_ok("Rules copied to the clipboard");
                             }
                         }
-                        if ui.button("Import").ghost().clicked() {
+                        if ui.button("Import").ghost().small().icon(IconName::Download).clicked() {
                             ui.open_dialog("rules-import");
                         }
                     });
@@ -1041,7 +1095,7 @@ impl RouteX {
                     ui.text_input(&mut self.new_rule_value).placeholder(placeholder).w_fill();
                     let actions = [(RouteAction::Direct, "Direct"), (RouteAction::Proxy, "Proxy")];
                     ui.select(&mut self.new_rule_action, &actions).w(120);
-                    if ui.button("Add").icon(IconName::Plus).disabled(self.new_rule_value.trim().is_empty()).clicked() {
+                    if ui.button("Add").icon(IconName::Plus).primary().disabled(self.new_rule_value.trim().is_empty()).clicked() {
                         draft.push(CustomRule {
                             id: String::new(),
                             kind: self.new_rule_kind,
@@ -1055,32 +1109,30 @@ impl RouteX {
                     }
                 });
                 if draft.is_empty() {
-                    ui.text("No custom rules yet.").muted();
+                    hint(ui, "No custom rules yet.");
                 } else {
                     let columns = [
-                        TableColumn::new("Type").w(150),
+                        TableColumn::new("Type").w(140),
                         TableColumn::new("Value").w_fill(),
                         TableColumn::new("Route").w(80),
-                        TableColumn::new("On").w(70),
-                        TableColumn::new("").w(90),
+                        TableColumn::new("On").w(64),
+                        TableColumn::new("").w(84),
                     ];
                     let mut remove = None;
                     let mut toggled = None;
-                    ui.table(&columns, draft.len()).show(|row, i| {
+                    let height = kit::table_height(ui, draft.len());
+                    ui.table(&columns, draft.len()).h(height).show(|row, i| {
                         let r = &draft[i];
-                        row.text(kind_label(r.kind)).muted();
+                        row.text(kind_label(r.kind)).text_sm().text_color(TEXT_MUTED);
                         row.cell(|ui| {
                             ui.row().gap(8).items_center().children(|ui| {
-                                ui.text(&r.value).mono();
+                                ui.text(&r.value).mono().text_sm();
                                 if let Some(p) = &r.program {
-                                    ui.text(format_args!("in {p}")).muted();
+                                    ui.text(format_args!("in {p}")).text_sm().text_color(TEXT_MUTED);
                                 }
                             });
                         });
-                        row.cell(|ui| {
-                            let b = ui.badge(if r.action == RouteAction::Direct { "Direct" } else { "Proxy" });
-                            if r.action == RouteAction::Direct { b } else { b.success() };
-                        });
+                        row.cell(|ui| route_tag(ui, if r.action == RouteAction::Direct { "DIRECT" } else { "PROXY" }));
                         row.cell(|ui| {
                             let mut on = r.enabled;
                             if ui.switch(&mut on, "").aria_label("Enabled").changed() {
@@ -1104,9 +1156,9 @@ impl RouteX {
                 }
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
                     if dirty {
-                        ui.badge("Unsaved changes").warning();
+                        tag(ui, "Unsaved changes", AMBER);
                     } else {
-                        ui.text(if running { "Rules apply on the next connect." } else { "" }).muted();
+                        hint(ui, if running { "Rules apply on the next connect." } else { "" });
                     }
                     ui.row().gap(8).children(|ui| {
                         if ui.button("Discard").ghost().disabled(!dirty).clicked() {
@@ -1130,11 +1182,11 @@ impl RouteX {
 
             // Rule-set status
             let ds = &snap.dataset;
-            ui.card().w_fill().gap(10).children(|ui| {
+            panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.heading("Iranian rule-set");
+                    ui.text("Iranian rule-set").text_size(16).font_bold();
                     let updating = self.is_busy("dataset");
-                    if ui.button("Update now").icon(IconName::Refresh).loading(updating).disabled(running).clicked() {
+                    if ui.button("Update now").icon(IconName::Refresh).outline().loading(updating).disabled(running).clicked() {
                         let ctx = self.ctx.clone();
                         let app = self.app.clone();
                         self.spawn("dataset", async move {
@@ -1143,18 +1195,16 @@ impl RouteX {
                     }
                 });
                 ui.grid(180).w_fill().gap(12).children(|ui| {
-                    ui.column().gap(2).children(|ui| {
-                        ui.text("In use").muted();
-                        ui.text(ds.in_use.clone().unwrap_or_else(|| "none".into()));
-                    });
-                    ui.column().gap(2).children(|ui| {
-                        ui.text("Updated").muted();
-                        ui.text(format_time(ds.active.as_ref().map(|m| m.updated_at)));
-                    });
-                    ui.column().gap(2).children(|ui| {
-                        ui.text("Fallback").muted();
-                        ui.text(ds.previous.as_ref().map(|m| format_time(Some(m.updated_at))).unwrap_or_else(|| "none".into()));
-                    });
+                    for (label, value) in [
+                        ("In use", ds.in_use.clone().unwrap_or_else(|| "none".into())),
+                        ("Updated", format_time(ds.active.as_ref().map(|m| m.updated_at))),
+                        ("Fallback", ds.previous.as_ref().map(|m| format_time(Some(m.updated_at))).unwrap_or_else(|| "none".into())),
+                    ] {
+                        inset(ui).gap(4).children(|ui| {
+                            hint(ui, label);
+                            ui.text(value).mono().text_sm().font_semibold();
+                        });
+                    }
                 });
                 if ds.in_use.is_none() {
                     ui.alert("Connecting is blocked until a rule-set is available.").warning();
@@ -1164,7 +1214,7 @@ impl RouteX {
             // Import rules dialog
             let mut import = false;
             ui.dialog("rules-import").title("Import rules").children(|ui| {
-                ui.text("Paste a rules file exported from RouteX.").muted();
+                hint(ui, "Paste a rules file exported from RouteX.");
                 ui.text_input(&mut self.rules_import).multiline(7).w_fill();
                 ui.row().w_fill().justify_end().children(|ui| {
                     if ui.button("Import").primary().disabled(self.rules_import.trim().is_empty()).clicked() {
@@ -1190,18 +1240,32 @@ impl RouteX {
 
     // ---------------------------------------------------------------- logs
 
-    pub(crate) fn logs_page(&mut self, ui: &mut Ui<'_>, _snap: &Snap) {
-        let entries = self.ctx.logs.list(self.log_route, self.log_kind, 2000);
+    /// Log entries for the current filters, read at most once a second.
+    fn log_entries(&mut self) -> Arc<Vec<crate::logs::LogEntry>> {
+        if let Some((at, route, kind, entries)) = &self.logs_cache {
+            if *route == self.log_route && *kind == self.log_kind && at.elapsed() < std::time::Duration::from_secs(1) {
+                return entries.clone();
+            }
+        }
+        let entries = Arc::new(self.ctx.logs.list(self.log_route, self.log_kind, 2000));
+        self.logs_cache = Some((std::time::Instant::now(), self.log_route, self.log_kind, entries.clone()));
+        entries
+    }
+
+    pub(crate) fn logs_page(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        let entries = self.log_entries();
         let route_filter_on = self.log_kind == Some("connection") || self.log_kind.is_none();
-        ui.column().fill().p(28).gap(16).children(|ui| {
+        let list_w = kit::content_width(ui) - 2.0;
+        ui.column().fill().px(kit::PAGE_PX).pt(30).pb(28).gap(16).children(|ui| {
             let mut clear = false;
-            header(ui, "Connection logs", "Every connection, the route it took and how long it lasted. Credentials never appear here.", |ui| {
-                if ui.button("Clear").ghost().icon(IconName::Trash).clicked() {
+            kit::header(ui, "Connection logs", "Every connection, the route it took and how long it lasted. Credentials never appear here.", |ui| {
+                if ui.button("Clear").outline().icon(IconName::Trash).clicked() {
                     clear = true;
                 }
             });
             if clear {
                 self.ctx.logs.clear();
+                self.logs_cache = None;
             }
 
             // Filters: what to show, then which route (routes only apply to connections).
@@ -1222,9 +1286,9 @@ impl RouteX {
                 ui.spacer();
                 let active = entries.iter().filter(|e| e.status == "active").count();
                 if active > 0 {
-                    ui.text(format_args!("{} entries  ·  {} open", entries.len(), active)).muted();
+                    hint(ui, format_args!("{} entries  ·  {} open", entries.len(), active));
                 } else {
-                    ui.text(format_args!("{} entries", entries.len())).muted();
+                    hint(ui, format_args!("{} entries", entries.len()));
                 }
             });
 
@@ -1234,69 +1298,62 @@ impl RouteX {
                     Some("singbox") => ("No core output", "Messages from sing-box appear here while the tunnel runs."),
                     _ => ("No entries", "Events appear here as RouteX works."),
                 };
-                ui.empty(title).icon(IconName::List).description(text);
+                panel(ui).h_fill().center().children(|ui| {
+                    ui.empty(title).icon(IconName::List).description(text);
+                });
                 return;
             }
 
-            ui.card().fill().p(0).gap(0).children(|ui| {
+            ui.column().w_fill().h_fill().bg(SURFACE).border(1, kit::BORDER).rounded(14).overflow_hidden().children(|ui| {
                 // Column headings, aligned with the row widths below.
-                ui.row().w_fill().gap(12).px(16).py(10).items_center().bg_muted().children(|ui| {
-                    ui.text("Time").muted().w(70);
-                    ui.text("Route").muted().w(64);
-                    ui.text("Destination").muted().w_fill();
-                    ui.text("Protocol").muted().w(84);
-                    ui.text("Duration").muted().w(72);
-                    ui.text("Status").muted().w(70);
-                });
-                ui.list(entries.len()).row_height(36).fill().show(|ui, i| {
-                    let e = &entries[i];
-                    ui.row().w_fill().h_fill().gap(12).px(16).items_center().children(|ui| {
-                        ui.text(clock(e.ts)).mono().muted().w(70);
-                        ui.row().w(64).children(|ui| match e.route.as_str() {
-                            "DIRECT" => {
-                                ui.badge("Direct");
-                            }
-                            "PROXY" => {
-                                ui.badge("Proxy").success();
-                            }
-                            _ => {
-                                ui.text("—").muted();
-                            }
-                        });
-                        let main = if e.host.is_empty() { e.message.as_str() } else { e.host.as_str() };
-                        if e.kind == "connection" {
-                            ui.text(main).mono().w_fill().truncate().tooltip(main);
-                        } else {
-                            ui.text(main).w_fill().truncate().tooltip(main);
+                ui.row().w_fill().gap(12).px(16).h(36).items_center().bg(kit::INSET).children(|ui| {
+                    for (label, w) in [("TIME", Some(70.0)), ("ROUTE", Some(64.0)), ("DESTINATION", None), ("PROTOCOL", Some(84.0)), ("DURATION", Some(72.0)), ("STATUS", Some(70.0))] {
+                        let t = ui.text(label).text_sm().font_semibold().text_color(TEXT_MUTED);
+                        match w {
+                            Some(w) => drop(t.w(w)),
+                            None => drop(t.w_fill()),
                         }
-                        ui.text(if e.protocol.is_empty() { "—" } else { e.protocol.as_str() }).muted().w(84);
-                        ui.text(match e.duration_ms {
-                            Some(d) if d >= 60_000 => format!("{}m {}s", d / 60_000, (d % 60_000) / 1000),
-                            Some(d) => format!("{:.1} s", d as f64 / 1000.0),
-                            None if e.status == "active" => "open".into(),
-                            None => "—".into(),
-                        })
-                        .muted()
-                        .w(72);
-                        ui.row().w(70).children(|ui| match e.status.as_str() {
-                            "active" => {
-                                ui.badge("Active").success();
+                    }
+                });
+                divider(ui);
+                kit::hidden_bar(ui, |ui, extra| {
+                    ui.list(entries.len()).row_height(36).w(list_w + extra).h_fill().show(|ui, i| {
+                        let e = &entries[i];
+                        ui.row().w_fill().h_fill().gap(12).pl(16).pr(16.0 + extra).items_center().children(|ui| {
+                            ui.text(clock(e.ts)).mono().text_sm().text_color(TEXT_MUTED).w(70);
+                            ui.row().w(64).children(|ui| match e.route.as_str() {
+                                "DIRECT" | "PROXY" => route_tag(ui, &e.route),
+                                _ => drop(ui.text("—").text_color(TEXT_FAINT)),
+                            });
+                            let main = if e.host.is_empty() { e.message.as_str() } else { e.host.as_str() };
+                            if e.kind == "connection" {
+                                ui.text(main).mono().text_sm().w_fill().truncate().tooltip(main);
+                            } else {
+                                ui.text(main).w_fill().truncate().tooltip(main);
                             }
-                            "closed" => {
-                                ui.badge("Closed");
-                            }
-                            "error" => {
-                                ui.badge("Error").danger();
-                            }
-                            _ => {
-                                ui.badge("Info");
-                            }
+                            ui.text(if e.protocol.is_empty() { "—" } else { e.protocol.as_str() }).mono().text_sm().text_color(TEXT_MUTED).w(84);
+                            ui.text(match e.duration_ms {
+                                Some(d) if d >= 60_000 => format!("{}m {}s", d / 60_000, (d % 60_000) / 1000),
+                                Some(d) => format!("{:.1} s", d as f64 / 1000.0),
+                                None if e.status == "active" => "open".into(),
+                                None => "—".into(),
+                            })
+                            .mono()
+                            .text_sm()
+                            .text_color(TEXT_MUTED)
+                            .w(72);
+                            ui.row().w(70).children(|ui| match e.status.as_str() {
+                                "active" => tag(ui, "Active", GREEN),
+                                "closed" => tag_neutral(ui, "Closed"),
+                                "error" => tag(ui, "Error", RED),
+                                _ => tag(ui, "Info", DIRECT),
+                            });
                         });
                     });
                 });
             });
         });
-        if self.ctx.tunnel.snapshot().state == "connected" {
+        if snap.tunnel.state == "connected" {
             ui.request_repaint_after(std::time::Duration::from_secs(2));
         }
     }
@@ -1308,19 +1365,34 @@ impl RouteX {
         let mut draft: Settings = self.settings_draft.clone().unwrap_or_else(|| snap.settings.clone());
         let mut save_now: Option<Settings> = None;
 
-        ui.scroll().fill().p(28).gap(20).children(|ui| {
-            header(ui, "Settings", "Protection, DNS, the sing-box core and updates.", |_| {});
+        kit::page(ui, 20.0, |ui| {
+            kit::header(ui, "Settings", "Protection, DNS, the sing-box core and updates.", |_| {});
+
+            let dirty = draft != snap.settings;
+            if dirty {
+                // At the top, so it is seen without scrolling to the end.
+                ui.row().w_fill().gap(12).px(16).py(10).items_center().bg(AMBER.alpha(0.08)).border(1, AMBER.alpha(0.3)).rounded(11).children(|ui| {
+                    ui.icon(IconName::Warning).text_color(AMBER);
+                    ui.text("You have unsaved changes").w_fill();
+                    if ui.button("Discard").ghost().small().clicked() {
+                        draft = snap.settings.clone();
+                    }
+                    if ui.button("Save settings").primary().small().clicked() {
+                        save_now = Some(draft.clone());
+                    }
+                });
+            }
 
             // Protection
-            ui.card().w_fill().gap(12).children(|ui| {
-                ui.heading("Protection");
+            panel(ui).children(|ui| {
+                card_title(ui, "Protection", None);
                 let mut ks = snap.settings.kill_switch;
                 if ui.switch(&mut ks, "Kill switch").changed() {
                     let mut s = snap.settings.clone();
                     s.kill_switch = ks;
                     save_now = Some(s);
                 }
-                ui.text("While connected, block all traffic that does not go through the tunnel. Firewall defaults are restored when you disconnect.").muted();
+                hint(ui, "While connected, block all traffic that does not go through the tunnel. Firewall defaults are restored when you disconnect.");
                 if let Some(err) = &snap.tunnel.kill_switch_error {
                     ui.alert(err).danger().title("Kill switch could not be enabled");
                 } else if snap.kill_switch_active {
@@ -1333,24 +1405,25 @@ impl RouteX {
                         let ctx = self.ctx.clone();
                         let app = self.app.clone();
                         if self.run(async move { commands::unlock_network(&ctx, app).await }).is_some() {
+                            self.slow = None;
                             self.toast_ok("Network unlocked");
                         }
                     }
                 }
-                ui.separator();
+                divider(ui);
                 let mut auto = snap.settings.autostart;
                 if ui.switch(&mut auto, "Start with Windows").changed() {
                     let mut s = snap.settings.clone();
                     s.autostart = auto;
                     save_now = Some(s);
                 }
-                ui.text("Starts at sign-in with administrator rights, minimised to the tray.").muted();
+                hint(ui, "Starts at sign-in with administrator rights, minimised to the tray.");
             });
 
             // DNS
-            ui.card().w_fill().gap(12).children(|ui| {
-                ui.heading("DNS");
-                ui.text("Iranian domains use the direct resolver. Other domains use the proxy resolver through the tunnel. Resolvers must be IP addresses.").muted();
+            panel(ui).children(|ui| {
+                card_title(ui, "DNS", None);
+                hint(ui, "Iranian domains use the direct resolver. Other domains use the proxy resolver through the tunnel. Resolvers must be IP addresses.");
                 ui.row().w_fill().gap(12).children(|ui| {
                     field_w(ui, None, "Direct resolver", |ui| {
                         ui.text_input(&mut draft.direct_dns).w_fill();
@@ -1367,23 +1440,23 @@ impl RouteX {
             });
 
             // Core
-            ui.card().w_fill().gap(12).children(|ui| {
-                ui.heading("sing-box core");
+            panel(ui).children(|ui| {
+                card_title(ui, "sing-box core", None);
                 ui.row().w_fill().gap(8).items_end().children(|ui| {
                     field_w(ui, None, "Path to sing-box.exe", |ui| {
                         ui.text_input(&mut draft.singbox_path).placeholder("Empty: use the copy installed with RouteX").w_fill();
                     });
-                    if ui.button("Check").loading(self.is_busy("singbox")).clicked() {
+                    if ui.button("Check").outline().loading(self.is_busy("singbox")).clicked() {
                         let ctx = self.ctx.clone();
                         self.spawn("singbox", async move { commands::check_singbox(&ctx).await.map(Done::SingBox) });
                     }
                 });
                 match (&self.singbox_version, &snap.singbox) {
                     (Some(v), _) => {
-                        ui.text(v).muted();
+                        ui.text(v).mono().text_sm().text_color(TEXT_MUTED);
                     }
                     (None, Some(p)) => {
-                        ui.text(format_args!("Using {p}")).muted();
+                        ui.text(format_args!("Using {p}")).mono().text_sm().text_color(TEXT_MUTED);
                     }
                     (None, None) => {
                         ui.alert("sing-box.exe was not found.").danger();
@@ -1407,20 +1480,22 @@ impl RouteX {
             });
 
             // Proxy mode
-            ui.card().w_fill().gap(12).children(|ui| {
-                ui.heading("Proxy mode");
-                ui.text("In Proxy mode RouteX opens a SOCKS5 and HTTP proxy on this computer instead of a system-wide tunnel.").muted();
+            panel(ui).children(|ui| {
+                card_title(ui, "Proxy mode", None);
+                hint(ui, "In Proxy mode RouteX opens a SOCKS5 and HTTP proxy on this computer instead of a system-wide tunnel.");
                 ui.row().w_fill().gap(12).items_end().children(|ui| {
                     field_w(ui, Some(160.0), "Port", |ui| {
                         ui.number_input(&mut draft.proxy_port, 1..=65535).w_fill();
                     });
-                    ui.text(format_args!("Address: 127.0.0.1:{}", draft.proxy_port)).mono().muted();
+                    ui.row().h(32).items_center().children(|ui| {
+                        ui.text(format_args!("127.0.0.1:{}", draft.proxy_port)).mono().text_color(TEXT_MUTED);
+                    });
                 });
             });
 
             // Rule-set sources
-            ui.card().w_fill().gap(12).children(|ui| {
-                ui.heading("Rule-set sources");
+            panel(ui).children(|ui| {
+                card_title(ui, "Rule-set sources", None);
                 ui.field("GeoIP (Iran)").children(|ui| {
                     ui.text_input(&mut draft.geoip_url).w_fill();
                 });
@@ -1430,31 +1505,19 @@ impl RouteX {
                 ui.switch(&mut draft.auto_update_datasets, "Update daily");
             });
 
-            let dirty = draft != snap.settings;
-            if dirty {
-                ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                    if ui.button("Discard").ghost().clicked() {
-                        draft = snap.settings.clone();
-                    }
-                    if ui.button("Save settings").primary().clicked() {
-                        save_now = Some(draft.clone());
-                    }
-                });
-            }
-
             // Updates
-            ui.card().w_fill().gap(10).children(|ui| {
+            panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
                     ui.column().gap(2).children(|ui| {
-                        ui.heading("Updates");
-                        ui.text(format_args!("RouteX {}", env!("CARGO_PKG_VERSION"))).muted();
+                        ui.text("Updates").text_size(16).font_bold();
+                        hint(ui, format_args!("RouteX {}", env!("CARGO_PKG_VERSION")));
                     });
-                    if ui.button("Check for updates").loading(self.is_busy("update")).clicked() {
+                    if ui.button("Check for updates").icon(IconName::Refresh).outline().loading(self.is_busy("update")).clicked() {
                         let ctx = self.ctx.clone();
                         self.spawn("update", async move { commands::check_update(&ctx).await.map(Done::Update) });
                     }
                 });
-                let mut install: Option<String> = None;
+                let mut install = false;
                 if let Some(info) = &self.update_info {
                     if info.update_available {
                         ui.alert(format_args!(
@@ -1465,34 +1528,35 @@ impl RouteX {
                         .success()
                         .title("Update available");
                         ui.row().gap(8).items_center().children(|ui| {
-                            if let Some(url) = &info.installer_url {
-                                if ui.button("Update now").icon(IconName::Download).primary().loading(self.is_busy("install")).clicked() {
-                                    install = Some(url.clone());
-                                }
+                            if info.installer_url.is_some() && ui.button("Update now").icon(IconName::Download).primary().loading(self.is_busy("install")).clicked() {
+                                install = true;
                             }
                             if ui.button("Release notes").link().clicked() {
                                 let _ = std::process::Command::new("explorer").arg(&info.url).spawn();
                             }
                         });
                     } else {
-                        ui.text("You have the latest version.").muted();
+                        hint(ui, "You have the latest version.");
                     }
                 }
-                if install.is_some() {
+                if install {
                     // Same flow as at start-up: the splash screen shows the download and install.
                     if let Some(info) = self.update_info.clone() {
                         self.start_install(info);
                     }
                 }
-                ui.separator();
+                divider(ui);
                 let mut auto = snap.settings.auto_update;
                 if ui.switch(&mut auto, "Install updates automatically").changed() {
                     let mut s = snap.settings.clone();
                     s.auto_update = auto;
                     save_now = Some(s);
                 }
-                ui.text("At start-up, RouteX checks GitHub and installs a new version while you are disconnected.").muted();
-                ui.text(if snap.elevated { "Running as administrator." } else { "Not running as administrator: TUN mode is unavailable." }).muted();
+                hint(ui, "At start-up, RouteX checks GitHub and installs a new version while you are disconnected.");
+                ui.row().gap(8).items_center().children(|ui| {
+                    dot(ui, if snap.elevated { GREEN } else { AMBER }, 7.0);
+                    hint(ui, if snap.elevated { "Running as administrator." } else { "Not running as administrator: VPN and Gaming modes are unavailable." });
+                });
             });
         });
 
@@ -1501,12 +1565,68 @@ impl RouteX {
             let app = self.app.clone();
             if self.run(async move { commands::save_settings(&ctx, app, s).await }).is_some() {
                 self.settings_draft = None;
+                self.slow = None;
                 self.toast_ok("Settings saved");
                 return;
             }
         }
         self.settings_draft = if draft != snap.settings { Some(draft) } else { None };
     }
+}
+
+/// Last 7 days: stacked bars, proxied (orange) over direct (blue), with day names.
+fn history_card(ui: &mut Ui<'_>, snap: &Snap) {
+    panel(ui).children(|ui| {
+        ui.row().w_fill().items_center().justify_between().children(|ui| {
+            ui.text("Last 7 days").text_size(16).font_bold();
+            ui.row().gap(16).items_center().children(|ui| {
+                for (label, color) in [("Direct", DIRECT), ("Proxy", PROXY)] {
+                    ui.row().gap(6).items_center().children(|ui| {
+                        dot(ui, color, 8.0);
+                        hint(ui, label);
+                    });
+                }
+            });
+        });
+        let days: Vec<_> = snap.traffic.iter().rev().take(7).rev().cloned().collect();
+        if days.is_empty() {
+            hint(ui, "No traffic recorded yet.");
+            return;
+        }
+        let max = days.iter().map(|d| d.direct_up + d.direct_down + d.proxy_up + d.proxy_down).max().unwrap_or(1).max(1) as f32;
+        ui.canvas(Sizing::FILL, 120).paint(|p| {
+            let (w, h) = p.size();
+            let slot = w / days.len() as f32;
+            let bar = (slot * 0.56).min(56.0);
+            for (i, d) in days.iter().enumerate() {
+                let x = (i as f32 * slot + (slot - bar) / 2.0).round();
+                let direct = ((d.direct_up + d.direct_down) as f32 / max * h).round();
+                let proxy = ((d.proxy_up + d.proxy_down) as f32 / max * h).round();
+                p.rounded(Rect::new(x, 0.0, bar, h), 5.0, kit::INSET);
+                if direct > 0.0 {
+                    p.rounded(Rect::new(x, h - direct, bar, direct), 5.0, DIRECT);
+                }
+                if proxy > 2.0 {
+                    p.rounded(Rect::new(x, h - direct - proxy, bar, proxy - 2.0), 5.0, PROXY);
+                }
+            }
+        });
+        ui.row().w_fill().children(|ui| {
+            for d in &days {
+                let name = chrono::NaiveDate::parse_from_str(&d.day, "%Y-%m-%d")
+                    .map(|x| x.format("%a").to_string())
+                    .unwrap_or_else(|_| d.day.clone());
+                ui.column().w_fill().items_center().children(|ui| {
+                    ui.text(name).text_sm().text_color(TEXT_MUTED).tooltip(format_args!(
+                        "{}  ·  direct {}  ·  proxy {}",
+                        d.day,
+                        format_bytes(d.direct_up + d.direct_down),
+                        format_bytes(d.proxy_up + d.proxy_down)
+                    ));
+                });
+            }
+        });
+    });
 }
 
 /// The rule for one site: an IP rule for an address, otherwise a domain-suffix rule without
