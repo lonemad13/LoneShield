@@ -8,8 +8,9 @@ use crate::netwin::hidden_command;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+// Keep the firewall rule prefix so upgrades can still remove rules created by RouteX.
 pub const KS_PREFIX: &str = "RouteX-KS";
-pub const AUTOSTART_TASK: &str = "RouteX-Autostart";
+pub const AUTOSTART_TASK: &str = "LoneShield-Autostart";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct SavedProfile {
@@ -71,7 +72,7 @@ fn read_firewall_defaults() -> Result<Vec<SavedProfile>, String> {
 }
 
 /// Blocks outbound traffic except: the TUN adapter (so every program can reach the tunnel), the
-/// sing-box process (so it can reach the proxy server over the physical NIC), and RouteX itself.
+/// sing-box process (so it can reach the proxy server over the physical NIC), and LoneShield itself.
 /// The original defaults are written to `state_file` first; on any failure they are restored.
 pub fn enable_kill_switch(state_file: &Path, singbox: &Path, routex_exe: &Path, tun: &str) -> Result<(), String> {
     let saved = read_firewall_defaults()?;
@@ -94,7 +95,7 @@ pub fn enable_kill_switch(state_file: &Path, singbox: &Path, routex_exe: &Path, 
     );
     if let Err(e) = run_ps(&script) {
         let _ = disable_kill_switch(state_file);
-        return Err(format!("{e} (sing-box: {singbox_plain}, RouteX: {routex_plain})"));
+        return Err(format!("{e} (sing-box: {singbox_plain}, LoneShield: {routex_plain})"));
     }
     Ok(())
 }
@@ -172,7 +173,7 @@ pub fn running_programs() -> Vec<String> {
         .lines()
         .map(|l| l.trim().to_ascii_lowercase())
         .filter(|l| !l.is_empty() && l.ends_with(".exe"))
-        .filter(|l| !matches!(l.as_str(), "routex.exe" | "explorer.exe" | "applicationframehost.exe" | "textinputhost.exe" | "searchhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe"))
+        .filter(|l| !matches!(l.as_str(), "loneshield.exe" | "routex.exe" | "explorer.exe" | "applicationframehost.exe" | "textinputhost.exe" | "searchhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe"))
         .collect();
     names.sort();
     names.dedup();

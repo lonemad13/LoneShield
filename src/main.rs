@@ -22,7 +22,7 @@ mod ui;
 pub use ctx::{record_traffic, refresh_tray, AppCtx};
 
 fn main() {
-    // One RouteX per session: a second launch brings the running one forward and exits.
+    // One LoneShield per session: a second launch brings the running one forward and exits.
     let rendering_only = std::env::args().any(|a| a == "--screenshots");
     let _instance = if rendering_only {
         None
@@ -39,14 +39,14 @@ fn main() {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("RouteX: cannot start the async runtime: {e}");
+            eprintln!("LoneShield: cannot start the async runtime: {e}");
             return;
         }
     };
     let (ctx, warning) = match ctx::init() {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("RouteX: {e}");
+            eprintln!("LoneShield: {e}");
             return;
         }
     };
@@ -60,16 +60,16 @@ fn main() {
 
     let args: Vec<String> = std::env::args().collect();
     let start_hidden = args.iter().any(|a| a == "--minimized");
-    let routex = ui::RouteX::new(ctx, app, runtime, bus, start_hidden, warning);
+    let routex = ui::LoneShield::new(ctx, app, runtime, bus, start_hidden, warning);
     if let Some(i) = args.iter().position(|a| a == "--screenshots") {
         let dir = args.get(i + 1).map(std::path::PathBuf::from).unwrap_or_else(|| "screenshots".into());
         let demo = args.iter().any(|a| a == "--demo");
         if let Err(e) = ui::screenshots(routex, &dir, demo) {
-            eprintln!("RouteX: screenshots failed: {e}");
+            eprintln!("LoneShield: screenshots failed: {e}");
         }
         return;
     }
     if let Err(e) = cpui::run_in_background(ui::shared_options(), routex) {
-        eprintln!("RouteX: {e:?}");
+        eprintln!("LoneShield: {e:?}");
     }
 }

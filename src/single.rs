@@ -1,4 +1,4 @@
-//! One RouteX at a time. A second launch asks the running one to show its window, then exits,
+//! One LoneShield at a time. A second launch asks the running one to show its window, then exits,
 //! so there is never a second tray icon or a second tunnel.
 
 use windows::core::w;
@@ -18,10 +18,10 @@ impl Drop for InstanceGuard {
     }
 }
 
-/// Returns `None` when another RouteX is already running in this session.
+/// Returns `None` when another LoneShield is already running in this session.
 pub fn acquire() -> Option<InstanceGuard> {
     unsafe {
-        let handle = CreateMutexW(None, true, w!(r"Local\RouteX-instance")).ok()?;
+        let handle = CreateMutexW(None, true, w!(r"Local\LoneShield-instance")).ok()?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
             let _ = CloseHandle(handle);
             return None;
@@ -30,10 +30,10 @@ pub fn acquire() -> Option<InstanceGuard> {
     }
 }
 
-/// Asks the running RouteX to show its window.
+/// Asks the running LoneShield to show its window.
 pub fn signal_running() {
     unsafe {
-        if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, w!(r"Local\RouteX-show")) {
+        if let Ok(event) = OpenEventW(EVENT_MODIFY_STATE, false, w!(r"Local\LoneShield-show")) {
             let _ = SetEvent(event);
             let _ = CloseHandle(event);
         }
@@ -43,7 +43,7 @@ pub fn signal_running() {
 /// Calls `on_show` each time a second launch asks this instance to show itself.
 pub fn listen(on_show: impl Fn() + Send + 'static) {
     std::thread::spawn(move || unsafe {
-        let Ok(event) = CreateEventW(None, false, false, w!(r"Local\RouteX-show")) else { return };
+        let Ok(event) = CreateEventW(None, false, false, w!(r"Local\LoneShield-show")) else { return };
         while WaitForSingleObject(event, INFINITE) == WAIT_OBJECT_0 {
             on_show();
         }

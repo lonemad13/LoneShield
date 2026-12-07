@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// Same folder the Tauri build used, so saved servers, rules and settings carry over.
+/// Same folder the earlier Tauri/RouteX builds used, so saved servers, rules and settings carry over.
 pub const APP_ID: &str = "com.smartroute.desktop";
 
 pub struct Dirs {
@@ -42,9 +42,9 @@ impl AppCtx {
 
 /// Builds the context. Returns a warning when saved data could not be read.
 pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
-    // ROUTEX_DATA_DIR points a development build at its own folder, so it never recovers or
-    // tears down the session of an installed RouteX that is running at the same time.
-    let app_data = match std::env::var("ROUTEX_DATA_DIR") {
+    // LONESHIELD_DATA_DIR points a development build at its own folder, so it never recovers or
+    // tears down the session of an installed LoneShield that is running at the same time.
+    let app_data = match std::env::var("LONESHIELD_DATA_DIR").or_else(|_| std::env::var("ROUTEX_DATA_DIR")) {
         Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
         _ => {
             let appdata = std::env::var("APPDATA").map_err(|_| "APPDATA is not set".to_string())?;
@@ -63,7 +63,7 @@ pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
         tunnel: Tunnel::new(),
         dirs: Dirs { app_data: app_data.clone(), runtime, resource_dir },
         datasets: Datasets::new(app_data.join("datasets")),
-        http: reqwest::Client::builder().user_agent("RouteX").build().map_err(|e| e.to_string())?,
+        http: reqwest::Client::builder().user_agent("LoneShield").build().map_err(|e| e.to_string())?,
         elevated: crate::netwin::is_elevated(),
     });
     if let Some(w) = &warning {
@@ -173,10 +173,10 @@ pub async fn auto_update(ctx: Arc<AppCtx>, app: AppHandle) {
     let Some(url) = info.installer_url.filter(|_| info.update_available) else { return };
     let state = ctx.tunnel.snapshot().state;
     if state == "connected" || state == "starting" {
-        ctx.logs.push(logs::system(format!("RouteX {} is available; it installs at the next start while disconnected", info.latest), "info"));
+        ctx.logs.push(logs::system(format!("LoneShield {} is available; it installs at the next start while disconnected", info.latest), "info"));
         return;
     }
-    ctx.logs.push(logs::system(format!("Installing RouteX {}", info.latest), "info"));
+    ctx.logs.push(logs::system(format!("Installing LoneShield {}", info.latest), "info"));
     let progress = Arc::new(crate::commands::DownloadProgress::default());
     if let Err(e) = crate::commands::install_update(&ctx, app.clone(), url, progress).await {
         ctx.logs.push(logs::system(format!("Automatic update failed: {e}"), "error"));

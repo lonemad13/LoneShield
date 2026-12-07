@@ -2,7 +2,7 @@
 //! download progress and the hand-off to the installer.
 
 use super::pages::format_bytes;
-use super::{RouteX, Splash};
+use super::{LoneShield, Splash};
 use cpui::{IconName, Ui};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -12,7 +12,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(6);
 /// Shortest time the screen stays, so it does not just flash.
 const MIN_SHOWN: Duration = Duration::from_millis(1600);
 
-impl RouteX {
+impl LoneShield {
     /// Draws the start-up screen. Returns false once it is done and the app should show.
     pub(crate) fn splash_page(&mut self, ui: &mut Ui<'_>) -> bool {
         // Move on when the check takes too long, or once "no update" has been shown long enough.
@@ -40,7 +40,7 @@ impl RouteX {
                 } else {
                     ui.icon(IconName::Navigation);
                 }
-                ui.title("RouteX");
+                ui.title("LoneShield");
                 ui.text(format_args!("Version {}", env!("CARGO_PKG_VERSION"))).muted();
             });
 
@@ -60,10 +60,10 @@ impl RouteX {
                     ui.card().w(420).gap(12).children(|ui| {
                         ui.row().gap(10).items_center().children(|ui| {
                             ui.icon(IconName::Download);
-                            ui.heading(format_args!("RouteX {} is available", info.latest));
+                            ui.heading(format_args!("LoneShield {} is available", info.latest));
                         });
                         ui.text(format_args!(
-                            "You have {}. The update downloads, installs over this version and restarts RouteX. Your servers and settings are kept.",
+                            "You have {}. The update downloads, installs over this version and restarts LoneShield. Your servers and settings are kept.",
                             info.current
                         ))
                         .muted();
@@ -85,10 +85,10 @@ impl RouteX {
                         if installing {
                             ui.row().gap(10).items_center().children(|ui| {
                                 ui.spinner();
-                                ui.text(format_args!("Installing RouteX {}… RouteX restarts in a moment.", info.latest));
+                                ui.text(format_args!("Installing LoneShield {}… LoneShield restarts in a moment.", info.latest));
                             });
                         } else {
-                            ui.text(format_args!("Downloading RouteX {}", info.latest));
+                            ui.text(format_args!("Downloading LoneShield {}", info.latest));
                             let fraction = if total > 0 { done as f64 / total as f64 } else { 0.0 };
                             ui.progress(fraction).w_fill();
                             ui.text(if total > 0 {

@@ -1,7 +1,7 @@
 //! Pages of the desktop window: a fixed sidebar and a scrolling content area (CPUI layout guide,
 //! "A common page structure"). Every value shown is read from the backend; nothing is mocked.
 
-use super::{Done, Page, RouteX, Snap};
+use super::{Done, Page, LoneShield, Snap};
 use crate::commands;
 use crate::model::{CustomRule, DnsProxyType, Mode, RouteAction, RuleKind, RulePriority, Settings};
 use cpui::{IconName, Rect, Sizing, TableColumn, Ui};
@@ -89,14 +89,14 @@ fn field_w(ui: &mut Ui<'_>, width: Option<f32>, label: &str, f: impl FnOnce(&mut
     });
 }
 
-impl RouteX {
+impl LoneShield {
     // ---------------------------------------------------------------- sidebar
 
     pub(crate) fn sidebar(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
         ui.column().w(232).h_fill().p(16).gap(4).bg_muted().children(|ui| {
             ui.row().gap(10).items_center().pb(18).pl(4).children(|ui| {
                 ui.icon(IconName::Navigation);
-                ui.heading("RouteX");
+                ui.heading("LoneShield");
             });
             ui.sidebar_label("Overview");
             ui.sidebar_item(&mut self.page, Page::Dashboard, "Dashboard").icon(IconName::Home);
@@ -157,7 +157,7 @@ impl RouteX {
             if !running {
                 let mut missing = Vec::new();
                 if !snap.elevated {
-                    missing.push("Run RouteX as administrator; TUN mode needs it.");
+                    missing.push("Run LoneShield as administrator; TUN mode needs it.");
                 }
                 if snap.singbox.is_none() {
                     missing.push("sing-box.exe was not found. Set its path in Settings.");
@@ -193,9 +193,9 @@ impl RouteX {
                         }
                     }
                     ui.text(match mode {
-                        Mode::Vpn => "Every app goes through RouteX. Iranian sites go direct, the rest through the proxy.",
-                        Mode::Gaming => "Like VPN, but the games below bypass RouteX completely.",
-                        Mode::Proxy => "No system-wide tunnel. Apps that you point at the local proxy use RouteX.",
+                        Mode::Vpn => "Every app goes through LoneShield. Iranian sites go direct, the rest through the proxy.",
+                        Mode::Gaming => "Like VPN, but the games below bypass LoneShield completely.",
+                        Mode::Proxy => "No system-wide tunnel. Apps that you point at the local proxy use LoneShield.",
                     })
                     .muted()
                     .w_fill();
@@ -238,7 +238,7 @@ impl RouteX {
                             ui.column().w_fill().gap(2).children(|ui| {
                                 ui.text(format_args!("SOCKS5 and HTTP proxy at {address}")).font_semibold();
                                 ui.text(if running {
-                                    "Running. Set this address in an app's proxy settings to send it through RouteX."
+                                    "Running. Set this address in an app's proxy settings to send it through LoneShield."
                                 } else {
                                     "Opens when you connect. Change the port in Settings."
                                 })
@@ -407,7 +407,7 @@ impl RouteX {
 
     // ---------------------------------------------------------------- gaming mode
 
-    /// The games that bypass RouteX in Gaming mode, with add and remove.
+    /// The games that bypass LoneShield in Gaming mode, with add and remove.
     fn games_panel(&mut self, ui: &mut Ui<'_>, snap: &Snap, running: bool) {
         let games = snap.settings.games.clone();
         let mut remove = None;
@@ -415,7 +415,7 @@ impl RouteX {
         ui.row().w_fill().gap(12).items_center().children(|ui| {
             ui.icon(IconName::Play);
             ui.column().w_fill().gap(2).children(|ui| {
-                ui.text("Games that bypass RouteX").font_semibold();
+                ui.text("Games that bypass LoneShield").font_semibold();
                 ui.text("Their traffic and DNS leave unchanged, so a game booster or gaming DNS keeps working.").muted();
             });
             if ui.button("Add game").icon(IconName::Plus).small().outline().disabled(running).clicked() {
@@ -509,7 +509,7 @@ impl RouteX {
                     let added = exe.clone();
                     if self.update_settings(|s| s.games.push(added)) {
                         self.game_input.clear();
-                        self.toast_ok(format!("{exe} will bypass RouteX"));
+                        self.toast_ok(format!("{exe} will bypass LoneShield"));
                     }
                 }
                 Err(e) => self.toast_err(e),
@@ -644,7 +644,7 @@ impl RouteX {
             let name = self.pending_delete.as_ref().map(|p| p.name.clone()).unwrap_or_default();
             let confirmed = ui
                 .alert_dialog("delete", format_args!("Delete \"{name}\"?"))
-                .description("The server is removed from RouteX. This cannot be undone.")
+                .description("The server is removed from LoneShield. This cannot be undone.")
                 .confirm("Delete")
                 .danger()
                 .confirmed();
@@ -1057,7 +1057,7 @@ impl RouteX {
             // Import rules dialog
             let mut import = false;
             ui.dialog("rules-import").title("Import rules").children(|ui| {
-                ui.text("Paste a rules file exported from RouteX.").muted();
+                ui.text("Paste a rules file exported from LoneShield.").muted();
                 ui.text_input(&mut self.rules_import).multiline(7).w_fill();
                 ui.row().w_fill().justify_end().children(|ui| {
                     if ui.button("Import").primary().disabled(self.rules_import.trim().is_empty()).clicked() {
@@ -1125,7 +1125,7 @@ impl RouteX {
                 let (title, text) = match self.log_kind {
                     Some("connection") => ("No connections yet", "Connections appear here while the tunnel runs."),
                     Some("singbox") => ("No core output", "Messages from sing-box appear here while the tunnel runs."),
-                    _ => ("No entries", "Events appear here as RouteX works."),
+                    _ => ("No entries", "Events appear here as LoneShield works."),
                 };
                 ui.empty(title).icon(IconName::List).description(text);
                 return;
@@ -1264,7 +1264,7 @@ impl RouteX {
                 ui.heading("sing-box core");
                 ui.row().w_fill().gap(8).items_end().children(|ui| {
                     field_w(ui, None, "Path to sing-box.exe", |ui| {
-                        ui.text_input(&mut draft.singbox_path).placeholder("Empty: use the copy installed with RouteX").w_fill();
+                        ui.text_input(&mut draft.singbox_path).placeholder("Empty: use the copy installed with LoneShield").w_fill();
                     });
                     if ui.button("Check").loading(self.is_busy("singbox")).clicked() {
                         let ctx = self.ctx.clone();
@@ -1302,7 +1302,7 @@ impl RouteX {
             // Proxy mode
             ui.card().w_fill().gap(12).children(|ui| {
                 ui.heading("Proxy mode");
-                ui.text("In Proxy mode RouteX opens a SOCKS5 and HTTP proxy on this computer instead of a system-wide tunnel.").muted();
+                ui.text("In Proxy mode LoneShield opens a SOCKS5 and HTTP proxy on this computer instead of a system-wide tunnel.").muted();
                 ui.row().w_fill().gap(12).items_end().children(|ui| {
                     field_w(ui, Some(160.0), "Port", |ui| {
                         ui.number_input(&mut draft.proxy_port, 1..=65535).w_fill();
@@ -1340,7 +1340,7 @@ impl RouteX {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
                     ui.column().gap(2).children(|ui| {
                         ui.heading("Updates");
-                        ui.text(format_args!("RouteX {}", env!("CARGO_PKG_VERSION"))).muted();
+                        ui.text(format_args!("LoneShield {}", env!("CARGO_PKG_VERSION"))).muted();
                     });
                     if ui.button("Check for updates").loading(self.is_busy("update")).clicked() {
                         let ctx = self.ctx.clone();
@@ -1351,7 +1351,7 @@ impl RouteX {
                 if let Some(info) = &self.update_info {
                     if info.update_available {
                         ui.alert(format_args!(
-                            "Version {} is available. Update now downloads it, installs it and restarts RouteX{}.",
+                            "Version {} is available. Update now downloads it, installs it and restarts LoneShield{}.",
                             info.latest,
                             if running { "; you are disconnected first" } else { "" }
                         ))
@@ -1384,7 +1384,7 @@ impl RouteX {
                     s.auto_update = auto;
                     save_now = Some(s);
                 }
-                ui.text("At start-up, RouteX checks GitHub and installs a new version while you are disconnected.").muted();
+                ui.text("At start-up, LoneShield checks GitHub and installs a new version while you are disconnected.").muted();
                 ui.text(if snap.elevated { "Running as administrator." } else { "Not running as administrator: TUN mode is unavailable." }).muted();
             });
         });

@@ -1,4 +1,4 @@
-# Downloads the pinned sing-box release into dist/bin, which the installer packs beside routex.exe.
+# Downloads the pinned sing-box release into dist/bin, which the installer packs beside loneshield.exe.
 param([string]$Version = "1.14.8", [string]$Dest = "dist/bin")
 $ErrorActionPreference = "Stop"
 $tmp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }

@@ -63,7 +63,7 @@ impl Tray {
 
         let icon = TrayIconBuilder::new()
             .with_icon(load_icon()?)
-            .with_tooltip("RouteX")
+            .with_tooltip("LoneShield")
             .with_menu_on_left_click(false)
             .build()
             .map_err(|e| e.to_string())?;
@@ -73,9 +73,9 @@ impl Tray {
     /// Rebuilds the menu from the current servers and tunnel state.
     pub fn refresh(&self, snap: &Snap) {
         let running = snap.running();
-        let show = MenuItem::with_id("show", "Show RouteX", true, None);
+        let show = MenuItem::with_id("show", "Show LoneShield", true, None);
         let toggle = MenuItem::with_id("toggle", if running { "Disconnect" } else { "Connect" }, true, None);
-        let quit = MenuItem::with_id("quit", "Quit RouteX", true, None);
+        let quit = MenuItem::with_id("quit", "Quit LoneShield", true, None);
         let separator = PredefinedMenuItem::separator();
 
         let checks: Vec<CheckMenuItem> = snap
@@ -114,10 +114,10 @@ impl Tray {
         let Ok(menu) = Menu::with_items(&[&show, &toggle, &mode_menu, &servers, &separator, &quit]) else { return };
         let _ = self.icon.set_menu(Some(Box::new(menu)));
         let tip = match snap.tunnel.state.as_str() {
-            "connected" => "RouteX: connected",
-            "starting" => "RouteX: connecting…",
-            "error" => "RouteX: error",
-            _ => "RouteX: disconnected",
+            "connected" => "LoneShield: connected",
+            "starting" => "LoneShield: connecting…",
+            "error" => "LoneShield: error",
+            _ => "LoneShield: disconnected",
         };
         let _ = self.icon.set_tooltip(Some(tip));
     }

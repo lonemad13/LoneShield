@@ -216,7 +216,7 @@ pub enum Mode {
     /// System-wide TUN; Iranian destinations direct, the rest through the proxy.
     #[default]
     Vpn,
-    /// Like Vpn, but the listed games bypass RouteX completely (no sniffing, no DNS capture).
+    /// Like Vpn, but the listed games bypass LoneShield completely (no sniffing, no DNS capture).
     Gaming,
     /// No TUN: a local SOCKS5/HTTP proxy with the same routing, for apps set up to use it.
     Proxy,
@@ -271,7 +271,7 @@ pub struct Settings {
     pub language: String,
     /// How traffic is captured: system-wide TUN (VPN, Gaming) or a local proxy only.
     pub mode: Mode,
-    /// Gaming mode: programs (exe names) that bypass RouteX completely.
+    /// Gaming mode: programs (exe names) that bypass LoneShield completely.
     pub games: Vec<String>,
     /// Proxy mode: local SOCKS5 and HTTP port on 127.0.0.1.
     pub proxy_port: u16,

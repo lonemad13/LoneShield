@@ -38,14 +38,14 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
-          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=${{ steps.version.outputs.version }}" installer/routex.nsi
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=${{ steps.version.outputs.version }}" installer/loneshield.nsi
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          name: RouteX v${{ steps.version.outputs.version }}
+          name: LoneShield v${{ steps.version.outputs.version }}
           body: |
-            Windows installer for RouteX. Run it and accept the administrator prompt (TUN mode needs it).
+            Windows installer for LoneShield. Run it and accept the administrator prompt (TUN mode needs it).
             Your servers, rules and settings carry over from earlier versions.
-          files: dist/RouteX_${{ steps.version.outputs.version }}_x64-setup.exe
+          files: dist/LoneShield_${{ steps.version.outputs.version }}_x64-setup.exe
           fail_on_unmatched_files: true

@@ -4,7 +4,8 @@
 //!                                   └──── unexpected exit ──→ error
 //!
 //! Every connect runs `sing-box check` before the tunnel is started. Teardown removes only the
-//! routes that belong to the RouteX adapter and deletes the session and runtime config.
+//! routes that belong to its TUN adapter (named "RouteX" for upgrade compatibility) and deletes
+//! the session and runtime config.
 
 use crate::datasets::Resolved;
 use crate::logs::{self, LogEntry};
@@ -215,7 +216,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     }
     let tun_mode = ctx.data.lock().unwrap().settings.mode.uses_tun();
     if tun_mode && !netwin::is_elevated() {
-        let msg = "RouteX must run as administrator to create the TUN adapter. Restart it and accept the UAC prompt.";
+        let msg = "LoneShield must run as administrator to create the TUN adapter. Restart it and accept the UAC prompt.";
         ctx.tunnel.set_state(|s| {
             s.state = "error".into();
             s.error = Some(msg.into());
@@ -402,7 +403,7 @@ pub async fn disconnect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus
     Ok(ctx.tunnel.snapshot())
 }
 
-/// Stops sing-box (optionally), removes RouteX-adapter routes, and deletes session files.
+/// Stops sing-box (optionally), removes the TUN adapter's routes, and deletes session files.
 async fn teardown(ctx: &Arc<AppCtx>, kill: bool) {
     if kill {
         if let Some(mut child) = ctx.tunnel.child.lock().await.take() {

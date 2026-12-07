@@ -466,7 +466,7 @@ pub async fn check_update(ctx: Ctx<'_>) -> Result<UpdateInfo, String> {
     let ctx = ctx.clone();
     let resp = ctx
         .http
-        .get("https://api.github.com/repos/Sajjadcnr/RouteX/releases/latest")
+        .get("https://api.github.com/repos/lonemad13/LoneShield/releases/latest")
         .header("Accept", "application/vnd.github+json")
         .timeout(std::time::Duration::from_secs(15))
         .send()
@@ -581,19 +581,19 @@ pub async fn check_singbox(ctx: Ctx<'_>) -> Result<String, String> {
     Ok(first)
 }
 
-const RELEASE_DOWNLOADS: &str = "https://github.com/Sajjadcnr/RouteX/releases/download/";
+const RELEASE_DOWNLOADS: &str = "https://github.com/lonemad13/LoneShield/releases/download/";
 
 /// Bytes downloaded so far and the expected total (0 while unknown), for a progress bar.
 #[derive(Default)]
 pub struct DownloadProgress {
     pub done: std::sync::atomic::AtomicU64,
     pub total: std::sync::atomic::AtomicU64,
-    /// Set once the installer has started; RouteX is about to be closed by it.
+    /// Set once the installer has started; LoneShield is about to be closed by it.
     pub installing: std::sync::atomic::AtomicBool,
 }
 
 /// Downloads the release installer, checks it, disconnects, and runs it silently into the folder
-/// RouteX is installed in. The installer closes RouteX; a detached command starts it again.
+/// LoneShield is installed in. The installer closes LoneShield; a detached command starts it again.
 pub async fn install_update(
     ctx: &Arc<AppCtx>,
     app: AppHandle,
@@ -602,7 +602,7 @@ pub async fn install_update(
 ) -> Result<(), String> {
     use std::sync::atomic::Ordering;
     if !installer_url.starts_with(RELEASE_DOWNLOADS) {
-        return Err("Refusing to download an installer from outside the RouteX releases".into());
+        return Err("Refusing to download an installer from outside the LoneShield releases".into());
     }
     let mut resp = ctx
         .http
@@ -627,22 +627,22 @@ pub async fn install_update(
     if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
         return Err("The downloaded file is not a Windows installer".into());
     }
-    let dir = std::env::temp_dir().join("RouteX-update");
+    let dir = std::env::temp_dir().join("LoneShield-update");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let setup = dir.join("RouteX-setup.exe");
+    let setup = dir.join("LoneShield-setup.exe");
     std::fs::write(&setup, &bytes).map_err(|e| format!("Cannot save the installer: {e}"))?;
 
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = std::path::PathBuf::from(crate::system::plain_path(&exe));
     let install_dir = exe.parent().ok_or("Cannot find the install folder")?.to_path_buf();
 
-    // Leave the network as it was before the installer stops RouteX.
+    // Leave the network as it was before the installer stops LoneShield.
     let state = ctx.tunnel.snapshot().state;
     if state == "connected" || state == "starting" || state == "error" {
         let _ = tunnel::disconnect(ctx.clone(), app).await;
     }
 
-    // NSIS wants /D last and unquoted. `start /wait` runs the installer, then RouteX restarts.
+    // NSIS wants /D last and unquoted. `start /wait` runs the installer, then LoneShield restarts.
     let line = format!(
         "/C start \"\" /wait \"{}\" /S /D={} & start \"\" \"{}\"",
         setup.display(),

@@ -1,4 +1,4 @@
-# RouteX
+# LoneShield
 
 [English](#english) · [فارسی](#فارسی)
 
@@ -6,8 +6,8 @@
 
 ## English
 
-**RouteX** is a Windows proxy manager built on [sing-box](https://github.com/SagerNet/sing-box).
-You import V2Ray-style configurations (VLESS, VMess, Trojan, Shadowsocks), and RouteX runs a system-wide TUN tunnel that sends **Iranian destinations directly** and **everything else through your selected proxy**.
+**LoneShield** is a Windows proxy manager built on [sing-box](https://github.com/SagerNet/sing-box).
+You import V2Ray-style configurations (VLESS, VMess, Trojan, Shadowsocks), and LoneShield runs a system-wide TUN tunnel that sends **Iranian destinations directly** and **everything else through your selected proxy**.
 
 The interface is native Rust drawn with [CPUI](https://cpui.io), rendered on the CPU: no browser engine, no WebView, a small executable and a light memory footprint.
 
@@ -29,11 +29,11 @@ The interface is native Rust drawn with [CPUI](https://cpui.io), rendered on the
 
 | Mode | What it does |
 |---|---|
-| **VPN** | System-wide tunnel. Every app goes through RouteX: Iranian destinations go direct, everything else through the proxy. |
-| **Gaming** | Like VPN, but the games you choose bypass RouteX completely: their traffic and DNS leave unchanged, before any sniffing or DNS capture, so a game booster or gaming DNS keeps working. Pick a game while it runs, choose its `.exe`, or type its name. |
-| **Proxy** | No system-wide tunnel. RouteX opens a SOCKS5 and HTTP proxy at `127.0.0.1:10808` (port changeable in Settings) with the same Iranian-direct routing, for apps you point at it. |
+| **VPN** | System-wide tunnel. Every app goes through LoneShield: Iranian destinations go direct, everything else through the proxy. |
+| **Gaming** | Like VPN, but the games you choose bypass LoneShield completely: their traffic and DNS leave unchanged, before any sniffing or DNS capture, so a game booster or gaming DNS keeps working. Pick a game while it runs, choose its `.exe`, or type its name. |
+| **Proxy** | No system-wide tunnel. LoneShield opens a SOCKS5 and HTTP proxy at `127.0.0.1:10808` (port changeable in Settings) with the same Iranian-direct routing, for apps you point at it. |
 
-Windows routes are global, so a game in Gaming mode still passes through the tunnel adapter, but RouteX forwards it untouched to its original destination. A booster that creates its own VPN adapter conflicts with any system-wide tunnel; use Proxy mode with those.
+Windows routes are global, so a game in Gaming mode still passes through the tunnel adapter, but LoneShield forwards it untouched to its original destination. A booster that creates its own VPN adapter conflicts with any system-wide tunnel; use Proxy mode with those.
 
 ### Features
 
@@ -49,7 +49,7 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 - Iranian rule-sets from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), validated before use, with the previous set kept as a fallback and a daily update.
 - Stored credentials encrypted with Windows DPAPI. Crash recovery removes leftover routes and processes.
 - Update check against GitHub Releases, with **Update now** (downloads, installs in place and restarts) and an optional automatic update at start-up while disconnected.
-- One RouteX at a time: opening it again brings the running window forward. Installers update the existing install in place.
+- One LoneShield at a time: opening it again brings the running window forward. Installers update the existing install in place.
 
 ### Requirements
 
@@ -58,23 +58,23 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 
 ### Install
 
-Download `RouteX_<version>_x64-setup.exe` from [Releases](https://github.com/Sajjadcnr/RouteX/releases). The installer includes the sing-box core. Updating keeps your servers, rules and settings.
+Download `LoneShield_<version>_x64-setup.exe` from [Releases](https://github.com/lonemad13/LoneShield/releases). The installer includes the sing-box core. Updating keeps your servers, rules and settings.
 
-Closing the window keeps RouteX running in the tray. Use **Quit RouteX** in the tray menu to exit; it disconnects first.
+Closing the window keeps LoneShield running in the tray. Use **Quit LoneShield** in the tray menu to exit; it disconnects first.
 
 ### Build from source
 
 Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools with the C++ workload, and [NSIS](https://nsis.sourceforge.io) for the installer.
 
 ```powershell
-cargo build --release                          # target\release\routex.exe
+cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
-makensis /DVERSION=0.3.0 installer\routex.nsi  # dist\RouteX_0.3.0_x64-setup.exe
+makensis /DVERSION=0.3.0 installer\loneshield.nsi  # dist\LoneShield_0.3.0_x64-setup.exe
 ```
 
 `cargo test` needs an elevated terminal, because the binary carries the administrator manifest.
-`routex --screenshots <folder>` renders every page to PNG files with CPUI's offscreen renderer; add `--demo` to render sample data instead of your own (this is how the README images are made).
-Set `ROUTEX_DATA_DIR` to run a development build with its own data folder.
+`loneshield.exe --screenshots <folder>` renders every page to PNG files with CPUI's offscreen renderer; add `--demo` to render sample data instead of your own (this is how the README images are made).
+Set `LONESHIELD_DATA_DIR` to run a development build with its own data folder (`ROUTEX_DATA_DIR` remains supported for compatibility).
 
 ### CI and releases
 
@@ -89,8 +89,8 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 
 ## فارسی
 
-**RouteX** یک مدیر پروکسی برای ویندوز است که روی [sing-box](https://github.com/SagerNet/sing-box) ساخته شده است.
-کانفیگ‌های V2Ray (VLESS، VMess، Trojan، Shadowsocks) را وارد می‌کنید و RouteX یک تونل TUN در سطح سیستم راه می‌اندازد که **مقصدهای ایرانی را مستقیم** و **بقیه را از طریق پروکسی انتخابی** می‌فرستد.
+**LoneShield** یک مدیر پروکسی برای ویندوز است که روی [sing-box](https://github.com/SagerNet/sing-box) ساخته شده است.
+کانفیگ‌های V2Ray (VLESS، VMess، Trojan، Shadowsocks) را وارد می‌کنید و LoneShield یک تونل TUN در سطح سیستم راه می‌اندازد که **مقصدهای ایرانی را مستقیم** و **بقیه را از طریق پروکسی انتخابی** می‌فرستد.
 
 رابط کاربری به‌صورت native با Rust و [CPUI](https://cpui.io) ساخته شده و با CPU رسم می‌شود: بدون مرورگر و WebView، با فایل اجرایی کوچک و مصرف حافظه کم.
 
@@ -112,11 +112,11 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 
 | حالت | کاری که انجام می‌دهد |
 |---|---|
-| **VPN** | تونل در سطح سیستم. همه برنامه‌ها از RouteX رد می‌شوند: مقصدهای ایرانی مستقیم و بقیه از طریق پروکسی. |
-| **Gaming** | مثل VPN، اما بازی‌هایی که انتخاب می‌کنید کاملاً از RouteX عبور می‌کنند: ترافیک و DNS آن‌ها قبل از هر پردازشی بدون تغییر خارج می‌شود، تا بوستر بازی یا DNS گیمینگ شما کار کند. بازی را در حال اجرا انتخاب کنید، فایل `.exe` آن را بدهید یا نامش را بنویسید. |
-| **Proxy** | بدون تونل سراسری. RouteX یک پروکسی SOCKS5 و HTTP روی `127.0.0.1:10808` باز می‌کند (پورت از تنظیمات قابل تغییر است) با همان مسیریابی ایرانی/خارجی، برای برنامه‌هایی که به آن وصلشان می‌کنید. |
+| **VPN** | تونل در سطح سیستم. همه برنامه‌ها از LoneShield رد می‌شوند: مقصدهای ایرانی مستقیم و بقیه از طریق پروکسی. |
+| **Gaming** | مثل VPN، اما بازی‌هایی که انتخاب می‌کنید کاملاً از LoneShield عبور می‌کنند: ترافیک و DNS آن‌ها قبل از هر پردازشی بدون تغییر خارج می‌شود، تا بوستر بازی یا DNS گیمینگ شما کار کند. بازی را در حال اجرا انتخاب کنید، فایل `.exe` آن را بدهید یا نامش را بنویسید. |
+| **Proxy** | بدون تونل سراسری. LoneShield یک پروکسی SOCKS5 و HTTP روی `127.0.0.1:10808` باز می‌کند (پورت از تنظیمات قابل تغییر است) با همان مسیریابی ایرانی/خارجی، برای برنامه‌هایی که به آن وصلشان می‌کنید. |
 
-در ویندوز مسیرها سراسری هستند، پس بازی در حالت Gaming همچنان از آداپتور تونل رد می‌شود، اما RouteX آن را بدون دستکاری به مقصد اصلی‌اش می‌فرستد. بوسترهایی که خودشان آداپتور VPN جدا می‌سازند با هر تونل سراسری تداخل دارند؛ برای آن‌ها از حالت Proxy استفاده کنید.
+در ویندوز مسیرها سراسری هستند، پس بازی در حالت Gaming همچنان از آداپتور تونل رد می‌شود، اما LoneShield آن را بدون دستکاری به مقصد اصلی‌اش می‌فرستد. بوسترهایی که خودشان آداپتور VPN جدا می‌سازند با هر تونل سراسری تداخل دارند؛ برای آن‌ها از حالت Proxy استفاده کنید.
 
 ### امکانات
 
@@ -132,7 +132,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 - قوانین ایرانی از [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) که قبل از استفاده اعتبارسنجی می‌شوند، با نسخه پشتیبان و بروزرسانی روزانه.
 - اطلاعات ورود سرورها با DPAPI ویندوز رمزنگاری می‌شوند. بعد از کرش، مسیرها و پروسه‌های باقیمانده پاک می‌شوند.
 - بررسی نسخه جدید از Releases گیت‌هاب، با دکمه **Update now** (دانلود، نصب روی همان نسخه و اجرای دوباره) و آپدیت خودکار اختیاری هنگام اجرا وقتی متصل نیستید.
-- فقط یک RouteX اجرا می‌شود: اگر دوباره بازش کنید، همان پنجره قبلی جلو می‌آید. نصب‌کننده نسخه جدید را روی نسخه قبلی نصب می‌کند.
+- فقط یک LoneShield اجرا می‌شود: اگر دوباره بازش کنید، همان پنجره قبلی جلو می‌آید. نصب‌کننده نسخه جدید را روی نسخه قبلی نصب می‌کند.
 
 ### پیش‌نیازها
 
@@ -141,23 +141,23 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 
 ### نصب
 
-فایل `RouteX_<version>_x64-setup.exe` را از صفحه [Releases](https://github.com/Sajjadcnr/RouteX/releases) دانلود کنید. هسته sing-box داخل نصب‌کننده است. با بروزرسانی، سرورها، قوانین و تنظیمات شما حفظ می‌شوند.
+فایل `LoneShield_<version>_x64-setup.exe` را از صفحه [Releases](https://github.com/lonemad13/LoneShield/releases) دانلود کنید. هسته sing-box داخل نصب‌کننده است. با بروزرسانی، سرورها، قوانین و تنظیمات شما حفظ می‌شوند.
 
-با بستن پنجره، RouteX در تری می‌ماند. برای خروج از منوی تری گزینه **Quit RouteX** را بزنید؛ قبل از خروج اتصال قطع می‌شود.
+با بستن پنجره، LoneShield در تری می‌ماند. برای خروج از منوی تری گزینه **Quit LoneShield** را بزنید؛ قبل از خروج اتصال قطع می‌شود.
 
 ### ساخت از سورس
 
 نیازمندی‌ها: Rust نسخه ۱.۸۹ به بالا (toolchain مربوط به MSVC)، Visual Studio Build Tools با بخش C++، و [NSIS](https://nsis.sourceforge.io) برای ساخت نصب‌کننده.
 
 ```powershell
-cargo build --release                          # target\release\routex.exe
+cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
-makensis /DVERSION=0.3.0 installer\routex.nsi  # dist\RouteX_0.3.0_x64-setup.exe
+makensis /DVERSION=0.3.0 installer\loneshield.nsi  # dist\LoneShield_0.3.0_x64-setup.exe
 ```
 
 اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد.
-دستور `routex --screenshots <folder>` همه صفحه‌ها را با رندر offscreen خود CPUI به فایل PNG تبدیل می‌کند؛ با افزودن `--demo` به جای داده شما از داده نمونه استفاده می‌شود (تصاویر README همین‌طور ساخته شده‌اند).
-با متغیر `ROUTEX_DATA_DIR` می‌توانید نسخه توسعه را با پوشه داده جداگانه اجرا کنید.
+دستور `loneshield.exe --screenshots <folder>` همه صفحه‌ها را با رندر offscreen خود CPUI به فایل PNG تبدیل می‌کند؛ با افزودن `--demo` به جای داده شما از داده نمونه استفاده می‌شود (تصاویر README همین‌طور ساخته شده‌اند).
+با متغیر `LONESHIELD_DATA_DIR` می‌توانید نسخه توسعه را با پوشه داده جداگانه اجرا کنید (`ROUTEX_DATA_DIR` هم برای سازگاری پشتیبانی می‌شود).
 
 ### CI و ریلیز
 

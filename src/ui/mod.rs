@@ -154,7 +154,7 @@ pub enum ToastKind {
     Err,
 }
 
-pub struct RouteX {
+pub struct LoneShield {
     pub(crate) ctx: Arc<AppCtx>,
     pub(crate) app: AppHandle,
     pub(crate) rt: tokio::runtime::Runtime,
@@ -208,18 +208,18 @@ pub fn theme() -> Theme {
 
 /// Options shared by every window (theme, fonts). The window itself opens from `update`.
 pub fn shared_options() -> Options {
-    Options::new("RouteX").theme(theme())
+    Options::new("LoneShield").theme(theme())
 }
 
 fn window_options() -> Options {
-    let mut options = Options::new("RouteX").size(1120, 740).min_size(920, 620).theme(theme());
+    let mut options = Options::new("LoneShield").size(1120, 740).min_size(920, 620).theme(theme());
     if let Ok(icon) = Bitmap::from_png(include_bytes!("../../assets/window.png")) {
         options = options.icon(icon);
     }
     options
 }
 
-impl RouteX {
+impl LoneShield {
     pub fn new(
         ctx: Arc<AppCtx>,
         app: AppHandle,
@@ -227,10 +227,10 @@ impl RouteX {
         bus: Arc<Bus>,
         start_hidden: bool,
         startup_warning: Option<String>,
-    ) -> RouteX {
+    ) -> LoneShield {
         let (tray_tx, tray_rx) = channel();
         let (results_tx, results_rx) = channel();
-        RouteX {
+        LoneShield {
             ctx,
             app,
             rt,
@@ -488,7 +488,7 @@ impl RouteX {
 
 /// Replaces the in-memory state with made-up servers and a connected session, for README images.
 /// Nothing is saved: `screenshots` only renders and exits.
-fn load_demo(app: &mut RouteX) {
+fn load_demo(app: &mut LoneShield) {
     use crate::model::{now_ms, DayTraffic, RouteAction, RuleKind, Subscription};
     use crate::tunnel::AppUsage;
     const ID: &str = "3f1c2a7e-5b4d-4e8a-9c1f-6a2b8d0e4f17";
@@ -574,8 +574,8 @@ fn load_demo(app: &mut RouteX) {
 }
 
 /// Development aid: renders every page with CPUI's `Offscreen` target and writes PNG files, so
-/// the design can be checked without a window (`routex --screenshots <dir>`).
-pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result<(), String> {
+/// the design can be checked without a window (`loneshield.exe --screenshots <dir>`).
+pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if demo {
         load_demo(&mut app);
@@ -619,9 +619,9 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
     let info = UpdateInfo {
         current: env!("CARGO_PKG_VERSION").into(),
         latest: "0.4.0".into(),
-        url: "https://github.com/Sajjadcnr/RouteX/releases".into(),
+        url: "https://github.com/lonemad13/LoneShield/releases".into(),
         update_available: true,
-        installer_url: Some("https://github.com/Sajjadcnr/RouteX/releases/download/v0.4.0/RouteX_0.4.0_x64-setup.exe".into()),
+        installer_url: Some("https://github.com/lonemad13/LoneShield/releases/download/v0.4.0/LoneShield_0.4.0_x64-setup.exe".into()),
     };
     let states = [
         (Splash::Checking(std::time::Instant::now()), "splash-checking"),
@@ -639,7 +639,7 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
 }
 
 /// Draws `app` into a 1120×740 offscreen target and writes it as a PNG file.
-fn render_png(app: &mut RouteX, file: &std::path::Path) -> Result<(), String> {
+fn render_png(app: &mut LoneShield, file: &std::path::Path) -> Result<(), String> {
     use cpui::{Context, Offscreen};
     let mut target = Offscreen::new(1120.0, 740.0, 1.0).map_err(|e| format!("{e:?}"))?;
     let mut cx = Context::new(theme());
@@ -661,7 +661,7 @@ fn render_png(app: &mut RouteX, file: &std::path::Path) -> Result<(), String> {
     writer.write_image_data(&rgba).map_err(|e| e.to_string())
 }
 
-impl App for RouteX {
+impl App for LoneShield {
     fn ui(&mut self, ui: &mut Ui<'_>) {
         for (text, kind) in std::mem::take(&mut self.toasts) {
             match kind {
@@ -695,7 +695,7 @@ impl App for RouteX {
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
-        // Closing the window keeps RouteX running in the tray; Quit is in the tray menu.
+        // Closing the window keeps LoneShield running in the tray; Quit is in the tray menu.
         true
     }
 
@@ -704,7 +704,7 @@ impl App for RouteX {
             let w = app.waker();
             self.bus.set_waker(w.clone());
             self.waker = Some(w.clone());
-            // A second launch of RouteX asks this one to show its window.
+            // A second launch of LoneShield asks this one to show its window.
             let tx = self.tray_tx.clone();
             crate::single::listen(move || {
                 let _ = tx.send(tray::TrayMsg::Show);

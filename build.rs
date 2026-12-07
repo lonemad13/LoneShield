@@ -4,8 +4,8 @@ fn main() {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/icon.ico");
         res.set_manifest_file("assets/app.manifest");
-        res.set("ProductName", "RouteX");
-        res.set("FileDescription", "RouteX");
+        res.set("ProductName", "LoneShield");
+        res.set("FileDescription", "LoneShield");
         res.compile().expect("failed to embed Windows resources");
     }
 }

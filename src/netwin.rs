@@ -1,4 +1,5 @@
-//! Windows integration. RouteX changes only what belongs to its own TUN adapter ("RouteX").
+//! Windows integration. LoneShield changes only what belongs to its own TUN adapter
+//! (the legacy Windows adapter name is "RouteX").
 //! Physical adapters, default routes, system DNS and firewall settings are never modified.
 
 use std::os::windows::process::CommandExt;
@@ -47,7 +48,7 @@ pub fn kill_pid(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-/// Removes only the routes that point at the RouteX adapter. Safe to call when the adapter
+/// Removes only the routes that point at the LoneShield adapter. Safe to call when the adapter
 /// does not exist (it then matches nothing).
 pub fn remove_tun_routes(adapter: &str) -> Result<usize, String> {
     let script = format!(
