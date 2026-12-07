@@ -36,6 +36,13 @@ pub fn normalize_rule(mut r: CustomRule) -> Result<CustomRule, String> {
             let ip: IpAddr = value.parse().map_err(|_| "Not a valid IP address".to_string())?;
             ip.to_string()
         }
+        RuleKind::ProcessName => {
+            let v = value.trim().to_string();
+            if v.len() > 255 || v.contains(['\\', '/', ':', '*']) || !v.to_ascii_lowercase().ends_with(".exe") {
+                return Err("Enter a program file name such as chrome.exe".into());
+            }
+            v.to_ascii_lowercase()
+        }
         RuleKind::Cidr => {
             let (addr, prefix) = value.split_once('/').ok_or("CIDR must look like 10.0.0.0/8")?;
             let ip: IpAddr = addr.trim().parse().map_err(|_| "Not a valid network address".to_string())?;

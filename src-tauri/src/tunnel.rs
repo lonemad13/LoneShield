@@ -350,6 +350,9 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         s.error = None;
     });
     emit_status(&app, &ctx);
+    if settings.kill_switch {
+        enable_kill_switch_for(&ctx, &app, bin.clone()).await;
+    }
     crate::refresh_tray(&app);
     log_system(&app, &ctx, format!("Tunnel connected via \"{}\"", profile.name), "info");
 
@@ -359,6 +362,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
 
 pub async fn disconnect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, String> {
     let _busy = ctx.tunnel.acquire()?;
+    disable_kill_switch_now(&ctx, &app).await;
     let state = ctx.tunnel.snapshot().state;
     if state == "disconnected" || state == "error" {
         teardown(&ctx, false).await;
@@ -553,6 +557,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
     let mut proxied = (0u64, 0u64);
     let mut ticks: u64 = 0;
     let mut apps: HashMap<String, AppAcc> = HashMap::new();
+    let mut prev_split: ((u64, u64), (u64, u64)) = ((0, 0), (0, 0));
 
     loop {
         tokio::select! {
@@ -717,6 +722,15 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
             });
         }
 
+        {
+            let dd = (direct.0 - prev_split.0 .0, direct.1 - prev_split.0 .1);
+            let pp = (proxied.0 - prev_split.1 .0, proxied.1 - prev_split.1 .1);
+            prev_split = (direct, proxied);
+            crate::record_traffic(&ctx, dd, pp);
+            if ticks % 60 == 0 {
+                let _ = ctx.save();
+            }
+        }
         let mut app_list: Vec<AppUsage> = apps
             .iter()
             .map(|(name, acc)| {
@@ -821,4 +835,58 @@ async fn relay_delay_run(path: &Path, dir: &Path, bin: &Path, port: u16, secret:
     let _ = child.start_kill();
     let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
     result
+}
+
+const KILL_SWITCH_FILE: &str = "killswitch.json";
+
+fn kill_switch_path(ctx: &AppCtx) -> PathBuf {
+    ctx.dirs.runtime.join(KILL_SWITCH_FILE)
+}
+
+/// Called at startup: if a previous run left the kill switch on, restore the firewall defaults so
+/// the machine is not left without network access.
+pub async fn recover_kill_switch(ctx: Arc<AppCtx>) {
+    let path = kill_switch_path(&ctx);
+    if !path.exists() {
+        return;
+    }
+    let result = tokio::task::spawn_blocking(move || crate::system::disable_kill_switch(&path))
+        .await
+        .unwrap_or(Err("task failed".into()));
+    let msg = match result {
+        Ok(()) => "Restored firewall defaults left by the kill switch in an earlier run".to_string(),
+        Err(e) => format!("Could not restore firewall defaults from an earlier run: {e}"),
+    };
+    ctx.logs.push(logs::system(msg, "info"));
+}
+
+/// Enables the kill switch for a running tunnel. Failure is logged; the tunnel keeps running.
+pub async fn enable_kill_switch_for(ctx: &Arc<AppCtx>, app: &AppHandle, bin: PathBuf) {
+    let path = kill_switch_path(ctx);
+    let routex = std::env::current_exe().unwrap_or_default();
+    let result = tokio::task::spawn_blocking(move || {
+        crate::system::enable_kill_switch(&path, &bin, &routex, TUN_NAME)
+    })
+    .await
+    .unwrap_or(Err("task failed".into()));
+    match result {
+        Ok(()) => log_system(app, ctx, "Kill switch enabled: non-tunnel traffic is blocked", "info"),
+        Err(e) => log_system(app, ctx, format!("Kill switch not enabled: {e}"), "error"),
+    }
+}
+
+/// Restores firewall defaults if the kill switch is active.
+pub async fn disable_kill_switch_now(ctx: &Arc<AppCtx>, app: &AppHandle) {
+    let path = kill_switch_path(ctx);
+    if !path.exists() {
+        return;
+    }
+    let p = path.clone();
+    let result = tokio::task::spawn_blocking(move || crate::system::disable_kill_switch(&p))
+        .await
+        .unwrap_or(Err("task failed".into()));
+    match result {
+        Ok(()) => log_system(app, ctx, "Kill switch disabled; firewall defaults restored", "info"),
+        Err(e) => log_system(app, ctx, format!("Could not restore firewall defaults: {e}"), "error"),
+    }
 }

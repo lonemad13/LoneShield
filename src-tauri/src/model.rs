@@ -174,6 +174,8 @@ pub enum RuleKind {
     DomainSuffix,
     Ip,
     Cidr,
+    /// Executable file name, e.g. "chrome.exe". Matched by sing-box `process_name`.
+    ProcessName,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -217,6 +219,7 @@ pub enum DnsProxyType {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
+#[serde(default)]
 pub struct Settings {
     /// Absolute path to sing-box.exe. Empty means the app-data default location.
     #[serde(default)]
@@ -233,6 +236,12 @@ pub struct Settings {
     pub auto_update_datasets: bool,
     pub log_level: String,
     pub mtu: u32,
+    /// Block non-tunnel outbound traffic while connected (restored on disconnect or next start).
+    pub kill_switch: bool,
+    /// Start with Windows (scheduled task, elevated, minimised to tray).
+    pub autostart: bool,
+    /// UI language: "fa" or "en".
+    pub language: String,
 }
 
 impl Default for Settings {
@@ -249,6 +258,9 @@ impl Default for Settings {
             auto_update_datasets: true,
             log_level: "info".into(),
             mtu: 9000,
+            kill_switch: false,
+            autostart: false,
+            language: "fa".into(),
         }
     }
 }
@@ -280,6 +292,9 @@ pub struct Persisted {
     pub settings: Settings,
     #[serde(default)]
     pub active_profile_id: Option<String>,
+    /// Traffic per local day, kept for the last 60 days.
+    #[serde(default)]
+    pub traffic_history: Vec<DayTraffic>,
 }
 
 pub fn now_ms() -> u64 {
@@ -292,4 +307,15 @@ pub fn now_ms() -> u64 {
 pub fn new_id() -> String {
     let bytes: [u8; 16] = rand::random();
     hex::encode(bytes)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DayTraffic {
+    /// Local date, "YYYY-MM-DD".
+    pub day: String,
+    pub direct_up: u64,
+    pub direct_down: u64,
+    pub proxy_up: u64,
+    pub proxy_down: u64,
 }

@@ -1,0 +1,156 @@
+//! Windows system features: the opt-in kill switch and "start with Windows".
+//!
+//! Both use PowerShell cmdlets instead of `netsh`, because `netsh` output is localised and its
+//! text changes with the Windows language. The kill switch records the original firewall profile
+//! defaults before it changes anything, so disabling it restores exactly what was there.
+
+use crate::netwin::hidden_command;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+pub const KS_PREFIX: &str = "RouteX-KS";
+pub const AUTOSTART_TASK: &str = "RouteX-Autostart";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct SavedProfile {
+    pub name: String,
+    /// The DefaultOutboundAction value before the kill switch changed it ("Allow", "Block", ...).
+    pub outbound: String,
+}
+
+/// Stored in the runtime folder while the kill switch is active. Its presence means the firewall
+/// default was changed by us and must be restored.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct KillSwitchFile {
+    pub profiles: Vec<SavedProfile>,
+}
+
+fn ps_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "''"))
+}
+
+/// Runs a PowerShell script with no window and returns stdout, or stderr as the error.
+pub fn run_ps(script: &str) -> Result<String, String> {
+    let out = hidden_command("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .output()
+        .map_err(|e| format!("Could not run PowerShell: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        Err(if err.is_empty() { "PowerShell command failed".into() } else { err })
+    }
+}
+
+fn read_firewall_defaults() -> Result<Vec<SavedProfile>, String> {
+    let json = run_ps(
+        "Get-NetFirewallProfile | ForEach-Object { [pscustomobject]@{ Name = [string]$_.Name; Outbound = [string]$_.DefaultOutboundAction } } | ConvertTo-Json -Compress",
+    )?;
+    if json.is_empty() {
+        return Err("No firewall profiles were found".into());
+    }
+    let v: serde_json::Value = serde_json::from_str(&json).map_err(|_| "Unexpected firewall profile output".to_string())?;
+    let items: Vec<serde_json::Value> = if v.is_array() {
+        v.as_array().cloned().unwrap_or_default()
+    } else {
+        vec![v]
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let name = item.get("Name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let outbound = item.get("Outbound").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        if !name.is_empty() && !outbound.is_empty() {
+            out.push(SavedProfile { name, outbound });
+        }
+    }
+    if out.is_empty() {
+        return Err("Could not read firewall profile defaults".into());
+    }
+    Ok(out)
+}
+
+/// Blocks outbound traffic except: the TUN adapter (so every program can reach the tunnel), the
+/// sing-box process (so it can reach the proxy server over the physical NIC), and RouteX itself.
+/// The original defaults are written to `state_file` first; on any failure they are restored.
+pub fn enable_kill_switch(state_file: &Path, singbox: &Path, routex_exe: &Path, tun: &str) -> Result<(), String> {
+    let saved = read_firewall_defaults()?;
+    let file = KillSwitchFile { profiles: saved };
+    let body = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
+    std::fs::write(state_file, body).map_err(|e| format!("Cannot save kill-switch state: {e}"))?;
+
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         Get-NetFirewallRule -DisplayName '{KS_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         New-NetFirewallRule -DisplayName '{KS_PREFIX}-tun' -Direction Outbound -InterfaceAlias {tun} -Action Allow -Profile Any | Out-Null; \
+         New-NetFirewallRule -DisplayName '{KS_PREFIX}-singbox' -Direction Outbound -Program {sb} -Action Allow -Profile Any | Out-Null; \
+         New-NetFirewallRule -DisplayName '{KS_PREFIX}-routex' -Direction Outbound -Program {rx} -Action Allow -Profile Any | Out-Null; \
+         Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Block",
+        tun = ps_quote(tun),
+        sb = ps_quote(&singbox.to_string_lossy()),
+        rx = ps_quote(&routex_exe.to_string_lossy()),
+    );
+    if let Err(e) = run_ps(&script) {
+        let _ = disable_kill_switch(state_file);
+        return Err(format!("Kill switch could not be enabled: {e}"));
+    }
+    Ok(())
+}
+
+/// Restores the saved firewall defaults and removes the kill-switch rules. Safe to call when the
+/// kill switch is not active (it then only removes leftover rules, if any).
+pub fn disable_kill_switch(state_file: &Path) -> Result<(), String> {
+    let saved: Option<KillSwitchFile> = std::fs::read(state_file)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok());
+    let mut script = String::from("$ErrorActionPreference = 'Continue'; ");
+    script.push_str(&format!(
+        "Get-NetFirewallRule -DisplayName '{KS_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; "
+    ));
+    if let Some(file) = &saved {
+        for p in &file.profiles {
+            script.push_str(&format!(
+                "Set-NetFirewallProfile -Name {} -DefaultOutboundAction {} -ErrorAction Continue; ",
+                ps_quote(&p.name),
+                ps_quote(&p.outbound)
+            ));
+        }
+    }
+    let result = run_ps(&script);
+    if result.is_ok() || saved.is_none() {
+        let _ = std::fs::remove_file(state_file);
+    }
+    result.map(|_| ())
+}
+
+pub fn kill_switch_active(state_file: &Path) -> bool {
+    state_file.exists()
+}
+
+/// Creates or removes the logon task. The task runs elevated (RunLevel Highest), so the app
+/// starts without a UAC prompt, and it starts minimised to the tray.
+pub fn set_autostart(enabled: bool, exe: &Path) -> Result<(), String> {
+    let script = if enabled {
+        format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $a = New-ScheduledTaskAction -Execute {exe} -Argument '--minimized'; \
+             $t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME; \
+             $p = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest; \
+             $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
+             Register-ScheduledTask -TaskName '{AUTOSTART_TASK}' -Action $a -Trigger $t -Principal $p -Settings $s -Force | Out-Null",
+            exe = ps_quote(&exe.to_string_lossy())
+        )
+    } else {
+        format!("Unregister-ScheduledTask -TaskName '{AUTOSTART_TASK}' -Confirm:$false -ErrorAction SilentlyContinue")
+    };
+    run_ps(&script).map(|_| ())
+}
+
+pub fn autostart_enabled() -> bool {
+    run_ps(&format!(
+        "if (Get-ScheduledTask -TaskName '{AUTOSTART_TASK}' -ErrorAction SilentlyContinue) {{ '1' }} else {{ '0' }}"
+    ))
+    .map(|s| s.trim() == "1")
+    .unwrap_or(false)
+}
+

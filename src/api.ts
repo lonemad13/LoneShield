@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type Protocol = "vless" | "vmess" | "trojan" | "shadowsocks";
-export type RuleKind = "domain" | "domain_suffix" | "ip" | "cidr";
+export type RuleKind = "domain" | "domain_suffix" | "ip" | "cidr" | "process_name";
 export type RouteAction = "DIRECT" | "PROXY";
 export type RulePriority = "after_iran" | "before_iran";
 export type DnsProxyType = "udp" | "tls";
@@ -60,6 +60,9 @@ export interface Settings {
   autoUpdateDatasets: boolean;
   logLevel: string;
   mtu: number;
+  killSwitch: boolean;
+  autostart: boolean;
+  language: "fa" | "en";
 }
 export interface Subscription {
   id: string;
@@ -111,7 +114,24 @@ export interface TunnelStatus {
   apps: AppUsage[];
   datasetSource?: string | null;
 }
+export interface DayTraffic {
+  day: string;
+  directUp: number;
+  directDown: number;
+  proxyUp: number;
+  proxyDown: number;
+}
+export interface UpdateInfo {
+  current: string;
+  latest: string;
+  url: string;
+  updateAvailable: boolean;
+}
 export interface Snapshot {
+  traffic: DayTraffic[];
+  killSwitchActive: boolean;
+  autostart: boolean;
+  appVersion: string;
   profiles: Profile[];
   subscriptions: Subscription[];
   rules: CustomRule[];
@@ -166,6 +186,9 @@ export const api = {
     invoke<LogEntry[]>("get_logs", { route: route ?? null, kind: kind ?? null, limit }),
   clearLogs: () => invoke<void>("clear_logs"),
   checkSingbox: () => invoke<string>("check_singbox"),
+  unlockNetwork: () => invoke<void>("unlock_network"),
+  selectBestProfile: () => invoke<LatencyResult>("select_best_profile"),
+  checkUpdate: () => invoke<UpdateInfo>("check_update"),
 };
 
 export function onTunnelStatus(cb: (s: TunnelStatus) => void): Promise<UnlistenFn> {

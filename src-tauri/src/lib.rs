@@ -9,6 +9,7 @@ pub mod parse;
 pub mod routing;
 pub mod singbox_config;
 pub mod store;
+pub mod system;
 pub mod tunnel;
 
 use datasets::Datasets;
@@ -245,11 +246,18 @@ pub fn run() {
             }
             app.manage(ctx.clone());
             build_tray(app.handle())?;
+            if std::env::args().any(|a| a == "--minimized") {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
 
             let handle = app.handle().clone();
             let c = ctx.clone();
             tauri::async_runtime::spawn(async move {
                 tunnel::recover_stale_session(c.clone()).await;
+                tunnel::recover_kill_switch(c.clone()).await;
+                tauri::async_runtime::spawn(subscription_auto_refresh(c.clone()));
                 dataset_auto_update(c, handle).await;
             });
             Ok(())
@@ -283,6 +291,9 @@ pub fn run() {
             commands::get_logs,
             commands::clear_logs,
             commands::check_singbox,
+            commands::unlock_network,
+            commands::select_best_profile,
+            commands::check_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building RouteX");
@@ -302,4 +313,51 @@ pub fn run() {
             }
         }
     });
+}
+
+const SUBSCRIPTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const SUBSCRIPTION_MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// Refreshes subscriptions older than six hours, checked hourly. A failed refresh keeps the
+/// existing profiles (see `commands::refresh_subscription_inner`).
+async fn subscription_auto_refresh(ctx: Arc<AppCtx>) {
+    loop {
+        let due: Vec<String> = {
+            let d = ctx.data.lock().unwrap();
+            d.subscriptions
+                .iter()
+                .filter(|s| model::now_ms().saturating_sub(s.last_updated.unwrap_or(0)) > SUBSCRIPTION_MAX_AGE_MS)
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        for id in due {
+            let _ = commands::refresh_subscription_inner(&ctx, id).await;
+        }
+        tokio::time::sleep(SUBSCRIPTION_INTERVAL).await;
+    }
+}
+
+/// Adds the seconds of traffic seen in one monitor tick to today's bucket. Keeps 60 days.
+pub fn record_traffic(ctx: &AppCtx, direct: (u64, u64), proxied: (u64, u64)) {
+    if direct == (0, 0) && proxied == (0, 0) {
+        return;
+    }
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut d = ctx.data.lock().unwrap();
+    let idx = match d.traffic_history.iter().position(|t| t.day == day) {
+        Some(i) => i,
+        None => {
+            d.traffic_history.push(model::DayTraffic { day: day.clone(), ..Default::default() });
+            d.traffic_history.len() - 1
+        }
+    };
+    let t = &mut d.traffic_history[idx];
+    t.direct_up += direct.0;
+    t.direct_down += direct.1;
+    t.proxy_up += proxied.0;
+    t.proxy_down += proxied.1;
+    let len = d.traffic_history.len();
+    if len > 60 {
+        d.traffic_history.drain(0..len - 60);
+    }
 }

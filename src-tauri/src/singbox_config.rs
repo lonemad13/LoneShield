@@ -195,6 +195,7 @@ fn custom_rule_json(r: &CustomRule) -> Result<Value, String> {
             json!({ "ip_cidr": [format!("{ip}/{prefix}")] })
         }
         RuleKind::Cidr => json!({ "ip_cidr": [value] }),
+        RuleKind::ProcessName => json!({ "process_name": [value.to_ascii_lowercase()] }),
     };
     let mut obj = obj;
     obj.as_object_mut().unwrap().insert("outbound".into(), json!(outbound));

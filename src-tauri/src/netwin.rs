@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn hidden(program: &str) -> Command {
+pub fn hidden_command(program: &str) -> Command {
     let mut c = Command::new(program);
     c.creation_flags(CREATE_NO_WINDOW)
         .stdin(Stdio::null())
@@ -17,7 +17,7 @@ fn hidden(program: &str) -> Command {
 
 /// `net session` succeeds only from an elevated process.
 pub fn is_elevated() -> bool {
-    hidden("net")
+    hidden_command("net")
         .arg("session")
         .output()
         .map(|o| o.status.success())
@@ -27,7 +27,7 @@ pub fn is_elevated() -> bool {
 /// True when `pid` is a running sing-box.exe. Used before killing a process left by a previous
 /// session, so an unrelated process that reused the PID is never touched.
 pub fn is_singbox_pid(pid: u32) -> bool {
-    let out = hidden("tasklist")
+    let out = hidden_command("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .output();
     match out {
@@ -40,7 +40,7 @@ pub fn is_singbox_pid(pid: u32) -> bool {
 }
 
 pub fn kill_pid(pid: u32) -> bool {
-    hidden("taskkill")
+    hidden_command("taskkill")
         .args(["/PID", &pid.to_string(), "/T", "/F"])
         .output()
         .map(|o| o.status.success())
@@ -55,7 +55,7 @@ pub fn remove_tun_routes(adapter: &str) -> Result<usize, String> {
          $n = 0; foreach ($x in $r) {{ try {{ Remove-NetRoute -InputObject $x -Confirm:$false -ErrorAction Stop; $n++ }} catch {{}} }}; \
          Write-Output $n"
     );
-    let out = hidden("powershell")
+    let out = hidden_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .output()
         .map_err(|e| format!("Could not run PowerShell: {e}"))?;
@@ -68,7 +68,7 @@ pub fn adapter_exists(adapter: &str) -> bool {
     let script = format!(
         "if (Get-NetAdapter -Name '{adapter}' -ErrorAction SilentlyContinue) {{ Write-Output 1 }} else {{ Write-Output 0 }}"
     );
-    hidden("powershell")
+    hidden_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "1")

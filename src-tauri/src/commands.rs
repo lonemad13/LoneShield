@@ -18,6 +18,10 @@ type Ctx<'a> = State<'a, Arc<AppCtx>>;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    pub traffic: Vec<crate::model::DayTraffic>,
+    pub kill_switch_active: bool,
+    pub autostart: bool,
+    pub app_version: String,
     pub profiles: Vec<Profile>,
     pub subscriptions: Vec<Subscription>,
     pub rules: Vec<CustomRule>,
@@ -36,7 +40,7 @@ pub struct ImportSummary {
     pub errors: Vec<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LatencyResult {
     pub profile_id: String,
@@ -64,6 +68,8 @@ pub async fn get_snapshot(ctx: Ctx<'_>, app: AppHandle) -> Result<Snapshot, Stri
         let settings = ctx.data.lock().unwrap().settings.clone();
         tunnel::find_singbox(&ctx, &settings).map(|p| p.to_string_lossy().into_owned())
     };
+    let autostart = tokio::task::spawn_blocking(crate::system::autostart_enabled).await.unwrap_or(false);
+    let kill_switch_on = ctx.dirs.runtime.join("killswitch.json").exists();
     let d = ctx.data.lock().unwrap();
     Ok(Snapshot {
         profiles: d.profiles.clone(),
@@ -75,6 +81,10 @@ pub async fn get_snapshot(ctx: Ctx<'_>, app: AppHandle) -> Result<Snapshot, Stri
         singbox_path,
         dataset: ctx.datasets.status(),
         tunnel: ctx.tunnel.snapshot(),
+        traffic: d.traffic_history.clone(),
+        kill_switch_active: kill_switch_on,
+        autostart,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
     })
 }
 
@@ -144,6 +154,11 @@ pub async fn add_subscription(ctx: Ctx<'_>, name: String, url: String) -> Result
 #[tauri::command]
 pub async fn refresh_subscription(ctx: Ctx<'_>, id: String) -> Result<ImportSummary, String> {
     let ctx = ctx.inner().clone();
+    refresh_subscription_inner(&ctx, id).await
+}
+
+pub async fn refresh_subscription_inner(ctx: &Arc<AppCtx>, id: String) -> Result<ImportSummary, String> {
+    let ctx = ctx.clone();
     let url = {
         let d = ctx.data.lock().unwrap();
         d.subscriptions
@@ -280,6 +295,11 @@ pub async fn test_profile(ctx: Ctx<'_>, id: String) -> Result<u64, String> {
 #[tauri::command]
 pub async fn test_all_profiles(ctx: Ctx<'_>) -> Result<Vec<LatencyResult>, String> {
     let ctx = ctx.inner().clone();
+    test_all_profiles_inner(&ctx).await
+}
+
+pub async fn test_all_profiles_inner(ctx: &Arc<AppCtx>) -> Result<Vec<LatencyResult>, String> {
+    let ctx = ctx.clone();
     let profiles = ctx.data.lock().unwrap().profiles.clone();
     let settings = ctx.data.lock().unwrap().settings.clone();
     let bin = tunnel::find_singbox(&ctx, &settings).ok_or("sing-box.exe was not found. Set its path in Settings.")?;
@@ -343,11 +363,33 @@ pub async fn import_rules(ctx: Ctx<'_>, text: String) -> Result<usize, String> {
 }
 
 #[tauri::command]
-pub async fn save_settings(ctx: Ctx<'_>, settings: Settings) -> Result<Settings, String> {
+pub async fn save_settings(ctx: Ctx<'_>, app: AppHandle, settings: Settings) -> Result<Settings, String> {
     let ctx = ctx.inner().clone();
     validate_settings(&settings)?;
     if !settings.geoip_url.trim().starts_with("http") || !settings.geosite_url.trim().starts_with("http") {
         return Err("Dataset URLs must start with http:// or https://".into());
+    }
+    let (old_ks, old_autostart) = {
+        let d = ctx.data.lock().unwrap();
+        (d.settings.kill_switch, d.settings.autostart)
+    };
+    // Start-with-Windows: create or remove the logon task now, not at the next launch.
+    if old_autostart != settings.autostart {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let on = settings.autostart;
+        tokio::task::spawn_blocking(move || crate::system::set_autostart(on, &exe))
+            .await
+            .map_err(|e| e.to_string())??;
+    }
+    // Kill switch: applies immediately while a tunnel is up, otherwise at the next connect.
+    if old_ks != settings.kill_switch && ctx.tunnel.snapshot().state == "connected" {
+        if settings.kill_switch {
+            if let Some(bin) = tunnel::find_singbox(&ctx, &settings) {
+                tunnel::enable_kill_switch_for(&ctx, &app, bin).await;
+            }
+        } else {
+            tunnel::disable_kill_switch_now(&ctx, &app).await;
+        }
     }
     {
         let mut d = ctx.data.lock().unwrap();
@@ -355,6 +397,87 @@ pub async fn save_settings(ctx: Ctx<'_>, settings: Settings) -> Result<Settings,
     }
     ctx.save().map_err(save_err)?;
     Ok(settings)
+}
+
+/// Lifts the kill-switch block now (used when the tunnel died and the user wants internet back).
+#[tauri::command]
+pub async fn unlock_network(ctx: Ctx<'_>, app: AppHandle) -> Result<(), String> {
+    let ctx = ctx.inner().clone();
+    if ctx.tunnel.snapshot().state == "connected" || ctx.tunnel.snapshot().state == "starting" {
+        return Err("Disconnect first, then unlock".into());
+    }
+    tunnel::disable_kill_switch_now(&ctx, &app).await;
+    Ok(())
+}
+
+/// Tests every profile's relay delay and makes the fastest working one active.
+#[tauri::command]
+pub async fn select_best_profile(ctx: Ctx<'_>) -> Result<LatencyResult, String> {
+    let ctx = ctx.inner().clone();
+    let state = ctx.tunnel.snapshot().state;
+    if state == "connected" || state == "starting" {
+        return Err("Disconnect before choosing the best configuration".into());
+    }
+    let results = test_all_profiles_inner(&ctx).await?;
+    let best = results
+        .iter()
+        .filter(|r| r.latency_ms.is_some())
+        .min_by_key(|r| r.latency_ms.unwrap_or(u64::MAX))
+        .cloned()
+        .ok_or("No configuration responded through its proxy")?;
+    {
+        let mut d = ctx.data.lock().unwrap();
+        d.active_profile_id = Some(best.profile_id.clone());
+    }
+    ctx.save().map_err(save_err)?;
+    Ok(best)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub current: String,
+    pub latest: String,
+    pub url: String,
+    pub update_available: bool,
+}
+
+fn parse_version(v: &str) -> Vec<u64> {
+    v.trim_start_matches('v')
+        .split('.')
+        .map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().unwrap_or(0))
+        .collect()
+}
+
+/// Asks the GitHub releases API for the newest release of this project.
+#[tauri::command]
+pub async fn check_update(ctx: Ctx<'_>) -> Result<UpdateInfo, String> {
+    let ctx = ctx.inner().clone();
+    let resp = ctx
+        .http
+        .get("https://api.github.com/repos/Sajjadcnr/RouteX/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Update check failed: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(format!("Update check failed: HTTP {}", resp.status().as_u16()));
+    }
+    let v: serde_json::Value = resp.json().await.map_err(|_| "Unexpected answer from GitHub".to_string())?;
+    let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let url = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    if tag.is_empty() {
+        return Err("No release information found".into());
+    }
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let newer = parse_version(&tag) > parse_version(&current);
+    Ok(UpdateInfo {
+        current,
+        latest: tag.trim_start_matches('v').to_string(),
+        url,
+        update_available: newer,
+    })
 }
 
 #[tauri::command]
