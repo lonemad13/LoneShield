@@ -237,7 +237,7 @@ impl RouteX {
             rules_import: String::new(),
             settings_draft: None,
             log_route: None,
-            log_kind: None,
+            log_kind: Some("connection"),
             update_info: None,
             singbox_version: None,
             startup_warning,
@@ -382,6 +382,28 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path) -> Result<(), String>
         (Page::Logs, "logs"),
         (Page::Settings, "settings"),
     ];
+    // Preview only: a few entries so the log layout can be checked without a live tunnel.
+    let now = crate::model::now_ms();
+    let samples = [
+        ("connection", "www.google.com", "PROXY", "TCP/443", "active", None, ""),
+        ("connection", "digikala.com", "DIRECT", "TCP/443", "closed", Some(12_400), ""),
+        ("connection", "149.154.167.51", "PROXY", "TCP/443", "closed", Some(95_000), ""),
+        ("system", "", "", "", "info", None, "Tunnel connected via \"UK\""),
+        ("system", "", "", "", "error", None, "Automatic dataset update failed: timeout"),
+    ];
+    for (i, (kind, host, route, protocol, status, duration, message)) in samples.iter().enumerate() {
+        app.ctx.logs.push(crate::logs::LogEntry {
+            id: 0,
+            ts: now - (samples.len() - i) as u64 * 7_000,
+            kind: kind.to_string(),
+            host: host.to_string(),
+            route: route.to_string(),
+            protocol: protocol.to_string(),
+            status: status.to_string(),
+            duration_ms: *duration,
+            message: message.to_string(),
+        });
+    }
     for (page, name) in pages {
         app.page = page;
         let mut target = Offscreen::new(1120.0, 740.0, 1.0).map_err(|e| format!("{e:?}"))?;

@@ -257,7 +257,7 @@ impl RouteX {
                         row.cell(|ui| {
                             let b = ui.badge(&a.route);
                             match a.route.as_str() {
-                                "DIRECT" => b.primary(),
+                                "DIRECT" => b,
                                 "PROXY" => b.success(),
                                 _ => b.warning(),
                             };
@@ -794,7 +794,7 @@ impl RouteX {
                         row.text(&r.value).mono();
                         row.cell(|ui| {
                             let b = ui.badge(if r.action == RouteAction::Direct { "Direct" } else { "Proxy" });
-                            if r.action == RouteAction::Direct { b.primary() } else { b.success() };
+                            if r.action == RouteAction::Direct { b } else { b.success() };
                         });
                         row.cell(|ui| {
                             let mut on = r.enabled;
@@ -907,9 +907,10 @@ impl RouteX {
 
     pub(crate) fn logs_page(&mut self, ui: &mut Ui<'_>, _snap: &Snap) {
         let entries = self.ctx.logs.list(self.log_route, self.log_kind, 2000);
+        let route_filter_on = self.log_kind == Some("connection") || self.log_kind.is_none();
         ui.column().fill().p(28).gap(16).children(|ui| {
             let mut clear = false;
-            header(ui, "Connection logs", "Each connection and the route it took. Credentials never appear here.", |ui| {
+            header(ui, "Connection logs", "Every connection, the route it took and how long it lasted. Credentials never appear here.", |ui| {
                 if ui.button("Clear").ghost().icon(IconName::Trash).clicked() {
                     clear = true;
                 }
@@ -917,43 +918,95 @@ impl RouteX {
             if clear {
                 self.ctx.logs.clear();
             }
-            ui.row().gap(12).children(|ui| {
-                ui.segmented(&mut self.log_route).children(|g| {
-                    g.item(None, "All routes");
-                    g.item(Some("DIRECT"), "Direct");
-                    g.item(Some("PROXY"), "Proxy");
-                });
+
+            // Filters: what to show, then which route (routes only apply to connections).
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
                 ui.segmented(&mut self.log_kind).children(|g| {
-                    g.item(None, "Everything");
                     g.item(Some("connection"), "Connections");
-                    g.item(Some("system"), "System");
+                    g.item(Some("system"), "App events");
+                    g.item(Some("singbox"), "Core output");
+                    g.item(None, "All");
                 });
+                if route_filter_on {
+                    ui.segmented(&mut self.log_route).children(|g| {
+                        g.item(None, "Any route");
+                        g.item(Some("DIRECT"), "Direct");
+                        g.item(Some("PROXY"), "Proxy");
+                    });
+                }
+                ui.spacer();
+                let active = entries.iter().filter(|e| e.status == "active").count();
+                if active > 0 {
+                    ui.text(format_args!("{} entries  ·  {} open", entries.len(), active)).muted();
+                } else {
+                    ui.text(format_args!("{} entries", entries.len())).muted();
+                }
             });
+
             if entries.is_empty() {
-                ui.empty("No entries").icon(IconName::List).description("Connections appear here while the tunnel runs.");
+                let (title, text) = match self.log_kind {
+                    Some("connection") => ("No connections yet", "Connections appear here while the tunnel runs."),
+                    Some("singbox") => ("No core output", "Messages from sing-box appear here while the tunnel runs."),
+                    _ => ("No entries", "Events appear here as RouteX works."),
+                };
+                ui.empty(title).icon(IconName::List).description(text);
                 return;
             }
-            ui.card().fill().p(0).children(|ui| {
-                ui.list(entries.len()).row_height(30).fill().show(|ui, i| {
+
+            ui.card().fill().p(0).gap(0).children(|ui| {
+                // Column headings, aligned with the row widths below.
+                ui.row().w_fill().gap(12).px(16).py(10).items_center().bg_muted().children(|ui| {
+                    ui.text("Time").muted().w(70);
+                    ui.text("Route").muted().w(64);
+                    ui.text("Destination").muted().w_fill();
+                    ui.text("Protocol").muted().w(84);
+                    ui.text("Duration").muted().w(72);
+                    ui.text("Status").muted().w(70);
+                });
+                ui.list(entries.len()).row_height(36).fill().show(|ui, i| {
                     let e = &entries[i];
-                    ui.row().w_fill().gap(12).px(14).items_center().children(|ui| {
-                        ui.text(clock(e.ts)).mono().muted().w(72);
-                        match e.route.as_str() {
+                    ui.row().w_fill().h_fill().gap(12).px(16).items_center().children(|ui| {
+                        ui.text(clock(e.ts)).mono().muted().w(70);
+                        ui.row().w(64).children(|ui| match e.route.as_str() {
                             "DIRECT" => {
-                                ui.badge("Direct").primary();
+                                ui.badge("Direct");
                             }
                             "PROXY" => {
                                 ui.badge("Proxy").success();
                             }
                             _ => {
-                                ui.badge(&e.kind);
+                                ui.text("—").muted();
                             }
-                        }
+                        });
                         let main = if e.host.is_empty() { e.message.as_str() } else { e.host.as_str() };
-                        ui.text(main).mono().w_fill().truncate();
-                        ui.text(&e.protocol).muted().w(80);
-                        ui.text(&e.status).muted().w(60);
-                        ui.text(e.duration_ms.map(|d| format!("{:.1} s", d as f64 / 1000.0)).unwrap_or_default()).muted().w(60);
+                        if e.kind == "connection" {
+                            ui.text(main).mono().w_fill().truncate().tooltip(main);
+                        } else {
+                            ui.text(main).w_fill().truncate().tooltip(main);
+                        }
+                        ui.text(if e.protocol.is_empty() { "—" } else { e.protocol.as_str() }).muted().w(84);
+                        ui.text(match e.duration_ms {
+                            Some(d) if d >= 60_000 => format!("{}m {}s", d / 60_000, (d % 60_000) / 1000),
+                            Some(d) => format!("{:.1} s", d as f64 / 1000.0),
+                            None if e.status == "active" => "open".into(),
+                            None => "—".into(),
+                        })
+                        .muted()
+                        .w(72);
+                        ui.row().w(70).children(|ui| match e.status.as_str() {
+                            "active" => {
+                                ui.badge("Active").success();
+                            }
+                            "closed" => {
+                                ui.badge("Closed");
+                            }
+                            "error" => {
+                                ui.badge("Error").danger();
+                            }
+                            _ => {
+                                ui.badge("Info");
+                            }
+                        });
                     });
                 });
             });
