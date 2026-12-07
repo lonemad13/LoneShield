@@ -1,7 +1,7 @@
 # RouteX – Architecture
 
 ## 1. Goal
-A Windows desktop app (Tauri 2 + React/TypeScript UI, Rust backend) that imports V2Ray-style
+A Windows desktop app (native Rust, interface drawn with CPUI on the CPU) that imports V2Ray-style
 proxy configurations and runs **sing-box** as a system-wide TUN tunnel. Iranian destinations
 (domains and IP ranges) go DIRECT; everything else goes through the selected proxy.
 
@@ -9,7 +9,7 @@ sing-box does the packet work (TUN, TCP/UDP, protocols). RouteX never implements
 protocol itself; it parses links, generates a sing-box config, runs and supervises the core,
 and reads its state back through the sing-box Clash-compatible API.
 
-## 2. Modules (`src-tauri/src/`)
+## 2. Modules (`src/`)
 
 | Module | Responsibility |
 |---|---|
@@ -25,11 +25,13 @@ and reads its state back through the sing-box Clash-compatible API.
 | `tunnel.rs` | State machine: `Disconnected → Starting → Connected → Stopping`, owns the sing-box process and the Clash-API poller. |
 | `monitor.rs` | Polls `/connections` every second: speeds, totals (direct / proxy), per-connection log entries. |
 | `logs.rs` | Bounded ring buffer of log entries with filter by route; emits `log` events. |
-| `commands.rs` | Tauri command surface (thin layer over the modules above). |
+| `commands.rs` | Operation surface used by the interface (thin layer over the modules above). |
+| `ctx.rs`, `shim.rs` | Shared context and background jobs; `shim` routes backend events to the interface and wakes it. |
+| `ui/` | CPUI interface: `mod.rs` (state, async operations, window and tray lifecycle), `pages.rs` (pages), `tray.rs` (tray icon via `tray-icon`). |
 
-Frontend (`src/`): React + TypeScript + Tailwind v4. Pages: Dashboard, Proxy Configurations,
-Subscriptions, Routing Rules, DNS Settings, Connection Logs, Settings. Every control calls a real
-Tauri command; there are no mock data paths.
+Interface: CPUI immediate-mode UI. The app owns its state; slow work runs on a Tokio runtime and
+reports back through a channel and a CPUI `Waker`. Pages: Dashboard, Servers (with subscriptions),
+Rules, Connection logs, Settings. Every control calls a real backend operation.
 
 ## 3. Networking flow
 
@@ -144,7 +146,7 @@ order is the evaluation order and is shown in the UI. The final outbound is alwa
   implemented and tested.
 
 ## 10. Build & distribution
-- `npm run tauri build` produces NSIS and MSI installers. The `sing-box.exe` and `wintun.dll`
+- `installer/routex.nsi` (NSIS) produces the installer. The `sing-box.exe` and `wintun.dll`
   files are bundled as resources and copied to app data on first run.
 - Dev runs need an elevated shell because of the admin manifest.
 

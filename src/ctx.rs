@@ -1,0 +1,164 @@
+//! Shared application context and the background jobs that used to live in the Tauri `lib.rs`.
+
+use crate::datasets::Datasets;
+use crate::logs::{self, LogStore};
+use crate::model::{self, Persisted};
+use crate::shim::{AppHandle, Emitter};
+use crate::store::Store;
+use crate::tunnel::{self, Tunnel};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// Same folder the Tauri build used, so saved servers, rules and settings carry over.
+pub const APP_ID: &str = "com.smartroute.desktop";
+
+pub struct Dirs {
+    pub app_data: PathBuf,
+    pub runtime: PathBuf,
+    /// Folder of the executable; the installer puts `bin/sing-box.exe` beside it.
+    pub resource_dir: Option<PathBuf>,
+}
+
+pub struct AppCtx {
+    pub data: Mutex<Persisted>,
+    pub store: Store,
+    pub logs: LogStore,
+    pub tunnel: Tunnel,
+    pub dirs: Dirs,
+    pub datasets: Datasets,
+    pub http: reqwest::Client,
+    /// Checked once at startup: TUN mode needs administrator rights.
+    pub elevated: bool,
+}
+
+impl AppCtx {
+    /// Persists the current state. Callers must not hold the `data` lock across this call.
+    pub fn save(&self) -> Result<(), String> {
+        let d = self.data.lock().unwrap();
+        self.store.save(&d)
+    }
+}
+
+/// Builds the context. Returns a warning when saved data could not be read.
+pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
+    // ROUTEX_DATA_DIR points a development build at its own folder, so it never recovers or
+    // tears down the session of an installed RouteX that is running at the same time.
+    let app_data = match std::env::var("ROUTEX_DATA_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => PathBuf::from(dir),
+        _ => {
+            let appdata = std::env::var("APPDATA").map_err(|_| "APPDATA is not set".to_string())?;
+            PathBuf::from(appdata).join(APP_ID)
+        }
+    };
+    let runtime = app_data.join("runtime");
+    std::fs::create_dir_all(&runtime).map_err(|e| format!("Cannot create {}: {e}", runtime.display()))?;
+    let store = Store::new(app_data.join("state.bin"));
+    let (persisted, warning) = store.load();
+    let resource_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let ctx = Arc::new(AppCtx {
+        data: Mutex::new(persisted),
+        store,
+        logs: LogStore::default(),
+        tunnel: Tunnel::new(),
+        dirs: Dirs { app_data: app_data.clone(), runtime, resource_dir },
+        datasets: Datasets::new(app_data.join("datasets")),
+        http: reqwest::Client::builder().user_agent("RouteX").build().map_err(|e| e.to_string())?,
+        elevated: crate::netwin::is_elevated(),
+    });
+    if let Some(w) = &warning {
+        ctx.logs.push(logs::system(w.clone(), "error"));
+    }
+    Ok((ctx, warning))
+}
+
+/// Starts the recovery step and the periodic jobs. Must run inside the Tokio runtime.
+pub fn start_background(ctx: Arc<AppCtx>, app: AppHandle) {
+    let c = ctx.clone();
+    let a = app.clone();
+    tokio::spawn(async move {
+        tunnel::recover_stale_session(c.clone()).await;
+        tunnel::recover_kill_switch(c.clone()).await;
+        let _ = a.emit("logs-changed", ());
+    });
+    tokio::spawn(subscription_auto_refresh(ctx.clone(), app.clone()));
+    tokio::spawn(dataset_auto_update(ctx, app));
+}
+
+const DATASET_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const DATASET_MAX_AGE_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// Refreshes the Iranian rule-sets at most once a day, while the app is open.
+async fn dataset_auto_update(ctx: Arc<AppCtx>, app: AppHandle) {
+    loop {
+        let (enabled, settings) = {
+            let d = ctx.data.lock().unwrap();
+            (d.settings.auto_update_datasets, d.settings.clone())
+        };
+        if enabled {
+            let last = ctx.datasets.status().active.map(|m| m.updated_at).unwrap_or(0);
+            if model::now_ms().saturating_sub(last) > DATASET_MAX_AGE_MS {
+                match ctx.datasets.update(&ctx.http, &settings).await {
+                    Ok(_) => ctx.logs.push(logs::system("Iranian rule-sets updated automatically", "info")),
+                    Err(e) => ctx.logs.push(logs::system(format!("Automatic dataset update failed: {e}"), "error")),
+                };
+                let _ = app.emit("dataset-changed", ());
+            }
+        }
+        tokio::time::sleep(DATASET_INTERVAL).await;
+    }
+}
+
+const SUBSCRIPTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const SUBSCRIPTION_MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
+
+/// Refreshes subscriptions older than six hours, checked hourly.
+async fn subscription_auto_refresh(ctx: Arc<AppCtx>, app: AppHandle) {
+    loop {
+        let due: Vec<String> = {
+            let d = ctx.data.lock().unwrap();
+            d.subscriptions
+                .iter()
+                .filter(|s| model::now_ms().saturating_sub(s.last_updated.unwrap_or(0)) > SUBSCRIPTION_MAX_AGE_MS)
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        if !due.is_empty() {
+            for id in due {
+                let _ = crate::commands::refresh_subscription_inner(&ctx, id).await;
+            }
+            let _ = app.emit("profiles-changed", ());
+        }
+        tokio::time::sleep(SUBSCRIPTION_INTERVAL).await;
+    }
+}
+
+/// Adds one monitor tick of traffic to today's bucket. Keeps 60 days.
+pub fn record_traffic(ctx: &AppCtx, direct: (u64, u64), proxied: (u64, u64)) {
+    if direct == (0, 0) && proxied == (0, 0) {
+        return;
+    }
+    let day = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let mut d = ctx.data.lock().unwrap();
+    let idx = match d.traffic_history.iter().position(|t| t.day == day) {
+        Some(i) => i,
+        None => {
+            d.traffic_history.push(model::DayTraffic { day: day.clone(), ..Default::default() });
+            d.traffic_history.len() - 1
+        }
+    };
+    let t = &mut d.traffic_history[idx];
+    t.direct_up += direct.0;
+    t.direct_down += direct.1;
+    t.proxy_up += proxied.0;
+    t.proxy_down += proxied.1;
+    let len = d.traffic_history.len();
+    if len > 60 {
+        d.traffic_history.drain(0..len - 60);
+    }
+}
+
+/// The tray menu is rebuilt by the front end when it sees this event.
+pub fn refresh_tray(app: &AppHandle) {
+    let _ = app.emit("tray", ());
+}

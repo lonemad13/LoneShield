@@ -1,23 +1,17 @@
-// Fails the build when the app version differs between package.json, Cargo.toml and
-// tauri.conf.json, or when a v* tag does not match them.
+// Fails when a v* tag does not match the version in Cargo.toml.
 import { readFileSync } from "node:fs";
 
-const pkg = JSON.parse(readFileSync("package.json", "utf8")).version;
-const conf = JSON.parse(readFileSync("src-tauri/tauri.conf.json", "utf8")).version;
-const cargo = readFileSync("src-tauri/Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
-
-const versions = { "package.json": pkg, "src-tauri/tauri.conf.json": conf, "src-tauri/Cargo.toml": cargo };
-const unique = new Set(Object.values(versions));
-if (unique.size !== 1) {
-  console.error("Version mismatch:", versions);
+const version = readFileSync("Cargo.toml", "utf8").match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+if (!version) {
+  console.error("No version in Cargo.toml");
   process.exit(1);
 }
 const ref = process.env.GITHUB_REF ?? "";
 if (ref.startsWith("refs/tags/v")) {
   const tag = ref.slice("refs/tags/v".length);
-  if (tag !== pkg) {
-    console.error(`Tag v${tag} does not match app version ${pkg}`);
+  if (tag !== version) {
+    console.error(`Tag v${tag} does not match Cargo.toml version ${version}`);
     process.exit(1);
   }
 }
-console.log(`Version ${pkg} is consistent`);
+console.log(`Version ${version}`);

@@ -6,85 +6,61 @@
 
 ## English
 
-**RouteX** is a Windows desktop proxy manager built on [sing-box](https://github.com/SagerNet/sing-box).
+**RouteX** is a Windows proxy manager built on [sing-box](https://github.com/SagerNet/sing-box).
 You import V2Ray-style configurations (VLESS, VMess, Trojan, Shadowsocks), and RouteX runs a system-wide TUN tunnel that sends **Iranian destinations directly** and **everything else through your selected proxy**.
+
+The interface is native Rust drawn with [CPUI](https://cpui.io), rendered on the CPU: no browser engine, no WebView, a small executable and a light memory footprint.
 
 > This project was vibe-coded with [Claude](https://claude.ai) (Claude Code). Review the code before relying on it for anything important.
 
 ### Features
 
-- Import share links (`vless://`, `vmess://`, `trojan://`, `ss://`), V2Ray/Xray JSON, and base64 subscription bodies.
-- Subscription manager: add, refresh (keeps old configs if a refresh fails) and remove subscriptions.
-- Add, edit, rename, delete, test (TCP latency) and select the active configuration.
-- Smart routing with a fixed evaluation order: private IPs → Iranian domains → Iranian IP ranges (IPv4 + IPv6) → your rules → PROXY.
-- Custom rules: domain, domain suffix, IP, CIDR; each DIRECT or PROXY; import and export as JSON; configurable priority relative to the Iranian rules.
-- DNS: Iranian domains use a direct resolver, other domains use a proxy-side resolver; IPv4/IPv6 switch; DNS cache survives reconnects.
-- Dashboard: connection state, active proxy, latency, public IP check, live upload/download speed, total / direct / proxied traffic.
-- Connection logs with filtering by route (DIRECT / PROXY). Credentials are redacted from logs.
-- Iranian rule-set updater from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat): validates the download (sing-box binary rule-set header), keeps the previous set as a fallback, optional daily auto-update.
-- Stored proxy credentials are encrypted with Windows DPAPI (current user only).
-- Crash recovery: on startup, an orphaned sing-box process and leftover TUN routes from an unclean exit are cleaned up. Routes are removed on disconnect and when the app exits.
+- Import share links (`vless://`, `vmess://`, `trojan://`, `ss://`), V2Ray/Xray JSON and base64 subscription bodies.
+- Subscriptions, refreshed every 6 hours; a failed refresh keeps the existing servers.
+- Relay-delay test for each server (a real request through the proxy) and a "Use fastest" button.
+- Smart routing: private IPs → Iranian domains → Iranian IP ranges (IPv4 + IPv6) → your rules → proxy.
+- Custom rules by domain, domain suffix, IP, CIDR or **program** (`chrome.exe`), each Direct or Proxy.
+- Dashboard: latency, public IP, live speeds, direct/proxy split, the programs using the tunnel and the route each takes, with one-click "Always direct" / "Always proxy" / "Reset" per program, and a 7-day traffic chart.
+- DNS: Iranian domains use a direct resolver, others a resolver reached through the proxy.
+- Kill switch (opt-in): blocks traffic outside the tunnel while connected; firewall defaults are restored on disconnect and after a crash.
+- Start with Windows (elevated, minimised to the tray), tray menu with connect/disconnect and server switching.
+- Iranian rule-sets from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), validated before use, with the previous set kept as a fallback and a daily update.
+- Stored credentials encrypted with Windows DPAPI. Crash recovery removes leftover routes and processes.
+- Update check against GitHub Releases.
 
 ### Requirements
 
-- Windows 10 or 11, x64.
-- **Administrator rights.** TUN mode needs them; the app asks for elevation at launch.
-- WebView2 runtime (installed by the installer if missing).
+- Windows 10 or 11, x64. Windows 7 is not supported (CPUI and current sing-box builds require Windows 10).
+- **Administrator rights**: TUN mode needs them; Windows asks at launch.
 
 ### Install
 
-Download the latest `RouteX_<version>_x64-setup.exe` (or `.msi`) from the [Releases](https://github.com/Sajjadcnr/RouteX/releases) page. The installer includes the sing-box core.
+Download `RouteX_<version>_x64-setup.exe` from [Releases](https://github.com/Sajjadcnr/RouteX/releases). The installer includes the sing-box core. Updating keeps your servers, rules and settings.
 
-### How routing works
-
-```
-TUN adapter "RouteX"  →  sing-box
-  sniff domain → hijack DNS
-  private IP            → direct
-  Iranian domain (geosite-ir)   → direct
-  Iranian IP (geoip-ir)         → direct
-  your rules (order configurable)
-  everything else       → proxy
-```
-
-sing-box's own sockets are bound to the physical interface, so the tunnel does not loop into itself. The proxy server's hostname is resolved directly so the tunnel endpoint is not resolved through the tunnel.
-
-Full design: [ARCHITECTURE.md](ARCHITECTURE.md).
-
-### Known limitations (0.1.0)
-
-- No kill-switch yet. It needs global firewall changes that must be reversed exactly; it is not exposed in the UI.
-- Per-profile latency is a TCP connect test. While connected, only the active profile is measured, through sing-box.
-- Proxy resolvers must be IP addresses; DoH is not offered in this version.
-- The app does not change system DNS or physical adapters.
+Closing the window keeps RouteX running in the tray. Use **Quit RouteX** in the tray menu to exit; it disconnects first.
 
 ### Build from source
 
-Requirements: Node.js 20+, Rust stable (MSVC toolchain), Visual Studio Build Tools with the C++ workload.
+Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools with the C++ workload, and [NSIS](https://nsis.sourceforge.io) for the installer.
 
 ```powershell
-# 1. Put sing-box in src-tauri/resources/bin (same script CI uses)
-pwsh ./scripts/fetch-singbox.ps1
-# 2. Frontend + backend
-npm ci
-npm run build
-cargo test --manifest-path src-tauri/Cargo.toml
-# 3. Installers (src-tauri/target/release/bundle)
-npm run tauri build
+cargo build --release                          # target\release\routex.exe
+pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
+makensis /DVERSION=0.3.0 installer\routex.nsi  # dist\RouteX_0.3.0_x64-setup.exe
 ```
 
-Development: `npm run tauri dev` from an elevated terminal.
+`cargo test` needs an elevated terminal, because the binary carries the administrator manifest.
+`routex --screenshots <folder>` renders every page to PNG files with CPUI's offscreen renderer.
+Set `ROUTEX_DATA_DIR` to run a development build with its own data folder.
 
 ### CI and releases
 
-- `.github/workflows/ci.yml` runs on every push to `main` and on pull requests: version check, typecheck, Rust tests, installer build, and uploads the installers as workflow artifacts.
-- `.github/workflows/release.yml` runs when you push a tag `vX.Y.Z`. It refuses to build if the tag does not match the version in `package.json`, `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then publishes the installers to a GitHub Release.
-
-To release: bump the version in those three files, commit, then `git tag vX.Y.Z && git push origin vX.Y.Z`.
+- `.github/workflows/ci.yml` runs tests and a release build on every push and pull request.
+- `.github/workflows/release.yml` runs when you push a tag `vX.Y.Z`. It stops if the tag does not match the version in `Cargo.toml`, then builds the installer and publishes it to a GitHub Release.
 
 ### Licence and disclaimer
 
-sing-box is licensed under GPL-3.0; its licence file is included in the installer. The Iranian rule-sets come from MetaCubeX/meta-rules-dat. You are responsible for complying with the laws that apply to you when you use a proxy or tunnel.
+sing-box is licensed under GPL-3.0 and its licence file ships with the installer. CPUI is licensed under Apache-2.0. The Iranian rule-sets come from MetaCubeX/meta-rules-dat. You are responsible for complying with the laws that apply to you when you use a proxy or tunnel.
 
 ---
 
@@ -93,79 +69,55 @@ sing-box is licensed under GPL-3.0; its licence file is included in the installe
 **RouteX** یک مدیر پروکسی برای ویندوز است که روی [sing-box](https://github.com/SagerNet/sing-box) ساخته شده است.
 کانفیگ‌های V2Ray (VLESS، VMess، Trojan، Shadowsocks) را وارد می‌کنید و RouteX یک تونل TUN در سطح سیستم راه می‌اندازد که **مقصدهای ایرانی را مستقیم** و **بقیه را از طریق پروکسی انتخابی** می‌فرستد.
 
+رابط کاربری به‌صورت native با Rust و [CPUI](https://cpui.io) ساخته شده و با CPU رسم می‌شود: بدون مرورگر و WebView، با فایل اجرایی کوچک و مصرف حافظه کم.
+
 > این پروژه با [Claude](https://claude.ai) (Claude Code) و به روش «وایب کدینگ» ساخته شده است. پیش از استفاده در کارهای مهم، کد را بررسی کنید.
 
 ### امکانات
 
-- وارد کردن لینک‌های اشتراک (`vless://`، `vmess://`، `trojan://`، `ss://`)، JSON به سبک V2Ray/Xray و بدنه‌های اشتراک با کدگذاری base64.
-- مدیریت اشتراک‌ها: افزودن، به‌روزرسانی (اگر به‌روزرسانی خطا بدهد کانفیگ‌های قبلی حفظ می‌شوند) و حذف.
-- افزودن، ویرایش، تغییر نام، حذف، تست (تأخیر TCP) و انتخاب کانفیگ فعال.
-- مسیریابی هوشمند با ترتیب ثابت: آی‌پی‌های خصوصی ← دامنه‌های ایرانی ← بازه‌های آی‌پی ایرانی (IPv4 و IPv6) ← قوانین شما ← PROXY.
-- قوانین سفارشی: دامنه، پسوند دامنه، آی‌پی و CIDR؛ هرکدام DIRECT یا PROXY؛ وارد کردن و خروجی گرفتن به صورت JSON؛ و امکان تعیین اولویت نسبت به قوانین ایرانی.
-- DNS: دامنه‌های ایرانی با resolver مستقیم و بقیه با resolver از طریق پروکسی حل می‌شوند؛ امکان تغییر IPv4/IPv6؛ کش DNS بعد از اتصال مجدد حفظ می‌شود.
-- داشبورد: وضعیت اتصال، پروکسی فعال، تأخیر، بررسی آی‌پی عمومی، سرعت آپلود و دانلود زنده، و ترافیک کل / مستقیم / پروکسی‌شده.
-- لاگ اتصال با فیلتر بر اساس مسیر (DIRECT / PROXY). اطلاعات محرمانه در لاگ پنهان می‌شوند.
-- به‌روزرسانی مجموعه قوانین ایرانی از [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat): فایل دانلودشده اعتبارسنجی می‌شود، نسخه قبلی به عنوان پشتیبان نگه داشته می‌شود و به‌روزرسانی روزانه خودکار (اختیاری) دارد.
-- اطلاعات ورود پروکسی‌ها با DPAPI ویندوز و فقط برای کاربر جاری رمزنگاری می‌شوند.
-- بازیابی بعد از کرش: هنگام اجرا، پروسه sing-box باقیمانده و مسیرهای TUN مانده از خروج ناقص پاک می‌شوند. مسیرها هنگام قطع اتصال و خروج از برنامه برگردانده می‌شوند.
+- وارد کردن لینک‌های اشتراک (`vless://`، `vmess://`، `trojan://`، `ss://`)، JSON به سبک V2Ray/Xray و متن اشتراک base64.
+- اشتراک‌ها هر ۶ ساعت بروزرسانی می‌شوند؛ اگر بروزرسانی خطا بدهد، سرورهای قبلی حفظ می‌شوند.
+- تست تأخیر رله برای هر سرور (درخواست واقعی از طریق پروکسی) و دکمه «سریع‌ترین».
+- مسیریابی هوشمند: آی‌پی‌های خصوصی ← دامنه‌های ایرانی ← آی‌پی‌های ایرانی (IPv4 و IPv6) ← قوانین شما ← پروکسی.
+- قوانین سفارشی بر اساس دامنه، پسوند دامنه، آی‌پی، CIDR یا **برنامه** (مثلاً `chrome.exe`)، هرکدام مستقیم یا پروکسی.
+- داشبورد: تأخیر، آی‌پی عمومی، سرعت زنده، تقسیم مستقیم/پروکسی، برنامه‌هایی که از تونل استفاده می‌کنند و مسیر هرکدام، با دکمه‌های «همیشه مستقیم»، «همیشه پروکسی» و «ریست»، و نمودار ترافیک ۷ روزه.
+- DNS: دامنه‌های ایرانی با resolver مستقیم و بقیه با resolver از طریق پروکسی.
+- کیل‌سوئیچ (اختیاری): وقتی متصلید، ترافیک خارج از تونل بلاک می‌شود؛ تنظیمات فایروال هنگام قطع اتصال و بعد از کرش برگردانده می‌شود.
+- اجرا با ویندوز (با دسترسی ادمین و کوچک‌شده در تری)، و منوی تری برای اتصال، قطع و تغییر سرور.
+- قوانین ایرانی از [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) که قبل از استفاده اعتبارسنجی می‌شوند، با نسخه پشتیبان و بروزرسانی روزانه.
+- اطلاعات ورود سرورها با DPAPI ویندوز رمزنگاری می‌شوند. بعد از کرش، مسیرها و پروسه‌های باقیمانده پاک می‌شوند.
+- بررسی نسخه جدید از Releases گیت‌هاب.
 
 ### پیش‌نیازها
 
-- ویندوز ۱۰ یا ۱۱ با معماری x64.
-- **دسترسی Administrator.** حالت TUN به آن نیاز دارد و برنامه هنگام اجرا درخواست UAC می‌دهد.
-- WebView2 (اگر نصب نباشد، نصب‌کننده آن را نصب می‌کند).
+- ویندوز ۱۰ یا ۱۱ با معماری x64. ویندوز ۷ پشتیبانی نمی‌شود (CPUI و نسخه‌های فعلی sing-box ویندوز ۱۰ لازم دارند).
+- **دسترسی Administrator**: حالت TUN به آن نیاز دارد و ویندوز هنگام اجرا آن را می‌پرسد.
 
 ### نصب
 
-آخرین فایل `RouteX_<version>_x64-setup.exe` (یا `.msi`) را از صفحه [Releases](https://github.com/Sajjadcnr/RouteX/releases) دانلود کنید. هسته sing-box داخل نصب‌کننده است.
+فایل `RouteX_<version>_x64-setup.exe` را از صفحه [Releases](https://github.com/Sajjadcnr/RouteX/releases) دانلود کنید. هسته sing-box داخل نصب‌کننده است. با بروزرسانی، سرورها، قوانین و تنظیمات شما حفظ می‌شوند.
 
-### نحوه مسیریابی
-
-```
-آداپتور TUN با نام "RouteX"  →  sing-box
-  تشخیص دامنه ← هدایت DNS
-  آی‌پی خصوصی                  → direct
-  دامنه ایرانی (geosite-ir)      → direct
-  آی‌پی ایرانی (geoip-ir)        → direct
-  قوانین شما (ترتیب قابل تنظیم)
-  بقیه                         → proxy
-```
-
-سوکت‌های خود sing-box به اینترفیس فیزیکی متصل می‌شوند، پس تونل خودش را دوباره وارد تونل نمی‌کند. نام سرور پروکسی هم مستقیم حل می‌شود تا برای پیدا کردن خود سرور از تونل استفاده نشود.
-
-طراحی کامل: [ARCHITECTURE.md](ARCHITECTURE.md) (انگلیسی).
-
-### محدودیت‌های شناخته‌شده (نسخه 0.1.0)
-
-- کلید قطع خودکار (kill-switch) هنوز نیست. این قابلیت به تغییر فایروال سراسری نیاز دارد که باید دقیقاً برگردانده شود؛ در رابط کاربری نمایش داده نشده است.
-- تأخیر هر کانفیگ با تست TCP اندازه‌گیری می‌شود. وقتی متصل هستید فقط کانفیگ فعال، از طریق sing-box، اندازه‌گیری می‌شود.
-- resolverهای پروکسی باید آی‌پی باشند؛ DoH در این نسخه وجود ندارد.
-- برنامه DNS سیستم یا آداپتورهای فیزیکی را تغییر نمی‌دهد.
+با بستن پنجره، RouteX در تری می‌ماند. برای خروج از منوی تری گزینه **Quit RouteX** را بزنید؛ قبل از خروج اتصال قطع می‌شود.
 
 ### ساخت از سورس
 
-نیازمندی‌ها: Node.js نسخه ۲۰ به بالا، Rust نسخه stable (toolchain مربوط به MSVC)، و Visual Studio Build Tools با بخش C++.
+نیازمندی‌ها: Rust نسخه ۱.۸۹ به بالا (toolchain مربوط به MSVC)، Visual Studio Build Tools با بخش C++، و [NSIS](https://nsis.sourceforge.io) برای ساخت نصب‌کننده.
 
 ```powershell
-# ۱. قرار دادن sing-box در src-tauri/resources/bin (همان اسکریپتی که CI استفاده می‌کند)
-pwsh ./scripts/fetch-singbox.ps1
-# ۲. فرانت‌اند و بک‌اند
-npm ci
-npm run build
-cargo test --manifest-path src-tauri/Cargo.toml
-# ۳. نصب‌کننده‌ها (در src-tauri/target/release/bundle)
-npm run tauri build
+cargo build --release                          # target\release\routex.exe
+pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
+makensis /DVERSION=0.3.0 installer\routex.nsi  # dist\RouteX_0.3.0_x64-setup.exe
 ```
 
-برای توسعه: `npm run tauri dev` را از ترمینال با دسترسی Administrator اجرا کنید.
+اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد.
+دستور `routex --screenshots <folder>` همه صفحه‌ها را با رندر offscreen خود CPUI به فایل PNG تبدیل می‌کند.
+با متغیر `ROUTEX_DATA_DIR` می‌توانید نسخه توسعه را با پوشه داده جداگانه اجرا کنید.
 
 ### CI و ریلیز
 
-- فایل `.github/workflows/ci.yml` در هر push روی `main` و هر pull request اجرا می‌شود: بررسی نسخه، typecheck، تست‌های Rust، ساخت نصب‌کننده و آپلود آن به عنوان artifact.
-- فایل `.github/workflows/release.yml` وقتی تگ `vX.Y.Z` push شود اجرا می‌شود. اگر تگ با نسخه‌های `package.json`، `src-tauri/tauri.conf.json` و `src-tauri/Cargo.toml` یکی نباشد، ساخت متوقف می‌شود؛ در غیر این صورت نصب‌کننده‌ها در یک Release در GitHub منتشر می‌شوند.
-
-برای انتشار: نسخه را در هر سه فایل بالا عوض کنید، commit کنید، سپس `git tag vX.Y.Z && git push origin vX.Y.Z` را اجرا کنید.
+- فایل `.github/workflows/ci.yml` در هر push و pull request تست‌ها و build نسخه release را اجرا می‌کند.
+- فایل `.github/workflows/release.yml` وقتی تگ `vX.Y.Z` push شود اجرا می‌شود. اگر تگ با نسخه `Cargo.toml` یکی نباشد متوقف می‌شود؛ در غیر این صورت نصب‌کننده را می‌سازد و در یک Release در گیت‌هاب منتشر می‌کند.
 
 ### لایسنس و سلب مسئولیت
 
-sing-box تحت لایسنس GPL-3.0 است و فایل لایسنس آن داخل نصب‌کننده قرار دارد. قوانین ایرانی از MetaCubeX/meta-rules-dat گرفته شده‌اند. استفاده از پروکسی یا تونل بر عهده شماست و باید با قوانین حاکم بر شما مطابقت داشته باشد.
+sing-box تحت لایسنس GPL-3.0 است و فایل لایسنس آن همراه نصب‌کننده است. CPUI تحت لایسنس Apache-2.0 است. قوانین ایرانی از MetaCubeX/meta-rules-dat گرفته شده‌اند. استفاده از پروکسی یا تونل بر عهده شماست و باید با قوانین حاکم بر شما مطابقت داشته باشد.
