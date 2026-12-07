@@ -1371,14 +1371,11 @@ impl RouteX {
                         ui.text("You have the latest version.").muted();
                     }
                 }
-                if let Some(url) = install {
-                    let ctx = self.ctx.clone();
-                    let app = self.app.clone();
-                    self.spawn("install", async move {
-                        commands::install_update(&ctx, app, url)
-                            .await
-                            .map(|_| Done::Toast("Installing the update. RouteX restarts in a moment.".into()))
-                    });
+                if install.is_some() {
+                    // Same flow as at start-up: the splash screen shows the download and install.
+                    if let Some(info) = self.update_info.clone() {
+                        self.start_install(info);
+                    }
                 }
                 ui.separator();
                 let mut auto = snap.settings.auto_update;

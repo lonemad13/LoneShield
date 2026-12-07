@@ -82,7 +82,6 @@ pub fn start_background(ctx: Arc<AppCtx>, app: AppHandle) {
         let _ = a.emit("logs-changed", ());
     });
     tokio::spawn(subscription_auto_refresh(ctx.clone(), app.clone()));
-    tokio::spawn(auto_update(ctx.clone(), app.clone()));
     tokio::spawn(dataset_auto_update(ctx, app));
 }
 
@@ -178,7 +177,8 @@ pub async fn auto_update(ctx: Arc<AppCtx>, app: AppHandle) {
         return;
     }
     ctx.logs.push(logs::system(format!("Installing RouteX {}", info.latest), "info"));
-    if let Err(e) = crate::commands::install_update(&ctx, app.clone(), url).await {
+    let progress = Arc::new(crate::commands::DownloadProgress::default());
+    if let Err(e) = crate::commands::install_update(&ctx, app.clone(), url, progress).await {
         ctx.logs.push(logs::system(format!("Automatic update failed: {e}"), "error"));
         let _ = app.emit("settings-effect", format!("Automatic update failed: {e}"));
     }

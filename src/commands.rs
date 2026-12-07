@@ -443,7 +443,7 @@ pub async fn select_best_profile(ctx: Ctx<'_>) -> Result<LatencyResult, String> 
     Ok(best)
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateInfo {
     pub current: String,
@@ -583,23 +583,47 @@ pub async fn check_singbox(ctx: Ctx<'_>) -> Result<String, String> {
 
 const RELEASE_DOWNLOADS: &str = "https://github.com/Sajjadcnr/RouteX/releases/download/";
 
+/// Bytes downloaded so far and the expected total (0 while unknown), for a progress bar.
+#[derive(Default)]
+pub struct DownloadProgress {
+    pub done: std::sync::atomic::AtomicU64,
+    pub total: std::sync::atomic::AtomicU64,
+    /// Set once the installer has started; RouteX is about to be closed by it.
+    pub installing: std::sync::atomic::AtomicBool,
+}
+
 /// Downloads the release installer, checks it, disconnects, and runs it silently into the folder
 /// RouteX is installed in. The installer closes RouteX; a detached command starts it again.
-pub async fn install_update(ctx: &Arc<AppCtx>, app: AppHandle, installer_url: String) -> Result<(), String> {
+pub async fn install_update(
+    ctx: &Arc<AppCtx>,
+    app: AppHandle,
+    installer_url: String,
+    progress: Arc<DownloadProgress>,
+) -> Result<(), String> {
+    use std::sync::atomic::Ordering;
     if !installer_url.starts_with(RELEASE_DOWNLOADS) {
         return Err("Refusing to download an installer from outside the RouteX releases".into());
     }
-    let resp = ctx
+    let mut resp = ctx
         .http
         .get(&installer_url)
-        .timeout(std::time::Duration::from_secs(300))
+        .timeout(std::time::Duration::from_secs(600))
         .send()
         .await
         .map_err(|e| format!("Download failed: {}", e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("Download failed: HTTP {}", resp.status().as_u16()));
     }
-    let bytes = resp.bytes().await.map_err(|e| format!("Download failed: {}", e.without_url()))?;
+    progress.done.store(0, Ordering::SeqCst);
+    progress.total.store(resp.content_length().unwrap_or(0), Ordering::SeqCst);
+    let mut bytes: Vec<u8> = Vec::with_capacity(resp.content_length().unwrap_or(0) as usize);
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Download failed: {}", e.without_url()))? {
+        bytes.extend_from_slice(&chunk);
+        progress.done.store(bytes.len() as u64, Ordering::SeqCst);
+        if bytes.len() > 200_000_000 {
+            return Err("The download is larger than expected".into());
+        }
+    }
     if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
         return Err("The downloaded file is not a Windows installer".into());
     }
@@ -633,5 +657,6 @@ pub async fn install_update(ctx: &Arc<AppCtx>, app: AppHandle, installer_url: St
         .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Cannot start the installer: {e}"))?;
+    progress.installing.store(true, Ordering::SeqCst);
     Ok(())
 }

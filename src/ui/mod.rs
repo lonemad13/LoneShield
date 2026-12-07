@@ -2,6 +2,7 @@
 //! reports back through a channel plus a `Waker` (CPUI guide, section 8).
 
 mod pages;
+mod splash;
 mod tray;
 
 use crate::commands::{self, LatencyResult, UpdateInfo};
@@ -80,6 +81,8 @@ pub enum Done {
     Update(UpdateInfo),
     SingBox(String),
     Programs(Vec<String>),
+    /// Result of the update check made while the splash screen shows.
+    StartupUpdate(Option<UpdateInfo>),
 }
 
 pub struct OpResult {
@@ -131,6 +134,20 @@ fn snapshot(ctx: &AppCtx) -> Snap {
     }
 }
 
+/// The start-up screen: checks for an update, offers it, or shows the download and install.
+pub enum Splash {
+    /// Checking GitHub since this moment.
+    Checking(std::time::Instant),
+    /// No update: stays a moment longer so the screen does not just flash, then leaves.
+    Leaving(std::time::Instant),
+    /// A newer release is available.
+    Offer(UpdateInfo),
+    /// Downloading and installing this release.
+    Installing(UpdateInfo),
+    /// The normal window.
+    Hidden,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
     Ok,
@@ -176,6 +193,10 @@ pub struct RouteX {
     pub(crate) startup_warning: Option<String>,
     pub(crate) programs: Vec<String>,
     pub(crate) game_input: String,
+    pub(crate) splash: Splash,
+    pub(crate) splash_started: bool,
+    pub(crate) download: Arc<commands::DownloadProgress>,
+    pub(crate) logo: Option<Bitmap>,
 }
 
 pub fn theme() -> Theme {
@@ -246,6 +267,10 @@ impl RouteX {
             startup_warning,
             programs: Vec::new(),
             game_input: String::new(),
+            splash: Splash::Hidden,
+            splash_started: false,
+            download: Arc::new(commands::DownloadProgress::default()),
+            logo: Bitmap::from_png(include_bytes!("../../assets/window.png")).ok(),
         }
     }
 
@@ -316,6 +341,39 @@ impl RouteX {
         }
     }
 
+    /// Shows the splash screen and asks GitHub for a newer release in the background.
+    fn begin_startup_check(&mut self) {
+        self.splash = Splash::Checking(std::time::Instant::now());
+        let ctx = self.ctx.clone();
+        self.spawn("startup-update", async move {
+            // An offline start must not fail loudly: no answer simply means "no update".
+            let info = tokio::time::timeout(std::time::Duration::from_secs(8), commands::check_update(&ctx))
+                .await
+                .ok()
+                .and_then(|r| r.ok());
+            Ok(Done::StartupUpdate(info))
+        });
+    }
+
+    /// Downloads and installs `info`'s installer, showing progress on the splash screen.
+    pub(crate) fn start_install(&mut self, info: UpdateInfo) {
+        let Some(url) = info.installer_url.clone() else {
+            self.toast_err("This release has no Windows installer");
+            return;
+        };
+        if self.is_busy("install") {
+            return;
+        }
+        self.splash = Splash::Installing(info);
+        self.download = Arc::new(commands::DownloadProgress::default());
+        let progress = self.download.clone();
+        let ctx = self.ctx.clone();
+        let app = self.app.clone();
+        self.spawn("install", async move {
+            commands::install_update(&ctx, app, url, progress).await.map(|_| Done::Silent)
+        });
+    }
+
     pub(crate) fn toggle_tunnel(&mut self, running: bool) {
         let ctx = self.ctx.clone();
         let app = self.app.clone();
@@ -333,6 +391,10 @@ impl RouteX {
     fn drain_results(&mut self) {
         while let Ok(r) = self.results_rx.try_recv() {
             self.busy.remove(&r.key);
+            if r.key == "install" && r.outcome.is_err() && matches!(self.splash, Splash::Installing(_)) {
+                // The update failed: go on to the app and say why.
+                self.splash = Splash::Hidden;
+            }
             match r.outcome {
                 Err(e) => self.toast_err(e),
                 Ok(Done::Silent) => {}
@@ -359,6 +421,29 @@ impl RouteX {
                 Ok(Done::Update(info)) => self.update_info = Some(info),
                 Ok(Done::SingBox(v)) => self.singbox_version = Some(v),
                 Ok(Done::Programs(p)) => self.programs = p,
+                Ok(Done::StartupUpdate(info)) => {
+                    let since = match self.splash {
+                        Splash::Checking(t) => Some(t),
+                        _ => None,
+                    };
+                    match info.filter(|i| i.update_available && i.installer_url.is_some()) {
+                        Some(info) => {
+                            self.update_info = Some(info.clone());
+                            if since.is_some() {
+                                if self.ctx.data.lock().unwrap().settings.auto_update {
+                                    self.start_install(info);
+                                } else {
+                                    self.splash = Splash::Offer(info);
+                                }
+                            }
+                        }
+                        None => {
+                            if let Some(t) = since {
+                                self.splash = Splash::Leaving(t);
+                            }
+                        }
+                    }
+                }
             }
         }
         let messages: Vec<String> = std::mem::take(&mut *self.bus.messages.lock().unwrap());
@@ -491,7 +576,6 @@ fn load_demo(app: &mut RouteX) {
 /// Development aid: renders every page with CPUI's `Offscreen` target and writes PNG files, so
 /// the design can be checked without a window (`routex --screenshots <dir>`).
 pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result<(), String> {
-    use cpui::{Context, Offscreen};
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if demo {
         load_demo(&mut app);
@@ -527,25 +611,54 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
     }
     for (page, name) in pages {
         app.page = page;
-        let mut target = Offscreen::new(1120.0, 740.0, 1.0).map_err(|e| format!("{e:?}"))?;
-        let mut cx = Context::new(theme());
-        // A few frames let layout and transitions settle.
-        for _ in 0..4 {
-            cx.frame(&mut target, &mut app);
-        }
-        let snap = target.snapshot();
-        let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
-        for p in &snap.pixels {
-            rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
-        }
-        let file = std::fs::File::create(dir.join(format!("{name}.png"))).map_err(|e| e.to_string())?;
-        let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), snap.width, snap.height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+        app.splash = Splash::Hidden;
+        render_png(&mut app, &dir.join(format!("{name}.png")))?;
+    }
+
+    // The start-up screen in its three states.
+    let info = UpdateInfo {
+        current: env!("CARGO_PKG_VERSION").into(),
+        latest: "0.4.0".into(),
+        url: "https://github.com/Sajjadcnr/RouteX/releases".into(),
+        update_available: true,
+        installer_url: Some("https://github.com/Sajjadcnr/RouteX/releases/download/v0.4.0/RouteX_0.4.0_x64-setup.exe".into()),
+    };
+    let states = [
+        (Splash::Checking(std::time::Instant::now()), "splash-checking"),
+        (Splash::Offer(info.clone()), "splash-update"),
+        (Splash::Installing(info), "splash-download"),
+    ];
+    for (state, name) in states {
+        app.splash = state;
+        app.splash_started = false;
+        app.download.done.store(9_600_000, std::sync::atomic::Ordering::SeqCst);
+        app.download.total.store(25_700_000, std::sync::atomic::Ordering::SeqCst);
+        render_png(&mut app, &dir.join(format!("{name}.png")))?;
     }
     Ok(())
+}
+
+/// Draws `app` into a 1120×740 offscreen target and writes it as a PNG file.
+fn render_png(app: &mut RouteX, file: &std::path::Path) -> Result<(), String> {
+    use cpui::{Context, Offscreen};
+    let mut target = Offscreen::new(1120.0, 740.0, 1.0).map_err(|e| format!("{e:?}"))?;
+    let mut cx = Context::new(theme());
+    // Several frames, spaced out, let layout settle and transitions finish.
+    for _ in 0..8 {
+        cx.frame(&mut target, app);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    let snap = target.snapshot();
+    let mut rgba = Vec::with_capacity(snap.pixels.len() * 4);
+    for p in &snap.pixels {
+        rgba.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, *p as u8, 255]);
+    }
+    let out = std::fs::File::create(file).map_err(|e| e.to_string())?;
+    let mut encoder = png::Encoder::new(std::io::BufWriter::new(out), snap.width, snap.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+    writer.write_image_data(&rgba).map_err(|e| e.to_string())
 }
 
 impl App for RouteX {
@@ -555,6 +668,9 @@ impl App for RouteX {
                 ToastKind::Ok => ui.toast(text).success(),
                 ToastKind::Err => ui.toast(text).danger(),
             };
+        }
+        if self.splash_page(ui) {
+            return;
         }
         let snap = snapshot(&self.ctx);
         self.maybe_fetch_ip(&snap);
@@ -608,7 +724,13 @@ impl App for RouteX {
             if let Some(w) = self.startup_warning.take() {
                 self.toast_err(w);
             }
-            if !self.start_hidden {
+            if self.start_hidden {
+                // Started with Windows, in the tray: no splash; update quietly if enabled.
+                let ctx = self.ctx.clone();
+                let app_handle = self.app.clone();
+                self.rt.spawn(crate::ctx::auto_update(ctx, app_handle));
+            } else {
+                self.begin_startup_check();
                 app.open_window(Window::MAIN, window_options());
             }
         }
