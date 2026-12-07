@@ -11,6 +11,7 @@ pub enum TrayMsg {
     Show,
     Toggle,
     Profile(String),
+    Mode(crate::model::Mode),
     Quit,
 }
 
@@ -43,6 +44,9 @@ impl Tray {
                 "show" => Some(TrayMsg::Show),
                 "toggle" => Some(TrayMsg::Toggle),
                 "quit" => Some(TrayMsg::Quit),
+                "mode:vpn" => Some(TrayMsg::Mode(crate::model::Mode::Vpn)),
+                "mode:gaming" => Some(TrayMsg::Mode(crate::model::Mode::Gaming)),
+                "mode:proxy" => Some(TrayMsg::Mode(crate::model::Mode::Proxy)),
                 other => other.strip_prefix("profile:").map(|p| TrayMsg::Profile(p.to_string())),
             };
             if let Some(m) = msg {
@@ -95,7 +99,19 @@ impl Tray {
         };
         let label = if running { "Server (disconnect to change)" } else { "Switch server" };
         let Ok(servers) = Submenu::with_items(label, true, &items) else { return };
-        let Ok(menu) = Menu::with_items(&[&show, &toggle, &servers, &separator, &quit]) else { return };
+        let current = snap.settings.mode;
+        let modes = [
+            ("mode:vpn", "VPN mode", crate::model::Mode::Vpn),
+            ("mode:gaming", "Gaming mode", crate::model::Mode::Gaming),
+            ("mode:proxy", "Proxy mode", crate::model::Mode::Proxy),
+        ];
+        let mode_items: Vec<CheckMenuItem> = modes
+            .iter()
+            .map(|(id, text, m)| CheckMenuItem::with_id(*id, *text, !running, current == *m, None))
+            .collect();
+        let mode_refs: Vec<&dyn IsMenuItem> = mode_items.iter().map(|c| c as &dyn IsMenuItem).collect();
+        let Ok(mode_menu) = Submenu::with_items("Mode", true, &mode_refs) else { return };
+        let Ok(menu) = Menu::with_items(&[&show, &toggle, &mode_menu, &servers, &separator, &quit]) else { return };
         let _ = self.icon.set_menu(Some(Box::new(menu)));
         let tip = match snap.tunnel.state.as_str() {
             "connected" => "RouteX: connected",

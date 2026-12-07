@@ -55,6 +55,12 @@ pub struct TunnelStatus {
     /// Why the kill switch could not be enabled for the current session, if it could not.
     #[serde(default)]
     pub kill_switch_error: Option<String>,
+    /// Mode of the running session.
+    #[serde(default)]
+    pub mode: Option<crate::model::Mode>,
+    /// Proxy mode: the local SOCKS5/HTTP port.
+    #[serde(default)]
+    pub proxy_port: Option<u16>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -207,7 +213,8 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
             return Err("The tunnel is already running".into());
         }
     }
-    if !netwin::is_elevated() {
+    let tun_mode = ctx.data.lock().unwrap().settings.mode.uses_tun();
+    if tun_mode && !netwin::is_elevated() {
         let msg = "RouteX must run as administrator to create the TUN adapter. Restart it and accept the UAC prompt.";
         ctx.tunnel.set_state(|s| {
             s.state = "error".into();
@@ -264,6 +271,8 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
             profile_id: Some(profile.id.clone()),
             profile_name: Some(profile.name.clone()),
             dataset_source: Some(resolved.source.to_string()),
+            mode: Some(settings.mode),
+            proxy_port: (!settings.mode.uses_tun()).then_some(settings.proxy_port),
             ..Default::default()
         }
     });
@@ -356,7 +365,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         s.error = None;
     });
     emit_status(&app, &ctx);
-    if settings.kill_switch {
+    if settings.kill_switch && settings.mode.uses_tun() {
         enable_kill_switch_for(&ctx, &app, bin.clone()).await;
     }
     crate::refresh_tray(&app);

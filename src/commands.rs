@@ -450,6 +450,8 @@ pub struct UpdateInfo {
     pub latest: String,
     pub url: String,
     pub update_available: bool,
+    /// Download address of the Windows installer attached to the release, if any.
+    pub installer_url: Option<String>,
 }
 
 fn parse_version(v: &str) -> Vec<u64> {
@@ -476,6 +478,19 @@ pub async fn check_update(ctx: Ctx<'_>) -> Result<UpdateInfo, String> {
     let v: serde_json::Value = resp.json().await.map_err(|_| "Unexpected answer from GitHub".to_string())?;
     let tag = v.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").to_string();
     let url = v.get("html_url").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let installer_url = v
+        .get("assets")
+        .and_then(|a| a.as_array())
+        .and_then(|assets| {
+            assets.iter().find_map(|a| {
+                let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                if name.ends_with("_x64-setup.exe") {
+                    a.get("browser_download_url").and_then(|u| u.as_str()).map(str::to_string)
+                } else {
+                    None
+                }
+            })
+        });
     if tag.is_empty() {
         return Err("No release information found".into());
     }
@@ -486,6 +501,7 @@ pub async fn check_update(ctx: Ctx<'_>) -> Result<UpdateInfo, String> {
         latest: tag.trim_start_matches('v').to_string(),
         url,
         update_available: newer,
+        installer_url,
     })
 }
 
@@ -563,4 +579,59 @@ pub async fn check_singbox(ctx: Ctx<'_>) -> Result<String, String> {
         return Err("The file at this path did not respond like sing-box".into());
     }
     Ok(first)
+}
+
+const RELEASE_DOWNLOADS: &str = "https://github.com/Sajjadcnr/RouteX/releases/download/";
+
+/// Downloads the release installer, checks it, disconnects, and runs it silently into the folder
+/// RouteX is installed in. The installer closes RouteX; a detached command starts it again.
+pub async fn install_update(ctx: &Arc<AppCtx>, app: AppHandle, installer_url: String) -> Result<(), String> {
+    if !installer_url.starts_with(RELEASE_DOWNLOADS) {
+        return Err("Refusing to download an installer from outside the RouteX releases".into());
+    }
+    let resp = ctx
+        .http
+        .get(&installer_url)
+        .timeout(std::time::Duration::from_secs(300))
+        .send()
+        .await
+        .map_err(|e| format!("Download failed: {}", e.without_url()))?;
+    if !resp.status().is_success() {
+        return Err(format!("Download failed: HTTP {}", resp.status().as_u16()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| format!("Download failed: {}", e.without_url()))?;
+    if bytes.len() < 1_000_000 || !bytes.starts_with(b"MZ") {
+        return Err("The downloaded file is not a Windows installer".into());
+    }
+    let dir = std::env::temp_dir().join("RouteX-update");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let setup = dir.join("RouteX-setup.exe");
+    std::fs::write(&setup, &bytes).map_err(|e| format!("Cannot save the installer: {e}"))?;
+
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = std::path::PathBuf::from(crate::system::plain_path(&exe));
+    let install_dir = exe.parent().ok_or("Cannot find the install folder")?.to_path_buf();
+
+    // Leave the network as it was before the installer stops RouteX.
+    let state = ctx.tunnel.snapshot().state;
+    if state == "connected" || state == "starting" || state == "error" {
+        let _ = tunnel::disconnect(ctx.clone(), app).await;
+    }
+
+    // NSIS wants /D last and unquoted. `start /wait` runs the installer, then RouteX restarts.
+    let line = format!(
+        "/C start \"\" /wait \"{}\" /S /D={} & start \"\" \"{}\"",
+        setup.display(),
+        install_dir.display(),
+        exe.display()
+    );
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new("cmd")
+        .raw_arg(line)
+        .creation_flags(DETACHED_PROCESS | CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Cannot start the installer: {e}"))?;
+    Ok(())
 }

@@ -3,7 +3,7 @@
 
 use super::{Done, Page, RouteX, Snap};
 use crate::commands;
-use crate::model::{CustomRule, DnsProxyType, RouteAction, RuleKind, RulePriority, Settings};
+use crate::model::{CustomRule, DnsProxyType, Mode, RouteAction, RuleKind, RulePriority, Settings};
 use cpui::{IconName, Rect, Sizing, TableColumn, Ui};
 
 pub fn format_bytes(n: u64) -> String {
@@ -126,6 +126,12 @@ impl RouteX {
                     snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id)).map(|p| p.name.clone())
                 });
                 ui.text(name.unwrap_or_else(|| "No server selected".into())).muted();
+                ui.text(match snap.settings.mode {
+                    Mode::Vpn => "VPN mode",
+                    Mode::Gaming => "Gaming mode",
+                    Mode::Proxy => "Proxy mode",
+                })
+                .muted();
             });
             ui.text(format_args!("Version {}", env!("CARGO_PKG_VERSION"))).muted();
         });
@@ -137,7 +143,10 @@ impl RouteX {
         let running = snap.running();
         let t = &snap.tunnel;
         let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
-        let can_connect = active.is_some() && snap.elevated && snap.singbox.is_some() && snap.dataset.in_use.is_some();
+        let can_connect = active.is_some()
+            && (snap.elevated || !snap.settings.mode.uses_tun())
+            && snap.singbox.is_some()
+            && snap.dataset.in_use.is_some();
 
         ui.scroll().fill().p(28).gap(20).children(|ui| {
             header(ui, "Dashboard", "Iranian destinations go direct. Everything else goes through your proxy.", |_| {});
@@ -164,8 +173,34 @@ impl RouteX {
                 }
             }
 
-            // Connection
+            // Connection: mode, server, connect
+            let mode = snap.settings.mode;
             ui.card().w_fill().gap(14).children(|ui| {
+                ui.row().w_fill().gap(12).items_center().children(|ui| {
+                    ui.text("Mode").muted().w(48);
+                    let mut chosen = mode;
+                    let mut changed = false;
+                    ui.row().disabled(running).children(|ui| {
+                        changed = ui.segmented(&mut chosen).aria_label("Mode").children(|g| {
+                            g.item(Mode::Vpn, "VPN");
+                            g.item(Mode::Gaming, "Gaming");
+                            g.item(Mode::Proxy, "Proxy");
+                        });
+                    });
+                    if changed && chosen != mode {
+                        if self.update_settings(|s| s.mode = chosen) && chosen == Mode::Gaming {
+                            self.load_programs();
+                        }
+                    }
+                    ui.text(match mode {
+                        Mode::Vpn => "Every app goes through RouteX. Iranian sites go direct, the rest through the proxy.",
+                        Mode::Gaming => "Like VPN, but the games below bypass RouteX completely.",
+                        Mode::Proxy => "No system-wide tunnel. Apps that you point at the local proxy use RouteX.",
+                    })
+                    .muted()
+                    .w_fill();
+                });
+                ui.separator();
                 ui.row().w_fill().gap(16).items_center().children(|ui| {
                     ui.column().w_fill().gap(6).children(|ui| {
                         ui.text("Server").muted();
@@ -179,7 +214,7 @@ impl RouteX {
                             self.run(async move { commands::set_active_profile(&ctx, id).await });
                         }
                         if running {
-                            ui.text("Disconnect to change the server.").muted();
+                            ui.text("Disconnect to change the server or the mode.").muted();
                         }
                     });
                     let label = if running { "Disconnect" } else { "Connect" };
@@ -193,7 +228,37 @@ impl RouteX {
                         self.toggle_tunnel(running);
                     }
                 });
+
+                match mode {
+                    Mode::Proxy => {
+                        let address = format!("127.0.0.1:{}", snap.settings.proxy_port);
+                        ui.separator();
+                        ui.row().w_fill().gap(12).items_center().children(|ui| {
+                            ui.icon(IconName::Link);
+                            ui.column().w_fill().gap(2).children(|ui| {
+                                ui.text(format_args!("SOCKS5 and HTTP proxy at {address}")).font_semibold();
+                                ui.text(if running {
+                                    "Running. Set this address in an app's proxy settings to send it through RouteX."
+                                } else {
+                                    "Opens when you connect. Change the port in Settings."
+                                })
+                                .muted();
+                            });
+                            if ui.button("Copy").icon(IconName::Copy).small().outline().clicked() {
+                                ui.copy_text(address.clone());
+                                self.toast_ok("Proxy address copied");
+                            }
+                        });
+                    }
+                    Mode::Gaming => {
+                        ui.separator();
+                        self.games_panel(ui, snap, running);
+                    }
+                    Mode::Vpn => {}
+                }
             });
+            self.add_game_dialog(ui, snap);
+
 
             // Live numbers
             let ip = match &self.public_ip {
@@ -338,6 +403,118 @@ impl RouteX {
                 ui.text("Light: direct  ·  Green: through the proxy").muted();
             });
         });
+    }
+
+    // ---------------------------------------------------------------- gaming mode
+
+    /// The games that bypass RouteX in Gaming mode, with add and remove.
+    fn games_panel(&mut self, ui: &mut Ui<'_>, snap: &Snap, running: bool) {
+        let games = snap.settings.games.clone();
+        let mut remove = None;
+        let mut open = false;
+        ui.row().w_fill().gap(12).items_center().children(|ui| {
+            ui.icon(IconName::Play);
+            ui.column().w_fill().gap(2).children(|ui| {
+                ui.text("Games that bypass RouteX").font_semibold();
+                ui.text("Their traffic and DNS leave unchanged, so a game booster or gaming DNS keeps working.").muted();
+            });
+            if ui.button("Add game").icon(IconName::Plus).small().outline().disabled(running).clicked() {
+                open = true;
+            }
+        });
+        if games.is_empty() {
+            ui.text("No games yet. Add the game you play, or pick it while it runs.").muted();
+        } else {
+            ui.flow().w_fill().gap(8).children(|ui| {
+                for g in &games {
+                    ui.key(g, |ui| {
+                        ui.row().gap(4).px(10).py(4).bg_muted().rounded_full().items_center().children(|ui| {
+                            ui.text(g).mono();
+                            if ui.button("").icon(IconName::Close).small().ghost().disabled(running).tooltip("Remove").clicked() {
+                                remove = Some(g.clone());
+                            }
+                        });
+                    });
+                }
+            });
+        }
+        if running {
+            ui.text("Changes to the list apply on the next connect.").muted();
+        }
+        if open {
+            self.game_input.clear();
+            self.load_programs();
+            ui.open_dialog("add-game");
+        }
+        if let Some(g) = remove {
+            self.update_settings(|s| s.games.retain(|x| x != &g));
+        }
+    }
+
+    /// Choose a game: from the programs running now, from an .exe file, or by name.
+    fn add_game_dialog(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        let mut add: Option<String> = None;
+        let mut browse = false;
+        let mut refresh = false;
+        let loading = self.is_busy("programs");
+        ui.dialog("add-game").title("Add a game").children(|ui| {
+            ui.text("Pick the game while it runs, choose its .exe file, or type its name.").muted();
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text("Running now").font_semibold();
+                if ui.button("Refresh").icon(IconName::Refresh).small().ghost().loading(loading).clicked() {
+                    refresh = true;
+                }
+            });
+            let available: Vec<&String> = self.programs.iter().filter(|p| !snap.settings.games.contains(p)).collect();
+            if available.is_empty() {
+                ui.text(if loading { "Looking for running programs…" } else { "No other programs with a window are running." }).muted();
+            } else {
+                ui.scroll().w_fill().max_h(220).gap(4).children(|ui| {
+                    for p in available {
+                        ui.key(p, |ui| {
+                            ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                ui.text(p).mono().w_fill();
+                                if ui.button("Add").small().clicked() {
+                                    add = Some(p.clone());
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+            ui.separator();
+            ui.row().w_fill().gap(8).children(|ui| {
+                ui.text_input(&mut self.game_input).placeholder("game.exe").w_fill();
+                if ui.button("Add").disabled(self.game_input.trim().is_empty()).clicked() {
+                    add = Some(self.game_input.clone());
+                }
+                if ui.button("Choose file…").icon(IconName::FolderOpen).clicked() {
+                    browse = true;
+                }
+            });
+        });
+        if refresh {
+            self.load_programs();
+        }
+        if browse {
+            ui.show_file_dialog("game-exe", cpui::FileDialog::open_file().title("Choose the game").filter("Programs", &["exe"]));
+        }
+        if let Some(path) = ui.file_dialog_result("game-exe").and_then(|p| p.first()).cloned() {
+            add = Some(path.to_string_lossy().into_owned());
+        }
+        if let Some(name) = add {
+            match crate::model::program_name(&name) {
+                Ok(exe) if snap.settings.games.contains(&exe) => {}
+                Ok(exe) => {
+                    let added = exe.clone();
+                    if self.update_settings(|s| s.games.push(added)) {
+                        self.game_input.clear();
+                        self.toast_ok(format!("{exe} will bypass RouteX"));
+                    }
+                }
+                Err(e) => self.toast_err(e),
+            }
+        }
     }
 
     // ---------------------------------------------------------------- servers
@@ -1122,6 +1299,18 @@ impl RouteX {
                 });
             });
 
+            // Proxy mode
+            ui.card().w_fill().gap(12).children(|ui| {
+                ui.heading("Proxy mode");
+                ui.text("In Proxy mode RouteX opens a SOCKS5 and HTTP proxy on this computer instead of a system-wide tunnel.").muted();
+                ui.row().w_fill().gap(12).items_end().children(|ui| {
+                    field_w(ui, Some(160.0), "Port", |ui| {
+                        ui.number_input(&mut draft.proxy_port, 1..=65535).w_fill();
+                    });
+                    ui.text(format_args!("Address: 127.0.0.1:{}", draft.proxy_port)).mono().muted();
+                });
+            });
+
             // Rule-set sources
             ui.card().w_fill().gap(12).children(|ui| {
                 ui.heading("Rule-set sources");
@@ -1158,16 +1347,47 @@ impl RouteX {
                         self.spawn("update", async move { commands::check_update(&ctx).await.map(Done::Update) });
                     }
                 });
+                let mut install: Option<String> = None;
                 if let Some(info) = &self.update_info {
                     if info.update_available {
-                        ui.alert(format_args!("Version {} is available.", info.latest)).success().title("Update available");
-                        if ui.button("Open the release page").link().clicked() {
-                            let _ = std::process::Command::new("explorer").arg(&info.url).spawn();
-                        }
+                        ui.alert(format_args!(
+                            "Version {} is available. Update now downloads it, installs it and restarts RouteX{}.",
+                            info.latest,
+                            if running { "; you are disconnected first" } else { "" }
+                        ))
+                        .success()
+                        .title("Update available");
+                        ui.row().gap(8).items_center().children(|ui| {
+                            if let Some(url) = &info.installer_url {
+                                if ui.button("Update now").icon(IconName::Download).primary().loading(self.is_busy("install")).clicked() {
+                                    install = Some(url.clone());
+                                }
+                            }
+                            if ui.button("Release notes").link().clicked() {
+                                let _ = std::process::Command::new("explorer").arg(&info.url).spawn();
+                            }
+                        });
                     } else {
                         ui.text("You have the latest version.").muted();
                     }
                 }
+                if let Some(url) = install {
+                    let ctx = self.ctx.clone();
+                    let app = self.app.clone();
+                    self.spawn("install", async move {
+                        commands::install_update(&ctx, app, url)
+                            .await
+                            .map(|_| Done::Toast("Installing the update. RouteX restarts in a moment.".into()))
+                    });
+                }
+                ui.separator();
+                let mut auto = snap.settings.auto_update;
+                if ui.switch(&mut auto, "Install updates automatically").changed() {
+                    let mut s = snap.settings.clone();
+                    s.auto_update = auto;
+                    save_now = Some(s);
+                }
+                ui.text("At start-up, RouteX checks GitHub and installs a new version while you are disconnected.").muted();
                 ui.text(if snap.elevated { "Running as administrator." } else { "Not running as administrator: TUN mode is unavailable." }).muted();
             });
         });

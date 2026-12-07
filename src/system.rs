@@ -162,3 +162,19 @@ pub fn plain_path(p: &Path) -> String {
     let s = p.to_string_lossy().into_owned();
     s.strip_prefix(r"\\?\").map(|x| x.to_string()).unwrap_or(s)
 }
+
+/// Programs with a visible window, as lower-case exe names, sorted. Used to pick games in
+/// Gaming mode; background services are left out so the list stays short.
+pub fn running_programs() -> Vec<String> {
+    let script = "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.ProcessName } | ForEach-Object { $_.ProcessName + '.exe' }";
+    let mut names: Vec<String> = run_ps(script)
+        .unwrap_or_default()
+        .lines()
+        .map(|l| l.trim().to_ascii_lowercase())
+        .filter(|l| !l.is_empty() && l.ends_with(".exe"))
+        .filter(|l| !matches!(l.as_str(), "routex.exe" | "explorer.exe" | "applicationframehost.exe" | "textinputhost.exe" | "searchhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe"))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}

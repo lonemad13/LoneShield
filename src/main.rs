@@ -12,6 +12,7 @@ mod netwin;
 mod parse;
 mod routing;
 mod shim;
+mod single;
 mod singbox_config;
 mod store;
 mod system;
@@ -21,6 +22,20 @@ mod ui;
 pub use ctx::{record_traffic, refresh_tray, AppCtx};
 
 fn main() {
+    // One RouteX per session: a second launch brings the running one forward and exits.
+    let rendering_only = std::env::args().any(|a| a == "--screenshots");
+    let _instance = if rendering_only {
+        None
+    } else {
+        match single::acquire() {
+            Some(guard) => Some(guard),
+            None => {
+                single::signal_running();
+                return;
+            }
+        }
+    };
+
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {

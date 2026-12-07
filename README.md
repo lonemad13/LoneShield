@@ -25,6 +25,16 @@ The interface is native Rust drawn with [CPUI](https://cpui.io), rendered on the
 
 *Screenshots use sample data; the servers and addresses shown are not real.*
 
+### Modes
+
+| Mode | What it does |
+|---|---|
+| **VPN** | System-wide tunnel. Every app goes through RouteX: Iranian destinations go direct, everything else through the proxy. |
+| **Gaming** | Like VPN, but the games you choose bypass RouteX completely: their traffic and DNS leave unchanged, before any sniffing or DNS capture, so a game booster or gaming DNS keeps working. Pick a game while it runs, choose its `.exe`, or type its name. |
+| **Proxy** | No system-wide tunnel. RouteX opens a SOCKS5 and HTTP proxy at `127.0.0.1:10808` (port changeable in Settings) with the same Iranian-direct routing, for apps you point at it. |
+
+Windows routes are global, so a game in Gaming mode still passes through the tunnel adapter, but RouteX forwards it untouched to its original destination. A booster that creates its own VPN adapter conflicts with any system-wide tunnel; use Proxy mode with those.
+
 ### Features
 
 - Import share links (`vless://`, `vmess://`, `trojan://`, `ss://`), V2Ray/Xray JSON and base64 subscription bodies.
@@ -38,7 +48,8 @@ The interface is native Rust drawn with [CPUI](https://cpui.io), rendered on the
 - Start with Windows (elevated, minimised to the tray), tray menu with connect/disconnect and server switching.
 - Iranian rule-sets from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), validated before use, with the previous set kept as a fallback and a daily update.
 - Stored credentials encrypted with Windows DPAPI. Crash recovery removes leftover routes and processes.
-- Update check against GitHub Releases.
+- Update check against GitHub Releases, with **Update now** (downloads, installs in place and restarts) and an optional automatic update at start-up while disconnected.
+- One RouteX at a time: opening it again brings the running window forward. Installers update the existing install in place.
 
 ### Requirements
 
@@ -97,6 +108,16 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 
 *تصاویر با داده نمونه ساخته شده‌اند؛ سرورها و آدرس‌های نشان‌داده‌شده واقعی نیستند.*
 
+### حالت‌ها
+
+| حالت | کاری که انجام می‌دهد |
+|---|---|
+| **VPN** | تونل در سطح سیستم. همه برنامه‌ها از RouteX رد می‌شوند: مقصدهای ایرانی مستقیم و بقیه از طریق پروکسی. |
+| **Gaming** | مثل VPN، اما بازی‌هایی که انتخاب می‌کنید کاملاً از RouteX عبور می‌کنند: ترافیک و DNS آن‌ها قبل از هر پردازشی بدون تغییر خارج می‌شود، تا بوستر بازی یا DNS گیمینگ شما کار کند. بازی را در حال اجرا انتخاب کنید، فایل `.exe` آن را بدهید یا نامش را بنویسید. |
+| **Proxy** | بدون تونل سراسری. RouteX یک پروکسی SOCKS5 و HTTP روی `127.0.0.1:10808` باز می‌کند (پورت از تنظیمات قابل تغییر است) با همان مسیریابی ایرانی/خارجی، برای برنامه‌هایی که به آن وصلشان می‌کنید. |
+
+در ویندوز مسیرها سراسری هستند، پس بازی در حالت Gaming همچنان از آداپتور تونل رد می‌شود، اما RouteX آن را بدون دستکاری به مقصد اصلی‌اش می‌فرستد. بوسترهایی که خودشان آداپتور VPN جدا می‌سازند با هر تونل سراسری تداخل دارند؛ برای آن‌ها از حالت Proxy استفاده کنید.
+
 ### امکانات
 
 - وارد کردن لینک‌های اشتراک (`vless://`، `vmess://`، `trojan://`، `ss://`)، JSON به سبک V2Ray/Xray و متن اشتراک base64.
@@ -110,7 +131,8 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 - اجرا با ویندوز (با دسترسی ادمین و کوچک‌شده در تری)، و منوی تری برای اتصال، قطع و تغییر سرور.
 - قوانین ایرانی از [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) که قبل از استفاده اعتبارسنجی می‌شوند، با نسخه پشتیبان و بروزرسانی روزانه.
 - اطلاعات ورود سرورها با DPAPI ویندوز رمزنگاری می‌شوند. بعد از کرش، مسیرها و پروسه‌های باقیمانده پاک می‌شوند.
-- بررسی نسخه جدید از Releases گیت‌هاب.
+- بررسی نسخه جدید از Releases گیت‌هاب، با دکمه **Update now** (دانلود، نصب روی همان نسخه و اجرای دوباره) و آپدیت خودکار اختیاری هنگام اجرا وقتی متصل نیستید.
+- فقط یک RouteX اجرا می‌شود: اگر دوباره بازش کنید، همان پنجره قبلی جلو می‌آید. نصب‌کننده نسخه جدید را روی نسخه قبلی نصب می‌کند.
 
 ### پیش‌نیازها
 

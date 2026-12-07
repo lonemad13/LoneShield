@@ -82,6 +82,7 @@ pub fn start_background(ctx: Arc<AppCtx>, app: AppHandle) {
         let _ = a.emit("logs-changed", ());
     });
     tokio::spawn(subscription_auto_refresh(ctx.clone(), app.clone()));
+    tokio::spawn(auto_update(ctx.clone(), app.clone()));
     tokio::spawn(dataset_auto_update(ctx, app));
 }
 
@@ -161,4 +162,24 @@ pub fn record_traffic(ctx: &AppCtx, direct: (u64, u64), proxied: (u64, u64)) {
 /// The tray menu is rebuilt by the front end when it sees this event.
 pub fn refresh_tray(app: &AppHandle) {
     let _ = app.emit("tray", ());
+}
+
+/// At startup, if enabled: check GitHub for a newer release and install it while disconnected.
+pub async fn auto_update(ctx: Arc<AppCtx>, app: AppHandle) {
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    if !ctx.data.lock().unwrap().settings.auto_update {
+        return;
+    }
+    let Ok(info) = crate::commands::check_update(&ctx).await else { return };
+    let Some(url) = info.installer_url.filter(|_| info.update_available) else { return };
+    let state = ctx.tunnel.snapshot().state;
+    if state == "connected" || state == "starting" {
+        ctx.logs.push(logs::system(format!("RouteX {} is available; it installs at the next start while disconnected", info.latest), "info"));
+        return;
+    }
+    ctx.logs.push(logs::system(format!("Installing RouteX {}", info.latest), "info"));
+    if let Err(e) = crate::commands::install_update(&ctx, app.clone(), url).await {
+        ctx.logs.push(logs::system(format!("Automatic update failed: {e}"), "error"));
+        let _ = app.emit("settings-effect", format!("Automatic update failed: {e}"));
+    }
 }

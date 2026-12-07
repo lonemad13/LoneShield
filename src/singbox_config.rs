@@ -5,7 +5,7 @@
 //!   sniff → hijack DNS → private IPs → [user rules if BeforeIran] → Iranian domains →
 //!   Iranian IPs → [user rules if AfterIran] → final = proxy
 
-use crate::model::{CustomRule, Profile, Protocol, RouteAction, RulePriority, RuleKind, Settings, DnsProxyType, Tls, Transport};
+use crate::model::{CustomRule, DnsProxyType, Mode, Profile, Protocol, RouteAction, RuleKind, RulePriority, Settings, Tls, Transport};
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
 
@@ -85,11 +85,20 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
         .map(custom_rule_json)
         .collect::<Result<_, _>>()?;
 
-    let mut route_rules = vec![
-        json!({ "action": "sniff" }),
-        json!({ "protocol": "dns", "action": "hijack-dns" }),
-        json!({ "ip_is_private": true, "outbound": DIRECT_TAG }),
-    ];
+    let mut route_rules = Vec::new();
+    // Gaming mode: listed games go out unchanged, before sniffing and DNS capture, so a game
+    // booster or gaming DNS the user relies on keeps working.
+    if s.mode == Mode::Gaming {
+        let games: Vec<String> = s.games.iter().filter_map(|g| crate::model::program_name(g).ok()).collect();
+        if !games.is_empty() {
+            route_rules.push(json!({ "process_name": games, "outbound": DIRECT_TAG }));
+        }
+    }
+    route_rules.push(json!({ "action": "sniff" }));
+    if s.mode.uses_tun() {
+        route_rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
+    }
+    route_rules.push(json!({ "ip_is_private": true, "outbound": DIRECT_TAG }));
     match s.rule_priority {
         RulePriority::AfterIran => {
             route_rules.extend(iran_rules);
@@ -116,7 +125,12 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
     let config = json!({
         "log": { "level": s.log_level, "timestamp": true },
         "dns": dns,
-        "inbounds": [tun],
+        "inbounds": [if s.mode.uses_tun() {
+            tun
+        } else {
+            // Proxy mode: SOCKS5 and HTTP on one local port, no system-wide capture.
+            json!({ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.proxy_port })
+        }],
         "outbounds": [proxy_outbound(i.profile), { "type": "direct", "tag": DIRECT_TAG }],
         "route": route,
         "experimental": {
@@ -159,6 +173,9 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     s.proxy_dns
         .parse::<IpAddr>()
         .map_err(|_| "Proxy DNS must be an IP address".to_string())?;
+    if s.proxy_port == 0 {
+        return Err("Proxy port must be between 1 and 65535".into());
+    }
     if !(1280..=9000).contains(&s.mtu) {
         return Err("MTU must be between 1280 and 9000".into());
     }
@@ -412,5 +429,42 @@ mod tests {
             clash_secret: "s",
         });
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn proxy_mode_opens_local_mixed_port_without_tun() {
+        let mut s = Settings::default();
+        s.mode = Mode::Proxy;
+        let cfg = gen(&sample_profile("1.2.3.4"), &s, &[]);
+        let inbound = &cfg["inbounds"][0];
+        assert_eq!(inbound["type"], "mixed");
+        assert_eq!(inbound["listen"], "127.0.0.1");
+        assert_eq!(inbound["listen_port"], 10808);
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(!rules.iter().any(|r| r["action"] == "hijack-dns"));
+        assert_eq!(cfg["route"]["final"], PROXY_TAG);
+    }
+
+    #[test]
+    fn gaming_mode_sends_games_out_before_sniffing() {
+        let mut s = Settings::default();
+        s.mode = Mode::Gaming;
+        s.games = vec!["C:\\Games\\Valorant.exe".into(), "cs2.exe".into()];
+        let cfg = gen(&sample_profile("1.2.3.4"), &s, &[]);
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert_eq!(rules[0]["process_name"], json!(["valorant.exe", "cs2.exe"]));
+        assert_eq!(rules[0]["outbound"], DIRECT_TAG);
+        assert_eq!(rules[1]["action"], "sniff");
+        assert_eq!(cfg["inbounds"][0]["type"], "tun");
+    }
+
+    #[test]
+    fn vpn_mode_ignores_the_game_list() {
+        let mut s = Settings::default();
+        s.games = vec!["cs2.exe".into()];
+        let cfg = gen(&sample_profile("1.2.3.4"), &s, &[]);
+        let rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(!rules.iter().any(|r| r.get("process_name").is_some()));
+        assert_eq!(rules[0]["action"], "sniff");
     }
 }

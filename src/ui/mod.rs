@@ -79,6 +79,7 @@ pub enum Done {
     PublicIp(Option<u64>, String),
     Update(UpdateInfo),
     SingBox(String),
+    Programs(Vec<String>),
 }
 
 pub struct OpResult {
@@ -173,6 +174,8 @@ pub struct RouteX {
     pub(crate) update_info: Option<UpdateInfo>,
     pub(crate) singbox_version: Option<String>,
     pub(crate) startup_warning: Option<String>,
+    pub(crate) programs: Vec<String>,
+    pub(crate) game_input: String,
 }
 
 pub fn theme() -> Theme {
@@ -241,6 +244,8 @@ impl RouteX {
             update_info: None,
             singbox_version: None,
             startup_warning,
+            programs: Vec::new(),
+            game_input: String::new(),
         }
     }
 
@@ -286,6 +291,31 @@ impl RouteX {
         self.toasts.push((text.into(), ToastKind::Err));
     }
 
+    /// Applies `change` to the saved settings and stores them. Returns whether it worked.
+    pub(crate) fn update_settings(&mut self, change: impl FnOnce(&mut Settings)) -> bool {
+        let mut s = self.ctx.data.lock().unwrap().settings.clone();
+        change(&mut s);
+        let ctx = self.ctx.clone();
+        let app = self.app.clone();
+        let ok = self.run(async move { commands::save_settings(&ctx, app, s).await }).is_some();
+        if ok {
+            self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        ok
+    }
+
+    /// Lists programs with a window, for choosing games, in the background.
+    pub(crate) fn load_programs(&mut self) {
+        if !self.is_busy("programs") {
+            self.spawn("programs", async move {
+                tokio::task::spawn_blocking(crate::system::running_programs)
+                    .await
+                    .map(Done::Programs)
+                    .map_err(|e| e.to_string())
+            });
+        }
+    }
+
     pub(crate) fn toggle_tunnel(&mut self, running: bool) {
         let ctx = self.ctx.clone();
         let app = self.app.clone();
@@ -328,6 +358,7 @@ impl RouteX {
                 Ok(Done::PublicIp(at, ip)) => self.public_ip = Some((at, ip)),
                 Ok(Done::Update(info)) => self.update_info = Some(info),
                 Ok(Done::SingBox(v)) => self.singbox_version = Some(v),
+                Ok(Done::Programs(p)) => self.programs = p,
             }
         }
         let messages: Vec<String> = std::mem::take(&mut *self.bus.messages.lock().unwrap());
@@ -426,6 +457,8 @@ fn load_demo(app: &mut RouteX) {
         ];
         d.traffic_history = traffic;
         d.settings.kill_switch = true;
+        d.settings.mode = crate::model::Mode::Gaming;
+        d.settings.games = vec!["valorant.exe".into(), "cs2.exe".into(), "fortniteclient-win64-shipping.exe".into()];
     }
     let connected_at = Some(now - 47 * 60 * 1000);
     {
@@ -554,7 +587,13 @@ impl App for RouteX {
         if self.waker.is_none() {
             let w = app.waker();
             self.bus.set_waker(w.clone());
-            self.waker = Some(w);
+            self.waker = Some(w.clone());
+            // A second launch of RouteX asks this one to show its window.
+            let tx = self.tray_tx.clone();
+            crate::single::listen(move || {
+                let _ = tx.send(tray::TrayMsg::Show);
+                w.wake();
+            });
         }
         if self.tray.is_none() {
             if let Some(w) = self.waker.clone() {
@@ -588,6 +627,14 @@ impl App for RouteX {
                     let ctx = self.ctx.clone();
                     if self.run(async move { commands::set_active_profile(&ctx, Some(id)).await }).is_some() {
                         self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                tray::TrayMsg::Mode(mode) => {
+                    let s = self.ctx.tunnel.snapshot().state;
+                    if s == "connected" || s == "starting" {
+                        self.toast_err("Disconnect before changing the mode");
+                    } else {
+                        self.update_settings(|st| st.mode = mode);
                     }
                 }
                 tray::TrayMsg::Quit => {

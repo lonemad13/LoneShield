@@ -210,6 +210,33 @@ pub enum RulePriority {
     BeforeIran,
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    /// System-wide TUN; Iranian destinations direct, the rest through the proxy.
+    #[default]
+    Vpn,
+    /// Like Vpn, but the listed games bypass RouteX completely (no sniffing, no DNS capture).
+    Gaming,
+    /// No TUN: a local SOCKS5/HTTP proxy with the same routing, for apps set up to use it.
+    Proxy,
+}
+
+impl Mode {
+    pub fn uses_tun(self) -> bool {
+        !matches!(self, Mode::Proxy)
+    }
+}
+
+/// Normalises a program name such as "Game.exe" or a full path to "game.exe".
+pub fn program_name(input: &str) -> Result<String, String> {
+    let name = input.trim().rsplit(['\\', '/']).next().unwrap_or("").trim().to_ascii_lowercase();
+    if name.is_empty() || name.len() > 255 || !name.ends_with(".exe") || name.contains([':', '*']) {
+        return Err("Enter a program file name such as game.exe".into());
+    }
+    Ok(name)
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum DnsProxyType {
@@ -242,6 +269,14 @@ pub struct Settings {
     pub autostart: bool,
     /// UI language: "fa" or "en".
     pub language: String,
+    /// How traffic is captured: system-wide TUN (VPN, Gaming) or a local proxy only.
+    pub mode: Mode,
+    /// Gaming mode: programs (exe names) that bypass RouteX completely.
+    pub games: Vec<String>,
+    /// Proxy mode: local SOCKS5 and HTTP port on 127.0.0.1.
+    pub proxy_port: u16,
+    /// Download and install new releases at startup (only while disconnected).
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -261,6 +296,10 @@ impl Default for Settings {
             kill_switch: false,
             autostart: false,
             language: "en".into(),
+            mode: Mode::Vpn,
+            games: Vec::new(),
+            proxy_port: 10808,
+            auto_update: false,
         }
     }
 }
