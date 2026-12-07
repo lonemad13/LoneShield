@@ -2,6 +2,8 @@
 
 [English](#english) · [فارسی](#فارسی)
 
+<p align="center"><img src="assets/loneshield-social-preview.jpg" alt="LoneShield — Your Freedom · Our Shield" width="100%"></p>
+
 ---
 
 ## English

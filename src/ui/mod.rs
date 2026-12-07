@@ -202,7 +202,7 @@ pub struct LoneShield {
 pub fn theme() -> Theme {
     Theme::dark()
         .with_base_color(BaseColor::Slate)
-        .with_accent(Color::hex(0x10b981))
+        .with_accent(Color::hex(0xb73dff))
         .with_radius(8.0)
 }
 

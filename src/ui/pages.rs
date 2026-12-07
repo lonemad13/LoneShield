@@ -93,9 +93,14 @@ impl LoneShield {
     // ---------------------------------------------------------------- sidebar
 
     pub(crate) fn sidebar(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        let logo = self.logo.as_ref();
         ui.column().w(232).h_fill().p(16).gap(4).bg_muted().children(|ui| {
             ui.row().gap(10).items_center().pb(18).pl(4).children(|ui| {
-                ui.icon(IconName::Navigation);
+                if let Some(logo) = logo {
+                    ui.image(logo).size(34.0, 34.0);
+                } else {
+                    ui.icon(IconName::ShieldCheck);
+                }
                 ui.heading("LoneShield");
             });
             ui.sidebar_label("Overview");
