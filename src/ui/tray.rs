@@ -1,0 +1,108 @@
+//! System tray. CPUI has no tray API: the icon comes from `tray-icon`, and clicks reach the app
+//! through a channel plus `Waker`, as the CPUI `App::update` documentation describes.
+
+use super::Snap;
+use cpui::Waker;
+use std::sync::mpsc::Sender;
+use tray_icon::menu::{CheckMenuItem, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+pub enum TrayMsg {
+    Show,
+    Toggle,
+    Profile(String),
+    Quit,
+}
+
+pub struct Tray {
+    icon: TrayIcon,
+}
+
+fn load_icon() -> Result<Icon, String> {
+    let bytes: &[u8] = include_bytes!("../../assets/tray.png");
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => buf.chunks(3).flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        other => return Err(format!("unsupported icon format {other:?}")),
+    };
+    Icon::from_rgba(rgba, info.width, info.height).map_err(|e| e.to_string())
+}
+
+impl Tray {
+    pub fn build(waker: Waker, tx: Sender<TrayMsg>) -> Result<Tray, String> {
+        let menu_tx = tx.clone();
+        let menu_waker = waker.clone();
+        MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            let id = event.id.0.as_str();
+            let msg = match id {
+                "show" => Some(TrayMsg::Show),
+                "toggle" => Some(TrayMsg::Toggle),
+                "quit" => Some(TrayMsg::Quit),
+                other => other.strip_prefix("profile:").map(|p| TrayMsg::Profile(p.to_string())),
+            };
+            if let Some(m) = msg {
+                let _ = menu_tx.send(m);
+                menu_waker.wake();
+            }
+        }));
+        TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                let _ = tx.send(TrayMsg::Show);
+                waker.wake();
+            }
+        }));
+
+        let icon = TrayIconBuilder::new()
+            .with_icon(load_icon()?)
+            .with_tooltip("RouteX")
+            .with_menu_on_left_click(false)
+            .build()
+            .map_err(|e| e.to_string())?;
+        Ok(Tray { icon })
+    }
+
+    /// Rebuilds the menu from the current servers and tunnel state.
+    pub fn refresh(&self, snap: &Snap) {
+        let running = snap.running();
+        let show = MenuItem::with_id("show", "Show RouteX", true, None);
+        let toggle = MenuItem::with_id("toggle", if running { "Disconnect" } else { "Connect" }, true, None);
+        let quit = MenuItem::with_id("quit", "Quit RouteX", true, None);
+        let separator = PredefinedMenuItem::separator();
+
+        let checks: Vec<CheckMenuItem> = snap
+            .profiles
+            .iter()
+            .map(|p| {
+                CheckMenuItem::with_id(
+                    format!("profile:{}", p.id),
+                    &p.name,
+                    !running,
+                    snap.active.as_deref() == Some(p.id.as_str()),
+                    None,
+                )
+            })
+            .collect();
+        let empty = MenuItem::with_id("none", "No servers yet", false, None);
+        let items: Vec<&dyn IsMenuItem> = if checks.is_empty() {
+            vec![&empty]
+        } else {
+            checks.iter().map(|c| c as &dyn IsMenuItem).collect()
+        };
+        let label = if running { "Server (disconnect to change)" } else { "Switch server" };
+        let Ok(servers) = Submenu::with_items(label, true, &items) else { return };
+        let Ok(menu) = Menu::with_items(&[&show, &toggle, &servers, &separator, &quit]) else { return };
+        let _ = self.icon.set_menu(Some(Box::new(menu)));
+        let tip = match snap.tunnel.state.as_str() {
+            "connected" => "RouteX: connected",
+            "starting" => "RouteX: connecting…",
+            "error" => "RouteX: error",
+            _ => "RouteX: disconnected",
+        };
+        let _ = self.icon.set_tooltip(Some(tip));
+    }
+}

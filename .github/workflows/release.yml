@@ -1,10 +1,9 @@
 name: Release
 
-# Pushing a tag such as v0.1.0 builds the installers and publishes them as a GitHub Release.
+# Pushing a tag such as v0.3.0 builds the installer and publishes it as a GitHub Release.
 on:
   push:
     tags: ["v*"]
-  workflow_dispatch:
 
 permissions:
   contents: write
@@ -14,40 +13,39 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-          cache: npm
-
       - uses: dtolnay/rust-toolchain@stable
-
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
 
       - name: Check version matches tag
-        run: node scripts/check-version.mjs
+        id: version
+        shell: pwsh
+        run: |
+          node scripts/check-version.mjs
+          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: Tests
+        run: cargo test --release
+
+      - name: Build
+        run: cargo build --release
 
       - name: Fetch sing-box core
         shell: pwsh
-        run: ./scripts/fetch-singbox.ps1
+        run: ./scripts/fetch-singbox.ps1 -Dest dist/bin
 
-      - name: Install dependencies
-        run: npm ci
+      - name: Build installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) { choco install nsis -y --no-progress }
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=${{ steps.version.outputs.version }}" installer/routex.nsi
 
-      - name: Rust tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Build and publish release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
         with:
-          tagName: v__VERSION__
-          releaseName: "RouteX v__VERSION__"
-          releaseBody: |
-            Windows installers for RouteX. Run as administrator (TUN mode needs it).
-            Windows installer: RouteX_x.y.z_x64-setup.exe (NSIS) or the .msi.
-          releaseDraft: false
-          prerelease: false
+          name: RouteX v${{ steps.version.outputs.version }}
+          body: |
+            Windows installer for RouteX. Run it and accept the administrator prompt (TUN mode needs it).
+            Your servers, rules and settings carry over from earlier versions.
+          files: dist/RouteX_${{ steps.version.outputs.version }}_x64-setup.exe
+          fail_on_unmatched_files: true
