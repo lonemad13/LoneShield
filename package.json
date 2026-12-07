@@ -1,7 +1,7 @@
 {
-  "name": "smartroute",
+  "name": "routex",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@heroui/react": "^3.2.8",
+    "@heroui/styles": "^3.2.8",
     "@tauri-apps/api": "^2.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

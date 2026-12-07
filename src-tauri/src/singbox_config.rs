@@ -9,7 +9,7 @@ use crate::model::{CustomRule, Profile, Protocol, RouteAction, RulePriority, Rul
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
 
-pub const TUN_NAME: &str = "SmartRoute";
+pub const TUN_NAME: &str = "RouteX";
 pub const PROXY_TAG: &str = "proxy";
 pub const DIRECT_TAG: &str = "direct";
 pub const DNS_DIRECT: &str = "dns-direct";
@@ -103,6 +103,7 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
 
     let route = json!({
         "auto_detect_interface": true,
+        "find_process": true,
         "default_domain_resolver": DNS_DIRECT,
         "rule_set": [
             { "type": "local", "tag": RULESET_GEOIP_IR, "format": "binary", "path": i.geoip_path },
@@ -127,6 +128,28 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
         }
     });
     Ok(config)
+}
+
+/// Minimal config used only to measure relay delay: one proxy outbound, no inbound and no TUN,
+/// so it needs no administrator rights. `auto_detect_interface` keeps its sockets on the physical
+/// NIC, which also makes the measurement valid while the main tunnel is running.
+pub fn build_test_config(profile: &Profile, clash_port: u16, clash_secret: &str, cache_path: &str) -> Result<Value, String> {
+    profile.validate()?;
+    Ok(json!({
+        "log": { "level": "error" },
+        "outbounds": [proxy_outbound(profile), { "type": "direct", "tag": DIRECT_TAG }],
+        "route": {
+            "auto_detect_interface": true,
+            "final": PROXY_TAG
+        },
+        "experimental": {
+            "cache_file": { "enabled": false, "path": cache_path },
+            "clash_api": {
+                "external_controller": format!("127.0.0.1:{clash_port}"),
+                "secret": clash_secret
+            }
+        }
+    }))
 }
 
 pub fn validate_settings(s: &Settings) -> Result<(), String> {
@@ -178,7 +201,7 @@ fn custom_rule_json(r: &CustomRule) -> Result<Value, String> {
     Ok(obj)
 }
 
-fn proxy_outbound(p: &Profile) -> Value {
+pub fn proxy_outbound(p: &Profile) -> Value {
     let mut o = Map::new();
     o.insert("tag".into(), json!(PROXY_TAG));
     o.insert("type".into(), json!(p.protocol.as_str()));

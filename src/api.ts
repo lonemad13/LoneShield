@@ -83,6 +83,14 @@ export interface DatasetStatus {
   previous: DatasetMeta | null;
   inUse: "active" | "previous" | null;
 }
+export interface AppUsage {
+  name: string;
+  route: "DIRECT" | "PROXY" | "MIXED";
+  up: number;
+  down: number;
+  direct: number;
+  proxy: number;
+}
 export interface TunnelStatus {
   state: "disconnected" | "starting" | "connected" | "stopping" | "error";
   profileId?: string | null;
@@ -100,6 +108,7 @@ export interface TunnelStatus {
   proxyUpload: number;
   proxyDownload: number;
   activeConnections: number;
+  apps: AppUsage[];
   datasetSource?: string | null;
 }
 export interface Snapshot {

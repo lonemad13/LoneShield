@@ -1,4 +1,4 @@
-//! SmartRoute backend: wires the modules together and owns the shared application context.
+//! RouteX backend: wires the modules together and owns the shared application context.
 
 pub mod commands;
 pub mod datasets;
@@ -18,7 +18,9 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use store::Store;
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, WindowEvent};
 use tunnel::Tunnel;
 
 pub struct Dirs {
@@ -71,25 +73,66 @@ async fn dataset_auto_update(ctx: Arc<AppCtx>, app: AppHandle) {
     }
 }
 
-/// Appends one timestamped line to `%APPDATA%\com.smartroute.desktop\startup.log`. Used before the
-/// Tauri runtime starts, so a failure at launch leaves a trace even in the no-console release build.
-pub fn startup_log(message: &str) {
-    let Ok(appdata) = std::env::var("APPDATA") else { return };
-    let dir = PathBuf::from(appdata).join("com.smartroute.desktop");
-    let _ = std::fs::create_dir_all(&dir);
-    use std::io::Write;
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("startup.log")) {
-        let _ = writeln!(f, "{} {}", model::now_ms(), message);
+fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
     }
 }
 
+/// Tray icon with Show / Connect-Disconnect / Quit. Closing the window only hides it; Quit is the
+/// only way to exit, and it tears down the tunnel first.
+fn build_tray(app: &AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "Show RouteX", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", "Connect / Disconnect", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit RouteX", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &toggle, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id("main-tray")
+        .tooltip("RouteX")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "toggle" => {
+                if let Some(ctx) = app.try_state::<Arc<AppCtx>>() {
+                    let ctx = ctx.inner().clone();
+                    let handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let state = ctx.tunnel.snapshot().state;
+                        if state == "connected" || state == "starting" {
+                            let _ = tunnel::disconnect(ctx, handle).await;
+                        } else {
+                            let _ = tunnel::connect(ctx, handle).await;
+                        }
+                    });
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
 pub fn run() {
-    startup_log("run(): building Tauri app");
     let app = tauri::Builder::default()
         .setup(|app| {
-            startup_log("setup(): start");
             let app_data = app.path().app_data_dir()?;
-            startup_log("setup(): app data dir resolved");
             let resource_dir = app.path().resource_dir().ok();
             let runtime = app_data.join("runtime");
             std::fs::create_dir_all(&runtime)?;
@@ -108,7 +151,7 @@ pub fn run() {
                 },
                 datasets: Datasets::new(app_data.join("datasets")),
                 http: reqwest::Client::builder()
-                    .user_agent("SmartRoute")
+                    .user_agent("RouteX")
                     .build()
                     .expect("HTTP client"),
             });
@@ -116,6 +159,7 @@ pub fn run() {
                 ctx.logs.push(logs::system(w, "error"));
             }
             app.manage(ctx.clone());
+            build_tray(app.handle())?;
 
             let handle = app.handle().clone();
             let c = ctx.clone();
@@ -124,6 +168,13 @@ pub fn run() {
                 dataset_auto_update(c, handle).await;
             });
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Close button and Alt+F4 hide the window to the tray instead of quitting.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_snapshot,
@@ -149,11 +200,10 @@ pub fn run() {
             commands::check_singbox,
         ])
         .build(tauri::generate_context!())
-        .expect("error while building SmartRoute");
+        .expect("error while building RouteX");
 
-    startup_log("Tauri app built; entering event loop");
     app.run(|app_handle, event| {
-        // Window closed or app quitting: restore the network before the process exits.
+        // Quit (tray or Alt+F4 after the window is hidden): restore the network before exit.
         if let RunEvent::Exit = event {
             if let Some(ctx) = app_handle.try_state::<Arc<AppCtx>>() {
                 let ctx = ctx.inner().clone();

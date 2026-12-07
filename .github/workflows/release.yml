@@ -45,9 +45,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tagName: v__VERSION__
-          releaseName: "SmartRoute v__VERSION__"
+          releaseName: "RouteX v__VERSION__"
           releaseBody: |
-            Windows installers for SmartRoute. Run as administrator (TUN mode needs it).
-            Windows installer: SmartRoute_x.y.z_x64-setup.exe (NSIS) or the .msi.
+            Windows installers for RouteX. Run as administrator (TUN mode needs it).
+            Windows installer: RouteX_x.y.z_x64-setup.exe (NSIS) or the .msi.
           releaseDraft: false
           prerelease: false

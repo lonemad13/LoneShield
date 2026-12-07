@@ -1,4 +1,4 @@
-# SmartRoute (RouteX)
+# RouteX
 
 [English](#english) · [فارسی](#فارسی)
 
@@ -6,8 +6,8 @@
 
 ## English
 
-**SmartRoute** is a Windows desktop proxy manager built on [sing-box](https://github.com/SagerNet/sing-box).
-You import V2Ray-style configurations (VLESS, VMess, Trojan, Shadowsocks), and SmartRoute runs a system-wide TUN tunnel that sends **Iranian destinations directly** and **everything else through your selected proxy**.
+**RouteX** is a Windows desktop proxy manager built on [sing-box](https://github.com/SagerNet/sing-box).
+You import V2Ray-style configurations (VLESS, VMess, Trojan, Shadowsocks), and RouteX runs a system-wide TUN tunnel that sends **Iranian destinations directly** and **everything else through your selected proxy**.
 
 > This project was vibe-coded with [Claude](https://claude.ai) (Claude Code). Review the code before relying on it for anything important.
 
@@ -33,12 +33,12 @@ You import V2Ray-style configurations (VLESS, VMess, Trojan, Shadowsocks), and S
 
 ### Install
 
-Download the latest `SmartRoute_<version>_x64-setup.exe` (or `.msi`) from the [Releases](https://github.com/Sajjadcnr/RouteX/releases) page. The installer includes the sing-box core.
+Download the latest `RouteX_<version>_x64-setup.exe` (or `.msi`) from the [Releases](https://github.com/Sajjadcnr/RouteX/releases) page. The installer includes the sing-box core.
 
 ### How routing works
 
 ```
-TUN adapter "SmartRoute"  →  sing-box
+TUN adapter "RouteX"  →  sing-box
   sniff domain → hijack DNS
   private IP            → direct
   Iranian domain (geosite-ir)   → direct
@@ -90,8 +90,8 @@ sing-box is licensed under GPL-3.0; its licence file is included in the installe
 
 ## فارسی
 
-**SmartRoute** یک مدیر پروکسی برای ویندوز است که روی [sing-box](https://github.com/SagerNet/sing-box) ساخته شده است.
-کانفیگ‌های V2Ray (VLESS، VMess، Trojan، Shadowsocks) را وارد می‌کنید و SmartRoute یک تونل TUN در سطح سیستم راه می‌اندازد که **مقصدهای ایرانی را مستقیم** و **بقیه را از طریق پروکسی انتخابی** می‌فرستد.
+**RouteX** یک مدیر پروکسی برای ویندوز است که روی [sing-box](https://github.com/SagerNet/sing-box) ساخته شده است.
+کانفیگ‌های V2Ray (VLESS، VMess، Trojan، Shadowsocks) را وارد می‌کنید و RouteX یک تونل TUN در سطح سیستم راه می‌اندازد که **مقصدهای ایرانی را مستقیم** و **بقیه را از طریق پروکسی انتخابی** می‌فرستد.
 
 > این پروژه با [Claude](https://claude.ai) (Claude Code) و به روش «وایب کدینگ» ساخته شده است. پیش از استفاده در کارهای مهم، کد را بررسی کنید.
 
@@ -117,12 +117,12 @@ sing-box is licensed under GPL-3.0; its licence file is included in the installe
 
 ### نصب
 
-آخرین فایل `SmartRoute_<version>_x64-setup.exe` (یا `.msi`) را از صفحه [Releases](https://github.com/Sajjadcnr/RouteX/releases) دانلود کنید. هسته sing-box داخل نصب‌کننده است.
+آخرین فایل `RouteX_<version>_x64-setup.exe` (یا `.msi`) را از صفحه [Releases](https://github.com/Sajjadcnr/RouteX/releases) دانلود کنید. هسته sing-box داخل نصب‌کننده است.
 
 ### نحوه مسیریابی
 
 ```
-آداپتور TUN با نام "SmartRoute"  →  sing-box
+آداپتور TUN با نام "RouteX"  →  sing-box
   تشخیص دامنه ← هدایت DNS
   آی‌پی خصوصی                  → direct
   دامنه ایرانی (geosite-ir)      → direct

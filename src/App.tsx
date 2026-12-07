@@ -67,7 +67,7 @@ export default function App() {
   if (!snap) {
     return (
       <div className="flex h-full items-center justify-center p-8 text-slate-300">
-        {loadError ? <Notice tone="error">Could not load SmartRoute: {loadError}</Notice> : "Loading…"}
+        {loadError ? <Notice tone="error">Could not load RouteX: {loadError}</Notice> : "Loading…"}
       </div>
     );
   }
@@ -77,12 +77,12 @@ export default function App() {
 
   return (
     <div className="flex h-full bg-slate-950 text-slate-100">
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800 bg-slate-950 p-4">
+      <aside className="flex w-64 shrink-0 flex-col border-r border-white/5 bg-slate-950/90 p-5">
         <div className="mb-6 flex items-center gap-2 px-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-500 font-bold text-slate-950">S</div>
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-emerald-600 font-black text-slate-950 shadow-lg shadow-emerald-900/40">R</div>
           <div>
-            <div className="text-sm font-semibold">SmartRoute</div>
-            <div className="text-xs text-slate-500">Smart proxy manager</div>
+            <div className="text-sm font-semibold">RouteX</div>
+            <div className="text-xs text-slate-500">Smart route manager</div>
           </div>
         </div>
         <nav className="flex flex-col gap-1">

@@ -264,45 +264,34 @@ pub async fn set_active_profile(ctx: Ctx<'_>, id: Option<String>) -> Result<(), 
     ctx.save().map_err(save_err)
 }
 
-/// Latency of one profile. While the tunnel runs, the only honest measurement is the one sing-box
-/// makes through the active outbound, so other profiles cannot be measured then.
+/// Relay delay of one profile through its own sing-box outbound (see `tunnel::relay_delay`).
+/// Works whether or not the tunnel is running.
 #[tauri::command]
 pub async fn test_profile(ctx: Ctx<'_>, id: String) -> Result<u64, String> {
     let ctx = ctx.inner().clone();
     let profile = ctx.data.lock().unwrap().profiles.iter().find(|p| p.id == id).cloned().ok_or("Profile not found")?;
-    let state = ctx.tunnel.snapshot();
-    let running = state.state == "connected";
-    if running && state.profile_id.as_deref() == Some(&profile.id) {
-        return state.latency_ms.ok_or_else(|| state.latency_error.unwrap_or_else(|| "Waiting for the first measurement".into()));
-    }
-    if running {
-        return Err("Disconnect to test other configurations; the tunnel carries all traffic".into());
-    }
-    tunnel::tcp_latency(&profile.server, profile.port).await
+    let settings = ctx.data.lock().unwrap().settings.clone();
+    let bin = tunnel::find_singbox(&ctx, &settings).ok_or("sing-box.exe was not found. Set its path in Settings.")?;
+    tunnel::relay_delay(&profile, &bin, &ctx.dirs.runtime).await
 }
 
+/// Relay delay of every profile. At most four sing-box test processes run at once.
 #[tauri::command]
 pub async fn test_all_profiles(ctx: Ctx<'_>) -> Result<Vec<LatencyResult>, String> {
     let ctx = ctx.inner().clone();
     let profiles = ctx.data.lock().unwrap().profiles.clone();
+    let settings = ctx.data.lock().unwrap().settings.clone();
+    let bin = tunnel::find_singbox(&ctx, &settings).ok_or("sing-box.exe was not found. Set its path in Settings.")?;
+    let gate = Arc::new(tokio::sync::Semaphore::new(4));
     let mut handles = Vec::with_capacity(profiles.len());
     for p in profiles {
         let c = ctx.clone();
+        let bin = bin.clone();
+        let gate = gate.clone();
         handles.push(tokio::spawn(async move {
+            let _permit = gate.acquire_owned().await.ok();
             let id = p.id.clone();
-            let res = {
-                let state = c.tunnel.snapshot();
-                if state.state == "connected" {
-                    if state.profile_id.as_deref() == Some(&id) {
-                        state.latency_ms.ok_or_else(|| "Waiting for the first measurement".to_string())
-                    } else {
-                        Err("Disconnect to test other configurations".to_string())
-                    }
-                } else {
-                    tunnel::tcp_latency(&p.server, p.port).await
-                }
-            };
-            match res {
+            match tunnel::relay_delay(&p, &bin, &c.dirs.runtime).await {
                 Ok(ms) => LatencyResult { profile_id: id, latency_ms: Some(ms), error: None },
                 Err(e) => LatencyResult { profile_id: id, latency_ms: None, error: Some(e) },
             }

@@ -4,7 +4,7 @@
 //!                                   └──── unexpected exit ──→ error
 //!
 //! Every connect runs `sing-box check` before the tunnel is started. Teardown removes only the
-//! routes that belong to the SmartRoute adapter and deletes the session and runtime config.
+//! routes that belong to the RouteX adapter and deletes the session and runtime config.
 
 use crate::datasets::Resolved;
 use crate::logs::{self, LogEntry};
@@ -50,6 +50,26 @@ pub struct TunnelStatus {
     pub proxy_download: u64,
     pub active_connections: usize,
     pub dataset_source: Option<String>,
+    /// Per-application usage, busiest first. Names come from the process executable.
+    pub apps: Vec<AppUsage>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUsage {
+    pub name: String,
+    /// "DIRECT" | "PROXY" | "MIXED": the route(s) its open connections use right now.
+    pub route: String,
+    pub up: u64,
+    pub down: u64,
+    pub direct: u32,
+    pub proxy: u32,
+}
+
+#[derive(Default)]
+struct AppAcc {
+    up: u64,
+    down: u64,
 }
 
 pub struct Tunnel {
@@ -182,7 +202,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         }
     }
     if !netwin::is_elevated() {
-        let msg = "SmartRoute must run as administrator to create the TUN adapter. Restart it and accept the UAC prompt.";
+        let msg = "RouteX must run as administrator to create the TUN adapter. Restart it and accept the UAC prompt.";
         ctx.tunnel.set_state(|s| {
             s.state = "error".into();
             s.error = Some(msg.into());
@@ -361,7 +381,7 @@ pub async fn disconnect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus
     Ok(ctx.tunnel.snapshot())
 }
 
-/// Stops sing-box (optionally), removes SmartRoute-adapter routes, and deletes session files.
+/// Stops sing-box (optionally), removes RouteX-adapter routes, and deletes session files.
 async fn teardown(ctx: &Arc<AppCtx>, kill: bool) {
     if kill {
         if let Some(mut child) = ctx.tunnel.child.lock().await.take() {
@@ -493,6 +513,21 @@ where
     });
 }
 
+/// Executable name of the process that opened a connection (sing-box `find_process`), or "Unknown".
+fn app_name(meta: Option<&serde_json::Value>) -> String {
+    let path = meta
+        .and_then(|m| m.get("processPath"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("");
+    if path.is_empty() {
+        return "Unknown".into();
+    }
+    Path::new(path)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Unknown".into())
+}
+
 #[derive(Default)]
 struct ConnTrack {
     route: String,
@@ -515,6 +550,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
     let mut direct = (0u64, 0u64);
     let mut proxied = (0u64, 0u64);
     let mut ticks: u64 = 0;
+    let mut apps: HashMap<String, AppAcc> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -579,6 +615,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
         let empty = Vec::new();
         let conns = v.get("connections").and_then(|c| c.as_array()).unwrap_or(&empty);
         let mut seen: Vec<String> = Vec::with_capacity(conns.len());
+        let mut open_counts: HashMap<String, (u32, u32)> = HashMap::new();
         for c in conns {
             let id = c.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
             if id.is_empty() {
@@ -632,6 +669,16 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                 proxied.0 += du;
                 proxied.1 += dd;
             }
+            let app = app_name(meta);
+            let acc = apps.entry(app.clone()).or_default();
+            acc.up += du;
+            acc.down += dd;
+            let counts = open_counts.entry(app).or_insert((0, 0));
+            if is_direct {
+                counts.0 += 1;
+            } else {
+                counts.1 += 1;
+            }
             seen.push(id);
         }
 
@@ -667,6 +714,28 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
             });
         }
 
+        let mut app_list: Vec<AppUsage> = apps
+            .iter()
+            .map(|(name, acc)| {
+                let (direct_n, proxy_n) = open_counts.get(name).copied().unwrap_or((0, 0));
+                let route = match (direct_n > 0, proxy_n > 0) {
+                    (true, true) => "MIXED",
+                    (true, false) => "DIRECT",
+                    _ => "PROXY",
+                };
+                AppUsage {
+                    name: name.clone(),
+                    route: route.into(),
+                    up: acc.up,
+                    down: acc.down,
+                    direct: direct_n,
+                    proxy: proxy_n,
+                }
+            })
+            .collect();
+        app_list.sort_by(|a, b| (b.up + b.down).cmp(&(a.up + a.down)));
+        app_list.truncate(30);
+
         ctx.tunnel.set_state(|s| {
             s.upload_speed = speed_up;
             s.download_speed = speed_down;
@@ -677,25 +746,76 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
             s.proxy_upload = proxied.0;
             s.proxy_download = proxied.1;
             s.active_connections = tracks.len();
+            s.apps = app_list;
         });
         emit_status(&app, &ctx);
         emit_logs(&app);
     }
 }
 
-/// Measures a TCP connect to the profile's server (no tunnel involved). Only valid while the
-/// tunnel is down: while it is up, traffic from this process would also go through the tunnel.
-pub async fn tcp_latency(host: &str, port: u16) -> Result<u64, String> {
-    let target = (host.to_string(), port);
-    let start = Instant::now();
-    let fut = async {
-        let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host(target).await?.collect();
-        let addr = addrs.into_iter().next().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no address"))?;
-        tokio::net::TcpStream::connect(addr).await
-    };
-    match tokio::time::timeout(Duration::from_secs(5), fut).await {
-        Ok(Ok(_)) => Ok(start.elapsed().as_millis() as u64),
-        Ok(Err(e)) => Err(format!("Connection failed: {}", e.kind())),
-        Err(_) => Err("Timed out after 5 seconds".into()),
+/// Relay delay of one profile: a short-lived sing-box with only that proxy outbound is started,
+/// and its Clash API measures a real request through the proxy (the same test the tunnel uses).
+/// It has no TUN and no inbound, so it needs no administrator rights and does not touch routes.
+pub async fn relay_delay(profile: &Profile, bin: &Path, runtime: &Path) -> Result<u64, String> {
+    let dir = runtime.join("tests");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create test folder: {e}"))?;
+    let port = free_local_port()?;
+    let secret = random_secret();
+    let path = dir.join(format!("relay-{}.json", profile.id));
+    let config = crate::singbox_config::build_test_config(profile, port, &secret, &path_str(&dir.join("unused.db")))?;
+    let body = serde_json::to_vec_pretty(&config).map_err(|e| e.to_string())?;
+    std::fs::write(&path, body).map_err(|e| format!("Cannot write test config: {e}"))?;
+
+    let result = relay_delay_run(&path, &dir, bin, port, &secret, profile).await;
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+async fn relay_delay_run(path: &Path, dir: &Path, bin: &Path, port: u16, secret: &str, profile: &Profile) -> Result<u64, String> {
+    // Validate first, so a broken profile reports sing-box's own message.
+    let mut check = Command::new(bin);
+    check.arg("check").arg("-c").arg(path).stdin(Stdio::null());
+    check.creation_flags(CREATE_NO_WINDOW);
+    let out = tokio::time::timeout(Duration::from_secs(20), check.output())
+        .await
+        .map_err(|_| "sing-box check timed out".to_string())?
+        .map_err(|e| format!("Could not run sing-box: {e}"))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let detail = stderr.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("unknown error");
+        return Err(redact_with(detail, &collect_secrets(profile, secret)));
     }
+
+    let mut cmd = Command::new(bin);
+    cmd.arg("run").arg("-c").arg(path).arg("-D").arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let mut child = cmd.spawn().map_err(|e| format!("Could not start sing-box: {e}"))?;
+
+    let client = local_client();
+    let mut ready = false;
+    for _ in 0..40 {
+        if child.try_wait().ok().flatten().is_some() {
+            break;
+        }
+        if clash_get(&client, port, secret, "/version").await.is_ok() {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+    let result = if !ready {
+        Err("The relay test did not start".to_string())
+    } else {
+        let path = format!("/proxies/{}/delay?url={}&timeout=5000", crate::singbox_config::PROXY_TAG, LATENCY_URL);
+        match clash_get(&client, port, secret, &path).await {
+            Ok(v) => v
+                .get("delay")
+                .and_then(|d| d.as_u64())
+                .ok_or_else(|| "No delay in the answer".to_string()),
+            Err(_) => Err("No response through the proxy (timeout)".to_string()),
+        }
+    };
+    let _ = child.start_kill();
+    let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+    result
 }

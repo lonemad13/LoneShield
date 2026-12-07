@@ -80,7 +80,7 @@ export function Profiles({ snap, reload, toast }: PageProps) {
       <Card
         title={`Configurations (${snap.profiles.length})`}
         actions={
-          <Button onClick={testAll} disabled={busy || snap.profiles.length === 0}>Test all</Button>
+          <Button onClick={testAll} disabled={busy || snap.profiles.length === 0}>{busy ? "Measuring…" : "Test relay delay"}</Button>
         }
       >
         {snap.profiles.length === 0 ? (
@@ -94,7 +94,7 @@ export function Profiles({ snap, reload, toast }: PageProps) {
                 <th>Protocol</th>
                 <th>Server</th>
                 <th>Transport</th>
-                <th>Latency</th>
+                <th>Relay delay</th>
                 <th className="text-right">Actions</th>
               </tr>
             </thead>
@@ -110,7 +110,7 @@ export function Profiles({ snap, reload, toast }: PageProps) {
                         name="active"
                         checked={isActive}
                         disabled={running}
-                        title={running ? "Disconnect to switch" : "Use this configuration"}
+                        
                         onChange={() => run(() => api.setActiveProfile(p.id), `Active: ${p.name}`)}
                       />
                     </td>
@@ -126,7 +126,7 @@ export function Profiles({ snap, reload, toast }: PageProps) {
                     </td>
                     <td className="text-right">
                       <div className="flex justify-end gap-1">
-                        <Button variant="ghost" onClick={() => testOne(p.id)}>Test</Button>
+                        <Button variant="ghost" onClick={() => testOne(p.id)}>Relay delay</Button>
                         <Button variant="ghost" onClick={() => setEditing(p)} disabled={running && isActive}>Edit</Button>
                         <Button
                           variant="ghost"

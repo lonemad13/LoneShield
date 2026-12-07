@@ -1,11 +1,11 @@
-# SmartRoute – Architecture
+# RouteX – Architecture
 
 ## 1. Goal
 A Windows desktop app (Tauri 2 + React/TypeScript UI, Rust backend) that imports V2Ray-style
 proxy configurations and runs **sing-box** as a system-wide TUN tunnel. Iranian destinations
 (domains and IP ranges) go DIRECT; everything else goes through the selected proxy.
 
-sing-box does the packet work (TUN, TCP/UDP, protocols). SmartRoute never implements a proxy
+sing-box does the packet work (TUN, TCP/UDP, protocols). RouteX never implements a proxy
 protocol itself; it parses links, generates a sing-box config, runs and supervises the core,
 and reads its state back through the sing-box Clash-compatible API.
 
@@ -21,7 +21,7 @@ and reads its state back through the sing-box Clash-compatible API.
 | `singbox/process.rs` | Spawns `sing-box run`, pipes stdout/stderr to the log service, kills on disconnect. |
 | `dns` (inside config) | DNS server set and DNS rules generated in `config.rs`. |
 | `datasets.rs` | Downloads MetaCubeX Iranian rule-sets to a staging dir, validates, promotes to `active`, keeps `previous` as fallback, records metadata. |
-| `netwin.rs` | Windows integration: admin check, removal of routes that belong to the SmartRoute adapter only, orphan-process recovery. |
+| `netwin.rs` | Windows integration: admin check, removal of routes that belong to the RouteX adapter only, orphan-process recovery. |
 | `tunnel.rs` | State machine: `Disconnected → Starting → Connected → Stopping`, owns the sing-box process and the Clash-API poller. |
 | `monitor.rs` | Polls `/connections` every second: speeds, totals (direct / proxy), per-connection log entries. |
 | `logs.rs` | Bounded ring buffer of log entries with filter by route; emits `log` events. |
@@ -34,7 +34,7 @@ Tauri command; there are no mock data paths.
 ## 3. Networking flow
 
 ```
-App ──(TUN adapter "SmartRoute", 172.19.0.1/30, fdfe:dcba:9876::1/126)
+App ──(TUN adapter "RouteX", 172.19.0.1/30, fdfe:dcba:9876::1/126)
  │
  ├─ sing-box inbound tun-in (auto_route, strict_route, stack=mixed)
  │     │
@@ -123,20 +123,20 @@ order is the evaluation order and is shown in the UI. The final outbound is alwa
 ## 8. Windows integration
 - **Administrator:** TUN needs admin. The app manifest requests `requireAdministrator`, so Windows
   prompts UAC at launch. `netwin` also reports elevation status in the UI.
-- **Routes:** sing-box `auto_route` adds routes that point at the `SmartRoute` adapter and removes
-  them on clean exit. After an unclean exit SmartRoute removes only routes whose interface is the
-  `SmartRoute` adapter, and only after confirming no sing-box process from this session is alive.
+- **Routes:** sing-box `auto_route` adds routes that point at the `RouteX` adapter and removes
+  them on clean exit. After an unclean exit RouteX removes only routes whose interface is the
+  `RouteX` adapter, and only after confirming no sing-box process from this session is alive.
 - **Recovery:** `session.json` records the sing-box PID and start time while connected. On startup,
   a leftover session causes the orphaned process to be killed and the adapter routes to be removed.
 - **Not modified:** the physical adapters, default routes, the system DNS settings and the
-  firewall are never changed by SmartRoute.
+  firewall are never changed by RouteX.
 
 ## 9. Windows-specific limitations
 - Wintun driver is required; sing-box ships `wintun.dll` next to the binary. The installer places it.
 - TUN and route changes require admin; the app cannot run unelevated in TUN mode.
 - Windows does not give a single cross-process "network changed" signal to a user app, so
   network switches (Wi-Fi ↔ Ethernet) are handled by sing-box's `auto_detect_interface`, not by
-  SmartRoute.
+  RouteX.
 - IPv6 leak protection depends on the adapter having an IPv6 address; with `ipv6: false` the TUN
   is created IPv4-only and the DNS strategy is `ipv4_only`.
 - No kill-switch in this build. A Windows kill-switch needs the global firewall outbound policy to
