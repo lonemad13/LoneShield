@@ -590,13 +590,33 @@ pub async fn run(ctx: &Arc<AppCtx>, only: Option<&[&str]>, progress: Arc<Progres
         };
         let c = match direct.parse::<IpAddr>() {
             Err(_) => na("dns.direct", Dns, "Direct resolver", "The direct resolver is not an IP address"),
+            // While the tunnel runs, sing-box's strict route blocks DNS that does not go through
+            // it (leak protection), so a query straight to the resolver always times out. Test the
+            // real path instead: an Iranian name through RouteX's DNS, which sends it to the direct
+            // resolver.
+            Ok(_) if tun_up => {
+                let t = Instant::now();
+                let r = tokio::time::timeout(Duration::from_secs(6), tokio::net::lookup_host(("ganj.irandoc.ac.ir", 443))).await;
+                let took = ms(t);
+                match r {
+                    Ok(Ok(addrs)) => {
+                        let ips: Vec<String> = addrs.map(|a| a.ip().to_string()).collect();
+                        if ips.is_empty() {
+                            check("dns.direct", Dns, "Direct resolver", Status::Failed, "No address for an Iranian site", "Iranian sites whose DNS answers only Iranian resolvers cannot be found while connected.", "ganj.irandoc.ac.ir: empty answer through RouteX", None)
+                        } else {
+                            check("dns.direct", Dns, "Direct resolver", if took > 1500 { Status::Warning } else { Status::Passed }, format!("Iranian sites resolve in {took} ms"), "Names of Iranian sites are found through the direct resolver.", format!("ganj.irandoc.ac.ir → {} (asked through RouteX's DNS)", ips.join(", ")), Some(took))
+                        }
+                    }
+                    _ => check("dns.direct", Dns, "Direct resolver", Status::Failed, "Iranian sites cannot be resolved", "The resolver RouteX uses for Iranian sites does not answer, so some of them do not open while connected.", format!("ganj.irandoc.ac.ir: no answer through RouteX's DNS after {took} ms"), None),
+                }
+            }
             Ok(server) => {
                 let t = Instant::now();
                 // A name whose own DNS servers answer only Iranian resolvers: it fails on a
                 // resolver outside Iran even when popular Iranian names still work.
                 let r = udp_dns(server, "ganj.irandoc.ac.ir").await;
                 let took = ms(t);
-                let note = if tun_up { " (while connected, port-53 traffic is answered by RouteX's DNS module)" } else { "" };
+                let note = "";
                 match r {
                     Ok((0, ips)) if !ips.is_empty() => check("dns.direct", Dns, "Direct resolver", if took > 1000 { Status::Warning } else { Status::Passed }, format!("{server} answered in {took} ms"), "The resolver used for Iranian sites answers.", format!("A ganj.irandoc.ac.ir → {}{note}", ips.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")), Some(took)),
                     Ok((code, _)) => check("dns.direct", Dns, "Direct resolver", Status::Warning, format!("{server} answered without an address (code {code})"), "The direct resolver cannot resolve an Iranian site whose DNS answers only Iranian resolvers; it is probably outside Iran. Use auto.", format!("rcode {code}{note}"), Some(took)),
