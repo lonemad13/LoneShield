@@ -1443,10 +1443,10 @@ impl RouteX {
             // DNS
             panel(ui).children(|ui| {
                 card_title(ui, "DNS", None);
-                hint(ui, "Iranian domains use the direct resolver. Other domains use the proxy resolver through the tunnel. Resolvers must be IP addresses.");
+                hint(ui, "Iranian domains use the direct resolver; \"auto\" uses your network's own DNS (router or ISP), which can resolve every Iranian site. Other domains use the proxy resolver through the tunnel. Otherwise resolvers must be IP addresses.");
                 ui.row().w_fill().gap(12).children(|ui| {
                     field_w(ui, None, "Direct resolver", |ui| {
-                        ui.text_input(&mut draft.direct_dns).w_fill();
+                        ui.text_input(&mut draft.direct_dns).placeholder("auto").w_fill();
                     });
                     field_w(ui, None, "Proxy resolver", |ui| {
                         ui.text_input(&mut draft.proxy_dns).w_fill();

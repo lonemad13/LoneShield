@@ -194,6 +194,31 @@ fn log_system(app: &AppHandle, ctx: &AppCtx, message: impl Into<String>, status:
     emit_logs(app);
 }
 
+/// The resolver for Iranian names when the setting is "auto": the DNS server Windows uses on the
+/// adapter that carries the default route (the router or the ISP, inside Iran). An address
+/// outside the private ranges is used only if it is not a known foreign public resolver; anything
+/// else falls back to Iran's national resolver. Returns the address and where it came from.
+pub fn resolve_direct_dns() -> (String, &'static str) {
+    const FOREIGN: [&str; 8] = ["1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4", "9.9.9.9", "149.112.112.112", "223.5.5.5", "223.6.6.6"];
+    let script = format!(
+        "$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Where-Object {{ $_.InterfaceAlias -ne '{TUN_NAME}' }} | Sort-Object {{ $_.RouteMetric + $_.InterfaceMetric }} | Select-Object -First 1;          if ($r) {{ (Get-DnsClientServerAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses -join ',' }}"
+    );
+    let found = crate::system::run_ps(&script).unwrap_or_default();
+    for candidate in found.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        let Ok(ip) = candidate.parse::<std::net::Ipv4Addr>() else { continue };
+        if ip.is_loopback() || ip.is_unspecified() || ip.octets()[0..3] == [172, 19, 0] {
+            continue;
+        }
+        if ip.is_private() {
+            return (ip.to_string(), "your router");
+        }
+        if !FOREIGN.contains(&candidate) {
+            return (ip.to_string(), "your network's DNS");
+        }
+    }
+    (crate::model::FALLBACK_DIRECT_DNS.to_string(), "Iran's national resolver")
+}
+
 /// Locates sing-box.exe: the configured path, then the app-data copy, then the bundled copy.
 pub fn find_singbox(ctx: &AppCtx, settings: &Settings) -> Option<PathBuf> {
     let mut candidates = Vec::new();
@@ -260,7 +285,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         return Err(msg.into());
     }
 
-    let (profile, settings, rules) = {
+    let (profile, mut settings, rules) = {
         let d = ctx.data.lock().unwrap();
         let profile = d
             .active_profile_id
@@ -316,6 +341,12 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     log_system(&app, &ctx, format!("Starting tunnel via \"{}\"", profile.name), "info");
     if resolved.source == "previous" {
         log_system(&app, &ctx, "Active rule-set is invalid; using the previous known-good rule-set", "info");
+    }
+
+    if settings.direct_dns.trim() == crate::model::AUTO_DNS {
+        let (ip, source) = tokio::task::spawn_blocking(resolve_direct_dns).await.unwrap_or_else(|_| (crate::model::FALLBACK_DIRECT_DNS.to_string(), "Iran's national resolver"));
+        log_system(&app, &ctx, format!("Iranian sites resolve through {ip} ({source})"), "info");
+        settings.direct_dns = ip;
     }
 
     let port = free_local_port().map_err(|e| fail(&ctx, &app, e))?;

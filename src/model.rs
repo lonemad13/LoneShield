@@ -247,6 +247,14 @@ pub enum DnsProxyType {
     Tls,
 }
 
+/// `Settings::direct_dns` value that means "the network's own DNS".
+pub const AUTO_DNS: &str = "auto";
+/// The default before 0.4.4. It is a resolver outside Iran: Iranian authoritative servers that
+/// answer only Iranian resolvers give it SERVFAIL, so those sites did not open.
+pub const OLD_DEFAULT_DIRECT_DNS: &str = "223.5.5.5";
+/// Used when "auto" finds no usable network DNS: Iran's national resolver (TCI).
+pub const FALLBACK_DIRECT_DNS: &str = "217.218.155.155";
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 #[serde(default)]
@@ -254,7 +262,9 @@ pub struct Settings {
     /// Absolute path to sing-box.exe. Empty means the app-data default location.
     #[serde(default)]
     pub singbox_path: String,
-    /// IP of the resolver used for Iranian domains (reached on the physical NIC).
+    /// Resolver for Iranian domains (reached on the physical NIC): an IP address, or "auto" for
+    /// the network's own DNS (router or ISP), which is inside Iran and can resolve names whose
+    /// DNS servers answer only Iranian resolvers.
     pub direct_dns: String,
     /// IP of the resolver used for all other domains (reached through the proxy).
     pub proxy_dns: String,
@@ -400,7 +410,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             singbox_path: String::new(),
-            direct_dns: "223.5.5.5".into(),
+            direct_dns: AUTO_DNS.into(),
             proxy_dns: "1.1.1.1".into(),
             proxy_dns_type: DnsProxyType::Tls,
             ipv6: false,

@@ -528,8 +528,8 @@ pub async fn run(ctx: &Arc<AppCtx>, only: Option<&[&str]>, progress: Arc<Progres
     // -------------------------------------------------- DNS
     if run.wants("dns.config") {
         let mut problems = Vec::new();
-        if settings.direct_dns.parse::<IpAddr>().is_err() {
-            problems.push("direct resolver is not an IP address");
+        if settings.direct_dns.trim() != crate::model::AUTO_DNS && settings.direct_dns.parse::<IpAddr>().is_err() {
+            problems.push("direct resolver is neither an IP address nor auto");
         }
         if settings.proxy_dns.parse::<IpAddr>().is_err() {
             problems.push("proxy resolver is not an IP address");
@@ -583,16 +583,23 @@ pub async fn run(ctx: &Arc<AppCtx>, only: Option<&[&str]>, progress: Arc<Progres
     }
     if run.wants("dns.direct") {
         progress.step("Asking the direct resolver");
-        let c = match settings.direct_dns.parse::<IpAddr>() {
+        let direct = if settings.direct_dns.trim() == crate::model::AUTO_DNS {
+            tokio::task::spawn_blocking(crate::tunnel::resolve_direct_dns).await.map(|(ip, _)| ip).unwrap_or_default()
+        } else {
+            settings.direct_dns.clone()
+        };
+        let c = match direct.parse::<IpAddr>() {
             Err(_) => na("dns.direct", Dns, "Direct resolver", "The direct resolver is not an IP address"),
             Ok(server) => {
                 let t = Instant::now();
-                let r = udp_dns(server, "www.aparat.com").await;
+                // A name whose own DNS servers answer only Iranian resolvers: it fails on a
+                // resolver outside Iran even when popular Iranian names still work.
+                let r = udp_dns(server, "ganj.irandoc.ac.ir").await;
                 let took = ms(t);
                 let note = if tun_up { " (while connected, port-53 traffic is answered by RouteX's DNS module)" } else { "" };
                 match r {
-                    Ok((0, ips)) if !ips.is_empty() => check("dns.direct", Dns, "Direct resolver", if took > 1000 { Status::Warning } else { Status::Passed }, format!("{server} answered in {took} ms"), "The resolver used for Iranian sites answers.", format!("A www.aparat.com → {}{note}", ips.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")), Some(took)),
-                    Ok((code, _)) => check("dns.direct", Dns, "Direct resolver", Status::Warning, format!("{server} answered without an address (code {code})"), "The direct resolver answers but gave no address for a test name.", format!("rcode {code}{note}"), Some(took)),
+                    Ok((0, ips)) if !ips.is_empty() => check("dns.direct", Dns, "Direct resolver", if took > 1000 { Status::Warning } else { Status::Passed }, format!("{server} answered in {took} ms"), "The resolver used for Iranian sites answers.", format!("A ganj.irandoc.ac.ir → {}{note}", ips.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(", ")), Some(took)),
+                    Ok((code, _)) => check("dns.direct", Dns, "Direct resolver", Status::Warning, format!("{server} answered without an address (code {code})"), "The direct resolver cannot resolve an Iranian site whose DNS answers only Iranian resolvers; it is probably outside Iran. Use auto.", format!("rcode {code}{note}"), Some(took)),
                     Err(e) => check("dns.direct", Dns, "Direct resolver", Status::Failed, format!("{server} did not answer"), "The resolver RouteX uses for Iranian sites does not answer, so they may not open while connected.", format!("{e}{note}"), None),
                 }
             }
