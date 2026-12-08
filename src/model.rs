@@ -198,6 +198,187 @@ pub struct CustomRule {
     /// When set, the rule only applies to this program (exe name), e.g. one site in a browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// For a Proxy rule: which server carries it. `None` is the active (default) server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub via: Option<Via>,
+}
+
+/// The server a Proxy rule uses.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case", tag = "type", content = "id")]
+pub enum Via {
+    /// One server (`Profile::id`).
+    Server(String),
+    /// A server group (`ServerGroup::id`): failover, automatic or fixed, as the group says.
+    Group(String),
+    /// Automatic selection among all servers, by measured quality.
+    Auto,
+}
+
+/// How a group picks its active member.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupStrategy {
+    /// The first healthy member in priority order; back to a higher one once it is healthy again.
+    #[default]
+    Failover,
+    /// The member with the best measured quality, switching only for a clear, lasting gain.
+    Auto,
+    /// Always the preferred member.
+    Fixed,
+}
+
+impl GroupStrategy {
+    pub fn label(self) -> &'static str {
+        match self {
+            GroupStrategy::Failover => "Failover",
+            GroupStrategy::Auto => "Automatic",
+            GroupStrategy::Fixed => "Fixed",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerGroup {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    /// Server ids, highest priority first.
+    pub members: Vec<String>,
+    #[serde(default)]
+    pub strategy: GroupStrategy,
+    /// Used first (and always, with Fixed). Defaults to the first member.
+    #[serde(default)]
+    pub preferred: Option<String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Seconds between health checks of the members while connected.
+    #[serde(default = "default_check_secs")]
+    pub check_secs: u32,
+    /// Failed checks in a row before the active member is left.
+    #[serde(default = "default_fail_threshold")]
+    pub fail_threshold: u32,
+    /// Good checks in a row before switching back to a higher-priority member.
+    #[serde(default = "default_recover_threshold")]
+    pub recover_threshold: u32,
+}
+
+fn default_check_secs() -> u32 {
+    60
+}
+fn default_fail_threshold() -> u32 {
+    3
+}
+fn default_recover_threshold() -> u32 {
+    3
+}
+
+/// A collection of rules installed as one unit.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RulePack {
+    /// Unique, stable identifier, e.g. "routex.development".
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub version: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub created: Option<String>,
+    #[serde(default)]
+    pub updated: Option<String>,
+    pub rules: Vec<CustomRule>,
+    #[serde(default)]
+    pub dependencies: Vec<String>,
+    /// Local choices, never part of a shared file.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Which server carries this pack's Proxy rules (local choice).
+    #[serde(default)]
+    pub via: Option<Via>,
+    /// Where updates come from: a source id, or "builtin".
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The version before the last update, for rollback.
+    #[serde(default)]
+    pub previous: Option<Box<RulePack>>,
+    #[serde(default)]
+    pub installed_at: u64,
+}
+
+/// A trusted place to get rule packs: an HTTPS URL of an index file.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PackSource {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub last_refreshed: Option<u64>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[serde(default)]
+pub struct AnalyticsSettings {
+    pub enabled: bool,
+    /// Days of daily per-app history kept.
+    pub retention_days: u32,
+    /// Notify when one app uses more than this many MB in a day (0 = off).
+    pub app_daily_mb: u64,
+    /// Notify when all traffic in a day exceeds this many MB (0 = off).
+    pub total_daily_mb: u64,
+    /// Notify when an app suddenly uses far more bandwidth than usual.
+    pub spike_alerts: bool,
+}
+
+impl Default for AnalyticsSettings {
+    fn default() -> Self {
+        AnalyticsSettings { enabled: true, retention_days: 30, app_daily_mb: 0, total_daily_mb: 0, spike_alerts: false }
+    }
+}
+
+/// An upload limit for one program, enforced by a Windows QoS policy.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BandwidthLimit {
+    /// Exe name, e.g. "chrome.exe".
+    pub program: String,
+    /// Kilobits per second.
+    pub upload_kbps: u32,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+#[serde(default)]
+pub struct BackupSettings {
+    pub auto: bool,
+    /// Days between automatic backups.
+    pub every_days: u32,
+    /// Automatic backups kept; older ones are deleted.
+    pub keep: u32,
+    /// Folder for automatic backups (empty: "RouteX Backups" in Documents).
+    pub folder: String,
+    /// Also back up before a restore, a rule pack update or deleting a profile.
+    pub before_changes: bool,
+    /// The key derived from the backup password, protected with DPAPI (base64). The password
+    /// itself is never stored.
+    pub key: Option<String>,
+    /// Salt the key was derived with (base64).
+    pub salt: Option<String>,
+    pub last_auto: Option<u64>,
 }
 
 fn default_true() -> bool {
@@ -303,6 +484,13 @@ pub struct Settings {
     pub auto_reconnect: bool,
     /// Live Network Map: show only the registrable part of destination names.
     pub mask_destinations: bool,
+    pub analytics: AnalyticsSettings,
+    pub bandwidth_limits: Vec<BandwidthLimit>,
+    pub backup: BackupSettings,
+    /// Sidebar sections left open.
+    pub nav_open: Vec<String>,
+    /// Pages pinned at the top of the sidebar.
+    pub nav_pins: Vec<String>,
 }
 
 /// What a quick action, hotkey or tray entry does.
@@ -376,11 +564,12 @@ pub struct Notifications {
     pub profile_switched: bool,
     pub server_changed: bool,
     pub recovery: bool,
+    pub usage: bool,
 }
 
 impl Default for Notifications {
     fn default() -> Self {
-        Notifications { connected: true, interrupted: true, profile_switched: true, server_changed: true, recovery: true }
+        Notifications { connected: true, interrupted: true, profile_switched: true, server_changed: true, recovery: true, usage: true }
     }
 }
 
@@ -433,6 +622,11 @@ impl Default for Settings {
             auto_switch_server: false,
             auto_reconnect: false,
             mask_destinations: false,
+            analytics: AnalyticsSettings::default(),
+            bandwidth_limits: Vec::new(),
+            backup: BackupSettings { every_days: 7, keep: 5, before_changes: true, ..Default::default() },
+            nav_open: ["connection", "routing", "monitoring", "health", "app"].iter().map(|s| s.to_string()).collect(),
+            nav_pins: Vec::new(),
         }
     }
 }
@@ -504,6 +698,9 @@ pub struct UsageProfile {
     pub auto_switch_server: bool,
     #[serde(default)]
     pub auto_reconnect: bool,
+    /// Rule packs enabled in this profile (`None`: profiles made before packs existed).
+    #[serde(default)]
+    pub enabled_packs: Option<Vec<String>>,
     #[serde(default)]
     pub created_at: u64,
     #[serde(default)]
@@ -570,6 +767,42 @@ pub struct Persisted {
     /// Servers connected through most recently, newest first (ids, at most eight).
     #[serde(default)]
     pub recent_servers: Vec<String>,
+    #[serde(default)]
+    pub server_groups: Vec<ServerGroup>,
+    #[serde(default)]
+    pub rule_packs: Vec<RulePack>,
+    #[serde(default)]
+    pub pack_sources: Vec<PackSource>,
+}
+
+impl Persisted {
+    /// The rules the routing engine uses: your own rules, then the rules of enabled packs in
+    /// install order, each pack's Proxy rules carried by the server the pack was set to use.
+    /// A rule exactly equal to an earlier one is left out.
+    pub fn effective_rules(&self) -> Vec<(CustomRule, RuleOrigin)> {
+        let mut out: Vec<(CustomRule, RuleOrigin)> = self.rules.iter().cloned().map(|r| (r, RuleOrigin::User)).collect();
+        for pack in self.rule_packs.iter().filter(|p| p.enabled) {
+            for r in &pack.rules {
+                let mut r = r.clone();
+                if r.action == RouteAction::Proxy && r.via.is_none() {
+                    r.via = pack.via.clone();
+                }
+                let dup = out.iter().any(|(x, _)| x.kind == r.kind && x.value.eq_ignore_ascii_case(&r.value) && x.program == r.program && x.action == r.action && x.via == r.via && x.enabled == r.enabled);
+                if !dup {
+                    out.push((r, RuleOrigin::Pack(pack.id.clone(), pack.name.clone())));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Where an engine rule came from, for explanations.
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub enum RuleOrigin {
+    User,
+    /// Pack id and name.
+    Pack(String, String),
 }
 
 pub fn now_ms() -> u64 {

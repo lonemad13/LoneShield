@@ -541,6 +541,11 @@ impl RouteX {
                                 tag(ui, &format!("{} open", d.open), if d.open > 0 { GREEN } else { TEXT_MUTED });
                             });
                             hint(ui, format_args!("Used by {} · ↑ {} ↓ {}", d.apps.join(", "), format_bytes(d.up), format_bytes(d.down)));
+                            if !mask {
+                                if ui.button("Why this route?").icon(IconName::Diagram).small().ghost().clicked() {
+                                    self.open_simulator(d.apps.first().cloned(), Some(d.host.clone()));
+                                }
+                            }
                         }
                     }
                 }

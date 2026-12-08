@@ -374,6 +374,11 @@ pub fn parse_dns_answer(buf: &[u8], id: u16) -> Result<(u8, Vec<Ipv4Addr>), Stri
     Ok((rcode, ips))
 }
 
+/// A raw DNS A query to `server` (used by the route simulator).
+pub async fn udp_dns_pub(server: IpAddr, name: &str) -> Result<(u8, Vec<Ipv4Addr>), String> {
+    udp_dns(server, name).await
+}
+
 async fn udp_dns(server: IpAddr, name: &str) -> Result<(u8, Vec<Ipv4Addr>), String> {
     let bind: SocketAddr = if server.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
     let sock = tokio::net::UdpSocket::bind(bind).await.map_err(|e| e.to_string())?;
@@ -1100,7 +1105,7 @@ mod tests {
 
     #[test]
     fn conflicts_are_found() {
-        let r = |v: &str, a| CustomRule { id: String::new(), kind: RuleKind::DomainSuffix, value: v.into(), action: a, enabled: true, program: None };
+        let r = |v: &str, a| CustomRule { id: String::new(), kind: RuleKind::DomainSuffix, value: v.into(), action: a, enabled: true, program: None, via: None };
         let rules = vec![r("example.com", RouteAction::Direct), r("example.com", RouteAction::Proxy), r("shop.ir", RouteAction::Proxy)];
         let found = rule_conflicts(&rules, &Settings::default());
         assert_eq!(found.len(), 2, "{found:?}");

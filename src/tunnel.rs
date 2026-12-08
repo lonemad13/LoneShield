@@ -10,7 +10,7 @@ use crate::datasets::Resolved;
 use crate::logs::{self, LogEntry};
 use crate::model::{now_ms, Profile, Settings};
 use crate::netwin;
-use crate::singbox_config::{build_config, GenInput, TUN_NAME};
+use crate::singbox_config::{GenInput, TUN_NAME};
 use crate::AppCtx;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -27,7 +27,7 @@ use tokio::sync::{watch, Mutex as AsyncMutex};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SESSION_FILE: &str = "session.json";
 const CONFIG_FILE: &str = "config.json";
-const LATENCY_URL: &str = "https://www.gstatic.com/generate_204";
+pub(crate) const LATENCY_URL: &str = "https://www.gstatic.com/generate_204";
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(rename_all = "camelCase")]
@@ -77,6 +77,14 @@ pub struct AppUsage {
     /// busiest first, so a mixed app such as a browser can be opened and tuned per site.
     #[serde(default)]
     pub hosts: Vec<HostUsage>,
+    /// Bytes per second in the last second.
+    #[serde(default)]
+    pub down_speed: u64,
+    #[serde(default)]
+    pub up_speed: u64,
+    /// Outbound tag of its most recent proxied connection (server or group), for labels.
+    #[serde(default)]
+    pub outbound: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -117,6 +125,8 @@ pub struct Tunnel {
     secrets: Mutex<Vec<String>>,
     /// Clash API port and secret of the running session, for diagnostics.
     api: Mutex<Option<(u16, String)>>,
+    /// How the running session's configuration was generated (servers, groups, rule origins).
+    pub trace: Mutex<Option<crate::singbox_config::Trace>>,
 }
 
 impl Tunnel {
@@ -128,6 +138,7 @@ impl Tunnel {
             busy: AtomicBool::new(false),
             secrets: Mutex::new(Vec::new()),
             api: Mutex::new(None),
+            trace: Mutex::new(None),
         }
     }
 
@@ -135,6 +146,12 @@ impl Tunnel {
     pub async fn api_get(&self, path: &str) -> Result<serde_json::Value, String> {
         let (port, secret) = self.api.lock().unwrap().clone().ok_or("The tunnel is not running")?;
         clash_get(&local_client(), port, &secret, path).await
+    }
+
+    /// The parts of the status the tray menu shows, without copying the whole status.
+    pub fn tray_signature(&self) -> (String, Option<String>, Option<u64>) {
+        let s = self.status.lock().unwrap();
+        (s.state.clone(), s.profile_name.clone(), s.latency_ms)
     }
 
     pub fn snapshot(&self) -> TunnelStatus {
@@ -244,7 +261,7 @@ fn random_secret() -> String {
     hex::encode(rand::random::<[u8; 16]>())
 }
 
-fn local_client() -> reqwest::Client {
+pub(crate) fn local_client() -> reqwest::Client {
     reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(4))
@@ -252,7 +269,7 @@ fn local_client() -> reqwest::Client {
         .expect("local HTTP client")
 }
 
-async fn clash_get(client: &reqwest::Client, port: u16, secret: &str, path: &str) -> Result<serde_json::Value, String> {
+pub(crate) async fn clash_get(client: &reqwest::Client, port: u16, secret: &str, path: &str) -> Result<serde_json::Value, String> {
     let resp = client
         .get(format!("http://127.0.0.1:{port}{path}"))
         .bearer_auth(secret)
@@ -285,7 +302,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         return Err(msg.into());
     }
 
-    let (profile, mut settings, rules) = {
+    let (profile, mut settings, rules, servers, groups) = {
         let d = ctx.data.lock().unwrap();
         let profile = d
             .active_profile_id
@@ -293,7 +310,8 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
             .and_then(|id| d.profiles.iter().find(|p| &p.id == id))
             .cloned()
             .ok_or("Select a proxy configuration first")?;
-        (profile, d.settings.clone(), d.rules.clone())
+        let rules: Vec<crate::model::CustomRule> = d.effective_rules().into_iter().map(|(r, _)| r).collect();
+        (profile, d.settings.clone(), rules, d.profiles.clone(), d.server_groups.clone())
     };
     let fail = |ctx: &AppCtx, app: &AppHandle, msg: String| -> String {
         ctx.tunnel.set_state(|s| {
@@ -353,14 +371,23 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     let secret = random_secret();
     let runtime = ctx.dirs.runtime.clone();
     std::fs::create_dir_all(&runtime).map_err(|e| fail(&ctx, &app, format!("Cannot create runtime folder: {e}")))?;
-    *ctx.tunnel.secrets.lock().unwrap() = collect_secrets(&profile, &secret);
+    {
+        // Every server's credentials stay out of the logs, not only the active one's.
+        let mut all = collect_secrets(&profile, &secret);
+        for s in &servers {
+            all.extend(collect_secrets(s, &secret).into_iter().skip(1));
+        }
+        *ctx.tunnel.secrets.lock().unwrap() = all;
+    }
 
     let config_path = runtime.join(CONFIG_FILE);
     let cache_path = runtime.join("cache.db");
-    let config = build_config(&GenInput {
+    let (config, trace) = crate::singbox_config::build_config_traced(&GenInput {
         profile: &profile,
         settings: &settings,
         rules: &rules,
+        servers: &servers,
+        groups: &groups,
         geoip_path: &path_str(&resolved.geoip),
         geosite_path: &path_str(&resolved.geosite),
         cache_path: &path_str(&cache_path),
@@ -448,6 +475,14 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     crate::refresh_tray(&app);
     log_system(&app, &ctx, format!("Tunnel connected via \"{}\"", profile.name), "info");
 
+    for w in &trace.warnings {
+        log_system(&app, &ctx, format!("Routing: {w}"), "error");
+    }
+    let has_groups = !trace.groups.is_empty();
+    *ctx.tunnel.trace.lock().unwrap() = Some(trace);
+    if has_groups {
+        tokio::spawn(crate::groups::controller(ctx.clone(), app.clone(), port, secret.clone(), rx.clone()));
+    }
     tokio::spawn(monitor_loop(ctx.clone(), app.clone(), port, secret, rx));
     Ok(ctx.tunnel.snapshot())
 }
@@ -498,6 +533,9 @@ async fn teardown(ctx: &Arc<AppCtx>, kill: bool) {
     let _ = std::fs::remove_file(runtime.join(CONFIG_FILE));
     ctx.tunnel.secrets.lock().unwrap().clear();
     *ctx.tunnel.api.lock().unwrap() = None;
+    *ctx.tunnel.trace.lock().unwrap() = None;
+    ctx.groups.clear();
+    ctx.analytics.flush(true);
 }
 
 /// Called at startup. Cleans up after a crash or forced kill of an earlier run.
@@ -725,6 +763,9 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
         let mut seen: Vec<String> = Vec::with_capacity(conns.len());
         let mut open_counts: HashMap<String, (u32, u32)> = HashMap::new();
         let mut open_hosts: HashMap<(String, String), u32> = HashMap::new();
+        // This second's bytes per program, by route, for analytics and per-app speeds.
+        let mut second: HashMap<String, crate::analytics::Tick> = HashMap::new();
+        let mut outbound_of: HashMap<String, String> = HashMap::new();
         for c in conns {
             let id = c.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
             if id.is_empty() {
@@ -785,6 +826,22 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                 .or_else(|| meta.and_then(|m| m.get("destinationIP").and_then(|x| x.as_str())))
                 .unwrap_or("unknown")
                 .to_ascii_lowercase();
+            {
+                let t = second.entry(app.clone()).or_default();
+                if track.route == "DIRECT" {
+                    t.up_direct += du;
+                    t.down_direct += dd;
+                } else {
+                    t.up_proxy += du;
+                    t.down_proxy += dd;
+                }
+            }
+            if !is_direct {
+                // The chain lists the outbounds used, from the rule's target to the server.
+                if let Some(first) = c.get("chains").and_then(|x| x.as_array()).and_then(|a| a.last()).and_then(|x| x.as_str()) {
+                    outbound_of.insert(app.clone(), first.to_string());
+                }
+            }
             let acc = apps.entry(app.clone()).or_default();
             acc.up += du;
             acc.down += dd;
@@ -878,6 +935,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                     .collect();
                 hosts.sort_by(|a, b| (b.open > 0).cmp(&(a.open > 0)).then((b.up + b.down).cmp(&(a.up + a.down))));
                 hosts.truncate(HOSTS_PER_APP);
+                let t = second.get(name).copied().unwrap_or_default();
                 AppUsage {
                     name: name.clone(),
                     route: route.into(),
@@ -886,11 +944,20 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                     direct: direct_n,
                     proxy: proxy_n,
                     hosts,
+                    down_speed: ((t.down_direct + t.down_proxy) as f64 / elapsed) as u64,
+                    up_speed: ((t.up_direct + t.up_proxy) as f64 / elapsed) as u64,
+                    outbound: outbound_of.get(name).cloned(),
                 }
             })
             .collect();
         app_list.sort_by(|a, b| (b.up + b.down).cmp(&(a.up + a.down)));
         app_list.truncate(30);
+        // Per-app analytics: one call per second with what was measured above.
+        let analytics_settings = ctx.data.lock().unwrap().settings.analytics.clone();
+        for alert in ctx.analytics.add_second(&second, &analytics_settings, now_ms()) {
+            crate::notify::event(&ctx, crate::notify::Kind::Usage, alert.title, alert.body);
+        }
+        ctx.analytics.flush(false);
 
         ctx.tunnel.set_state(|s| {
             s.upload_speed = speed_up;

@@ -1,10 +1,12 @@
 //! CPUI front end. The app owns its state (CPUI rule 1); slow work runs on the Tokio runtime and
 //! reports back through a channel plus a `Waker` (CPUI guide, section 8).
 
+mod advanced;
 mod doctor_page;
 mod intel_page;
 mod kit;
 mod map;
+mod nav;
 mod pages;
 mod profiles_page;
 mod quick;
@@ -47,7 +49,9 @@ impl Bus {
                     let text = serde_json::from_str::<String>(&payload).unwrap_or(payload);
                     bus.messages.lock().unwrap().push(text);
                 }
-                "tray" | "tunnel-status" | "profiles-changed" => {
+                // The tunnel reports its status every second while connected; the tray is
+                // rebuilt only when what it shows changed (see `update`), not on every report.
+                "tray" | "profiles-changed" => {
                     bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
                 _ => {}
@@ -72,13 +76,18 @@ pub enum Page {
     Dashboard,
     Profiles,
     Servers,
+    Groups,
     Intelligence,
     Map,
     Rules,
+    Packs,
+    Simulator,
     Logs,
+    Analytics,
     Doctor,
     Diagnostics,
     Settings,
+    Backup,
 }
 
 /// Result of a background operation, delivered to `update`.
@@ -100,6 +109,12 @@ pub enum Done {
     /// Issue key, what happened, whether the problem is gone.
     Fixed(String, String, bool),
     ReportText(String),
+    Sim(crate::features::SimResult),
+    Batch(Vec<(String, Result<crate::features::SimResult, String>)>),
+    Inspect(Vec<crate::features::Finding>),
+    /// A pack to show before installing, and where it came from.
+    PackLoaded(crate::model::RulePack, Option<String>),
+    BackupOpened(std::path::PathBuf, crate::backup::Header, serde_json::Value),
 }
 
 pub struct OpResult {
@@ -124,6 +139,9 @@ pub struct Snap {
     pub active_usage: Option<String>,
     pub default_usage: Option<String>,
     pub recent_servers: Vec<String>,
+    pub groups: Vec<crate::model::ServerGroup>,
+    pub packs: Vec<crate::model::RulePack>,
+    pub sources: Vec<crate::model::PackSource>,
 }
 
 impl Snap {
@@ -189,6 +207,9 @@ fn snapshot(ctx: &AppCtx, cache: &mut Option<SlowState>) -> Snap {
         active_usage: d.active_usage_profile.clone(),
         default_usage: d.default_usage_profile.clone(),
         recent_servers: d.recent_servers.clone(),
+        groups: d.server_groups.clone(),
+        packs: d.rule_packs.clone(),
+        sources: d.pack_sources.clone(),
     };
     drop(d);
     let slow = slow_state(ctx, &settings, cache);
@@ -245,6 +266,8 @@ pub struct RouteX {
     pub(crate) new_rule_kind: RuleKind,
     pub(crate) new_rule_value: String,
     pub(crate) new_rule_action: RouteAction,
+    /// Server for a new Proxy rule (`None`: the active server).
+    pub(crate) new_rule_via: Option<crate::model::Via>,
     pub(crate) rules_import: String,
     pub(crate) settings_draft: Option<Settings>,
     pub(crate) log_route: Option<&'static str>,
@@ -287,6 +310,10 @@ pub struct RouteX {
     pub(crate) palette_search: String,
     pub(crate) hotkeys: Option<Arc<crate::hotkeys::Hotkeys>>,
     pub(crate) recording: Option<usize>,
+    pub(crate) nav_search: String,
+    pub(crate) adv: advanced::AdvState,
+    /// What the tray menu showed last (state, server, latency).
+    tray_signature: (String, Option<String>, Option<u64>),
     /// For animations (the map's moving traffic).
     pub(crate) started_at: std::time::Instant,
 }
@@ -347,6 +374,7 @@ impl RouteX {
             new_rule_kind: RuleKind::DomainSuffix,
             new_rule_value: String::new(),
             new_rule_action: RouteAction::Direct,
+            new_rule_via: None,
             rules_import: String::new(),
             settings_draft: None,
             log_route: None,
@@ -381,6 +409,9 @@ impl RouteX {
             palette_search: String::new(),
             hotkeys: None,
             recording: None,
+            nav_search: String::new(),
+            adv: advanced::AdvState { sim_resolve: true, sim_port: 443, ..Default::default() },
+            tray_signature: Default::default(),
             started_at: std::time::Instant::now(),
         }
     }
@@ -575,6 +606,18 @@ impl RouteX {
                     }
                 }
                 Ok(Done::ReportText(t)) => self.report_text = Some(t),
+                Ok(Done::Sim(r)) => self.adv.sim_result = Some(r),
+                Ok(Done::Batch(b)) => self.adv.batch_results = b,
+                Ok(Done::Inspect(f)) => self.adv.findings = Some(f),
+                Ok(Done::PackLoaded(p, src)) => {
+                    let pv = crate::packs::preview(&self.ctx.data.lock().unwrap(), &p);
+                    self.adv.pack_preview = Some((p, pv, src));
+                    self.adv.open_pack_preview = true;
+                }
+                Ok(Done::BackupOpened(path, header, payload)) => {
+                    let cats: Vec<crate::backup::Category> = crate::backup::summary(&payload).into_iter().map(|(c, _)| c).collect();
+                    self.adv.restore = advanced::Restore::Preview { path, header, payload, cats, replace: false };
+                }
                 Ok(Done::StartupUpdate(info)) => {
                     let since = match self.splash {
                         Splash::Checking(t) => Some(t),
@@ -641,6 +684,8 @@ impl RouteX {
                 tokio::time::timeout(std::time::Duration::from_secs(10), commands::disconnect(&ctx, app)).await
             });
         }
+        // Statistics written since the last periodic save.
+        self.ctx.analytics.flush(true);
         // Removes the tray icon now; `exit` skips destructors.
         self.tray = None;
         std::process::exit(0);
@@ -705,10 +750,10 @@ fn load_demo(app: &mut RouteX) {
             last_error: None,
         }];
         d.rules = vec![
-            CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true, program: None },
-            CustomRule { id: "r2".into(), kind: RuleKind::ProcessName, value: "telegram.exe".into(), action: RouteAction::Proxy, enabled: true, program: None },
-            CustomRule { id: "r3".into(), kind: RuleKind::Cidr, value: "10.20.0.0/16".into(), action: RouteAction::Direct, enabled: false, program: None },
-            CustomRule { id: "r4".into(), kind: RuleKind::DomainSuffix, value: "youtube.com".into(), action: RouteAction::Proxy, enabled: true, program: Some("chrome.exe".into()) },
+            CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true, program: None, via: None },
+            CustomRule { id: "r2".into(), kind: RuleKind::ProcessName, value: "telegram.exe".into(), action: RouteAction::Proxy, enabled: true, program: None, via: None },
+            CustomRule { id: "r3".into(), kind: RuleKind::Cidr, value: "10.20.0.0/16".into(), action: RouteAction::Direct, enabled: false, program: None, via: None },
+            CustomRule { id: "r4".into(), kind: RuleKind::DomainSuffix, value: "youtube.com".into(), action: RouteAction::Proxy, enabled: true, program: Some("chrome.exe".into()), via: None },
         ];
         d.traffic_history = traffic;
         d.settings.kill_switch = true;
@@ -756,6 +801,9 @@ fn load_demo(app: &mut RouteX) {
                     host("fonts.gstatic.com", "PROXY", 4_800_000, 0),
                     host("185.143.233.120", "DIRECT", 2_100_000, 1),
                 ],
+                down_speed: 1_900_000,
+                up_speed: 60_000,
+                outbound: Some("proxy".into()),
             },
             AppUsage { name: "telegram.exe".into(), route: "PROXY".into(), up: 9_400_000, down: 188_000_000, direct: 0, proxy: 4, ..Default::default() },
             AppUsage { name: "spotify.exe".into(), route: "PROXY".into(), up: 1_100_000, down: 96_000_000, direct: 0, proxy: 2, ..Default::default() },
@@ -774,6 +822,43 @@ fn load_demo(app: &mut RouteX) {
         let mut d = app.ctx.data.lock().unwrap();
         d.usage_profiles.clear();
         crate::profiles::seed(&mut d);
+        d.server_groups = vec![crate::model::ServerGroup {
+            id: "demo-g".into(),
+            name: "Gaming".into(),
+            description: "Low-latency servers".into(),
+            members: ids.iter().take(3).cloned().collect(),
+            strategy: crate::model::GroupStrategy::Failover,
+            preferred: ids.first().cloned(),
+            enabled: true,
+            check_secs: 60,
+            fail_threshold: 3,
+            recover_threshold: 3,
+        }];
+        let mut packs = crate::packs::builtin();
+        for p in packs.iter_mut() {
+            p.installed_at = 1;
+        }
+        let mut ai = packs.remove(1);
+        ai.via = Some(crate::model::Via::Group("demo-g".into()));
+        d.rule_packs = vec![packs.remove(0), ai];
+        if let Some(r) = d.rules.get_mut(1) {
+            r.via = Some(crate::model::Via::Group("demo-g".into()));
+        }
+        drop(d);
+        // Sample traffic for the analytics page (this process only).
+        let now = now_ms();
+        let settings = crate::model::AnalyticsSettings::default();
+        for i in 0..3600u64 {
+            let t = now - 3_600_000 + i * 1000;
+            let mut m = std::collections::HashMap::new();
+            let wave = ((i as f64 / 300.0).sin() + 1.3) as u64;
+            m.insert("chrome.exe".to_string(), crate::analytics::Tick { down_proxy: 90_000 * wave, up_proxy: 6_000, down_direct: 40_000, up_direct: 3_000 });
+            m.insert("telegram.exe".to_string(), crate::analytics::Tick { down_proxy: 30_000, up_proxy: 4_000, ..Default::default() });
+            if i % 3 == 0 {
+                m.insert("steam.exe".to_string(), crate::analytics::Tick { down_direct: 120_000, up_direct: 2_000, ..Default::default() });
+            }
+            app.ctx.analytics.add_second(&m, &settings, t);
+        }
     }
     app.public_ip = Some((connected_at, "203.0.113.24".into()));
     app.singbox_version = Some("sing-box version 1.14.8".into());
@@ -791,6 +876,11 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
         (Page::Dashboard, "dashboard"),
         (Page::Profiles, "profiles"),
         (Page::Servers, "servers"),
+        (Page::Groups, "groups"),
+        (Page::Packs, "packs"),
+        (Page::Simulator, "simulator"),
+        (Page::Analytics, "analytics"),
+        (Page::Backup, "backup"),
         (Page::Intelligence, "intelligence"),
         (Page::Map, "map"),
         (Page::Rules, "rules"),
@@ -933,17 +1023,23 @@ impl App for RouteX {
         }
         ui.row().fill().items_stretch().children(|ui| {
             self.sidebar(ui, &snap);
+            nav::set_crumb(self.page);
             ui.column().fill().children(|ui| match self.page {
                 Page::Dashboard => self.dashboard(ui, &snap),
                 Page::Profiles => self.profiles_page(ui, &snap),
                 Page::Servers => self.servers(ui, &snap),
+                Page::Groups => self.groups_page(ui, &snap),
                 Page::Intelligence => self.intel_page(ui, &snap),
                 Page::Map => self.map_page(ui, &snap),
                 Page::Rules => self.rules(ui, &snap),
+                Page::Packs => self.packs_page(ui, &snap),
+                Page::Simulator => self.simulator_page(ui, &snap),
                 Page::Logs => self.logs_page(ui, &snap),
+                Page::Analytics => self.analytics_page(ui, &snap),
                 Page::Doctor => self.doctor_page(ui, &snap),
                 Page::Diagnostics => self.diagnostics_page(ui, &snap),
                 Page::Settings => self.settings_page(ui, &snap),
+                Page::Backup => self.backup_page(ui, &snap),
             });
         });
         self.palette(ui, &snap);
@@ -993,6 +1089,11 @@ impl App for RouteX {
         }
         if !self.started {
             self.started = true;
+            // Development and benchmarks only: a build with its own data folder can connect at
+            // start without a click. Never honoured for the installed app's data.
+            if std::env::var("ROUTEX_DATA_DIR").map(|d| !d.trim().is_empty()).unwrap_or(false) && std::env::var("ROUTEX_DEV_CONNECT").as_deref() == Ok("1") {
+                self.toggle_tunnel(false);
+            }
             if let Some(w) = self.startup_warning.take() {
                 self.toast_err(w);
             }
@@ -1052,6 +1153,11 @@ impl App for RouteX {
 
         self.drain_results();
 
+        let signature = self.ctx.tunnel.tray_signature();
+        if signature != self.tray_signature {
+            self.tray_signature = signature;
+            self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         if self.bus.tray_dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
             if let Some(t) = &self.tray {
                 self.slow = None;

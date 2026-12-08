@@ -31,11 +31,23 @@ fn monitor_issue(key: &str, title: &str, explanation: &str, impact: &str, eviden
 
 pub async fn watchdog(ctx: Arc<AppCtx>, app: AppHandle) {
     features::apply_default_at_start(ctx.clone(), app.clone()).await;
+    if ctx.elevated {
+        if let Err(e) = features::apply_limits(&ctx).await {
+            ctx.logs.push(crate::logs::system(format!("Upload limits could not be applied: {e}"), "error"));
+        }
+    }
+    let mut ticks: u64 = 0;
     let mut last_state = ctx.tunnel.snapshot().state;
     let mut unresponsive_reported = false;
     let mut switched_for_streak = false;
     loop {
         tokio::time::sleep(TICK).await;
+        ticks += 1;
+        // Automatic backups: checked once a minute, written when due.
+        if ticks % 12 == 1 {
+            let c = ctx.clone();
+            let _ = tokio::task::spawn_blocking(move || features::auto_backup_if_due(&c)).await;
+        }
         let t = ctx.tunnel.snapshot();
         let settings = ctx.data.lock().unwrap().settings.clone();
 

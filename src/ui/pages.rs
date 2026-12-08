@@ -3,7 +3,7 @@
 
 use super::kit::{self, card_title, dot, hint, icon_tile, inset, panel, route_tag, stat, tag, tag_neutral};
 use super::kit::{AMBER, BG, BORDER_SOFT, DIRECT, GREEN, GREEN_TEXT, MIXED, PROXY, RED, SURFACE, TEXT_FAINT, TEXT_MUTED};
-use super::{Done, Page, RouteX, Snap};
+use super::{Done, RouteX, Snap};
 use crate::commands;
 use crate::model::{CustomRule, DnsProxyType, Mode, RouteAction, RuleKind, RulePriority, Settings};
 use cpui::{Color, IconName, Rect, Sizing, TableColumn, Ui};
@@ -125,27 +125,8 @@ impl RouteX {
                     });
                     ui.text("RouteX").text_size(18).font_extrabold();
                 });
-                ui.sidebar_label("Overview");
-                ui.sidebar_item(&mut self.page, Page::Dashboard, "Dashboard").icon(IconName::Home);
-                ui.sidebar_item(&mut self.page, Page::Profiles, "Profiles").icon(IconName::Layers);
-                ui.sidebar_item(&mut self.page, Page::Servers, "Servers").icon(IconName::Server);
-                ui.sidebar_item(&mut self.page, Page::Intelligence, "Intelligence").icon(IconName::Sparkle);
-                ui.sidebar_label("Routing");
-                ui.sidebar_item(&mut self.page, Page::Map, "Live Network Map").icon(IconName::Map);
-                ui.sidebar_item(&mut self.page, Page::Rules, "Rules").icon(IconName::ShieldCheck);
-                ui.sidebar_item(&mut self.page, Page::Logs, "Connection logs").icon(IconName::List);
-                ui.sidebar_label("Health");
-                let open = self.ctx.doctor.open_keys().len();
-                let doctor = ui.sidebar_item(&mut self.page, Page::Doctor, "Doctor").icon(IconName::Wrench);
-                if open > 0 {
-                    drop(doctor.badge(open));
-                } else {
-                    drop(doctor);
-                }
-                ui.sidebar_item(&mut self.page, Page::Diagnostics, "Diagnostics").icon(IconName::Compass);
-                ui.sidebar_label("App");
-                ui.sidebar_item(&mut self.page, Page::Settings, "Settings").icon(IconName::Settings);
-                ui.spacer();
+                // The tree scrolls on its own, so the status card below stays visible.
+                ui.scroll().w_fill().h_fill().gap(2).children(|ui| self.nav_tree(ui, snap));
 
                 let (color, label) = state_look(&snap.tunnel.state);
                 let name = snap.tunnel.profile_name.clone().or_else(|| {
@@ -292,6 +273,7 @@ impl RouteX {
                 });
             });
 
+            self.routing_card(ui, snap);
             self.applications_card(ui, snap, running);
             history_card(ui, snap);
         });
@@ -415,6 +397,51 @@ impl RouteX {
                 }
             });
         });
+    }
+
+    /// Server groups in use: which server each uses now, its health, and recent switches.
+    fn routing_card(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        let live = self.ctx.groups.snapshot();
+        let warnings = self.ctx.tunnel.trace.lock().unwrap().as_ref().map(|t| t.warnings.clone()).unwrap_or_default();
+        if live.is_empty() && warnings.is_empty() {
+            return;
+        }
+        let events = self.ctx.groups.events();
+        let mut open = false;
+        panel(ui).children(|ui| {
+            ui.row().w_fill().justify_between().items_center().children(|ui| {
+                ui.text("Server groups").text_size(16).font_bold();
+                if ui.button("Manage").small().ghost().clicked() {
+                    open = true;
+                }
+            });
+            for g in &live {
+                let active = g.members.iter().find(|m| m.tag == g.active);
+                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                    dot(ui, match active.map(|m| (m.last_ms, m.fail_streak)) {
+                        Some((Some(_), 0)) => GREEN,
+                        Some((None, _)) | Some((_, 1..)) => RED,
+                        _ => TEXT_FAINT,
+                    }, 8.0);
+                    ui.text(&g.name).font_semibold().w(160).truncate();
+                    ui.text(active.map(|m| snap.server_name(&m.server_id)).unwrap_or_else(|| g.active.clone())).w_fill().truncate();
+                    match active.and_then(|m| m.last_ms) {
+                        Some(ms) => drop(ui.text(format_args!("{ms} ms")).mono().text_sm().text_color(delay_color(ms as u64))),
+                        None => hint(ui, if active.map(|m| m.checked_at.is_some()).unwrap_or(false) { "no answer" } else { "checking…" }),
+                    }
+                    tag_neutral(ui, g.strategy.label());
+                });
+            }
+            for e in events.iter().take(3) {
+                hint(ui, format_args!("{}  {}: {} → {} ({})", clock(e.ts), e.group, e.from, e.to, e.reason));
+            }
+            for w in &warnings {
+                ui.text(w).text_sm().text_color(AMBER);
+            }
+        });
+        if open {
+            self.page = super::Page::Groups;
+        }
     }
 
     fn applications_card(&mut self, ui: &mut Ui<'_>, snap: &Snap, running: bool) {
@@ -560,7 +587,7 @@ impl RouteX {
                 .cloned()
                 .collect();
             if let Some(act) = act {
-                rules.push(CustomRule { id: String::new(), kind: RuleKind::ProcessName, value: name.clone(), action: act, enabled: true, program: None });
+                rules.push(CustomRule { id: String::new(), kind: RuleKind::ProcessName, value: name.clone(), action: act, enabled: true, program: None, via: None });
             }
             let ctx = self.ctx.clone();
             if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
@@ -576,7 +603,7 @@ impl RouteX {
                 .cloned()
                 .collect();
             if let Some(act) = act {
-                rules.push(CustomRule { id: String::new(), kind, value: value.clone(), action: act, enabled: true, program: Some(program.clone()) });
+                rules.push(CustomRule { id: String::new(), kind, value: value.clone(), action: act, enabled: true, program: Some(program.clone()), via: None });
             }
             let ctx = self.ctx.clone();
             if self.run(async move { commands::save_rules(&ctx, rules).await }).is_some() {
@@ -1130,6 +1157,10 @@ impl RouteX {
                     ui.text_input(&mut self.new_rule_value).placeholder(placeholder).w_fill();
                     let actions = [(RouteAction::Direct, "Direct"), (RouteAction::Proxy, "Proxy")];
                     ui.select(&mut self.new_rule_action, &actions).w(120);
+                    if self.new_rule_action == RouteAction::Proxy {
+                        let vias = super::advanced::via_options(snap);
+                        ui.select(&mut self.new_rule_via, &vias).w(200).tooltip("Which server carries it");
+                    }
                     if ui.button("Add").icon(IconName::Plus).primary().disabled(self.new_rule_value.trim().is_empty()).clicked() {
                         draft.push(CustomRule {
                             id: String::new(),
@@ -1138,6 +1169,7 @@ impl RouteX {
                             action: self.new_rule_action,
                             enabled: true,
                             program: None,
+                            via: self.new_rule_via.clone(),
                         });
                         self.new_rule_value.clear();
                         dirty = true;
@@ -1150,11 +1182,15 @@ impl RouteX {
                         TableColumn::new("Type").w(140),
                         TableColumn::new("Value").w_fill(),
                         TableColumn::new("Route").w(80),
+                        TableColumn::new("Server").w(190),
                         TableColumn::new("On").w(64),
-                        TableColumn::new("").w(84),
+                        TableColumn::new("").w(130),
                     ];
                     let mut remove = None;
                     let mut toggled = None;
+                    let mut via_changed: Option<(usize, Option<crate::model::Via>)> = None;
+                    let mut test: Option<(Option<String>, String)> = None;
+                    let vias = super::advanced::via_options(snap);
                     let height = kit::table_height(ui, draft.len());
                     ui.table(&columns, draft.len()).h(height).show(|row, i| {
                         let r = &draft[i];
@@ -1169,17 +1205,47 @@ impl RouteX {
                         });
                         row.cell(|ui| route_tag(ui, if r.action == RouteAction::Direct { "DIRECT" } else { "PROXY" }));
                         row.cell(|ui| {
+                            if r.action == RouteAction::Direct {
+                                ui.text("—").text_color(TEXT_FAINT);
+                            } else {
+                                let mut via = r.via.clone();
+                                if ui.select(&mut via, &vias).w_fill().changed() {
+                                    via_changed = Some((i, via));
+                                }
+                            }
+                        });
+                        row.cell(|ui| {
                             let mut on = r.enabled;
                             if ui.switch(&mut on, "").aria_label("Enabled").changed() {
                                 toggled = Some((i, on));
                             }
                         });
                         row.cell(|ui| {
-                            if ui.button("Remove").small().ghost().clicked() {
-                                remove = Some(i);
-                            }
+                            ui.row().gap(2).children(|ui| {
+                                let testable = !matches!(r.kind, RuleKind::Cidr);
+                                if ui.button("Test").small().ghost().disabled(!testable).tooltip("Open the route simulator for what this rule names").clicked() {
+                                    test = Some(match r.kind {
+                                        RuleKind::ProcessName => (Some(r.value.clone()), "example.com".to_string()),
+                                        _ => (r.program.clone(), r.value.clone()),
+                                    });
+                                }
+                                if ui.button("Remove").small().ghost().clicked() {
+                                    remove = Some(i);
+                                }
+                            });
                         });
                     });
+                    if let Some((i, via)) = via_changed {
+                        draft[i].via = via;
+                        dirty = true;
+                    }
+                    if let Some((program, dest)) = test {
+                        if dirty {
+                            self.toast_err("Save your rule changes first: the simulator uses the saved rules");
+                        } else {
+                            self.open_simulator(program, Some(dest));
+                        }
+                    }
                     if let Some((i, on)) = toggled {
                         draft[i].enabled = on;
                         dirty = true;

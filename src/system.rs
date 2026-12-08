@@ -178,3 +178,41 @@ pub fn running_programs() -> Vec<String> {
     names.dedup();
     names
 }
+
+/// Prefix of RouteX's QoS policies (upload limits).
+pub const QOS_PREFIX: &str = "RouteX-BW-";
+
+/// Applies upload limits as Windows QoS policies in the active store (not kept across a
+/// reboot; RouteX applies them again at start). Removes RouteX policies no longer wanted, then
+/// reads back which policies Windows holds. Returns (program, limit in kbit/s) of each one in
+/// effect. Windows can only throttle what a program sends: there is no download limit.
+pub fn apply_bandwidth_limits(limits: &[crate::model::BandwidthLimit]) -> Result<Vec<(String, u64)>, String> {
+    let mut script = format!("$ErrorActionPreference = 'Stop'; Get-NetQosPolicy -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '{QOS_PREFIX}*' }} | Remove-NetQosPolicy -PolicyStore ActiveStore -Confirm:$false; ");
+    for l in limits.iter().filter(|l| l.enabled && l.upload_kbps > 0) {
+        let exe = crate::model::program_name(&l.program)?;
+        script.push_str(&format!(
+            "New-NetQosPolicy -Name {} -AppPathNameMatchCondition {} -ThrottleRateActionBitsPerSecond {} -PolicyStore ActiveStore | Out-Null; ",
+            ps_quote(&format!("{QOS_PREFIX}{exe}")),
+            ps_quote(&exe),
+            l.upload_kbps as u64 * 1000
+        ));
+    }
+    run_ps(&script)?;
+    read_bandwidth_limits()
+}
+
+/// RouteX QoS policies Windows holds now: (program, kbit/s).
+pub fn read_bandwidth_limits() -> Result<Vec<(String, u64)>, String> {
+    let json = run_ps(&format!(
+        "@(Get-NetQosPolicy -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '{QOS_PREFIX}*' }} | ForEach-Object {{ [pscustomobject]@{{ App = [string]$_.AppPathName; Bps = [uint64]$_.ThrottleRateAction }} }}) | ConvertTo-Json -Compress"
+    ))?;
+    if json.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let v: serde_json::Value = serde_json::from_str(&json).map_err(|_| "Unexpected QoS policy output".to_string())?;
+    let items = if v.is_array() { v.as_array().cloned().unwrap_or_default() } else { vec![v] };
+    Ok(items
+        .iter()
+        .filter_map(|i| Some((i.get("App")?.as_str()?.to_ascii_lowercase(), i.get("Bps")?.as_u64()? / 1000)))
+        .collect())
+}

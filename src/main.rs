@@ -3,20 +3,25 @@
 // The backend modules expose a full command surface; not every function is used by this front end.
 #![allow(dead_code)]
 
+mod analytics;
+mod backup;
 mod commands;
 mod ctx;
 mod datasets;
 mod diagnostics;
 mod doctor;
 mod features;
+mod groups;
 mod hotkeys;
 mod intel;
 mod logs;
 mod model;
 mod netwin;
 mod notify;
+mod packs;
 mod parse;
 mod profiles;
+mod route_eval;
 mod routing;
 mod shim;
 mod single;
@@ -64,6 +69,51 @@ fn main() {
         let icon = ctx.dirs.app_data.join("notify-icon.png");
         let _ = std::fs::write(&icon, include_bytes!("../assets/window.png"));
         notify::init(Some(icon));
+    }
+
+    // Development only (own data folder): evaluate routes from the command line, the same way
+    // the Route simulator does. `routex --simulate "chrome.exe github.com" "aparat.com"`.
+    if let Some(i) = std::env::args().position(|a| a == "--simulate") {
+        if std::env::var("ROUTEX_DATA_DIR").map(|d| !d.is_empty()).unwrap_or(false) {
+            let lines: Vec<String> = std::env::args().skip(i + 1).filter(|a| !a.starts_with("--")).collect();
+            runtime.block_on(async {
+                for line in lines {
+                    let mut p = line.split_whitespace();
+                    let (a, b) = (p.next().unwrap_or(""), p.next());
+                    let req = match b {
+                        Some(d) => route_eval::Request { process: Some(a.into()), domain: Some(d.into()), port: 443, ..Default::default() },
+                        None => route_eval::Request { domain: Some(a.into()), port: 443, ..Default::default() },
+                    };
+                    match features::simulate(&ctx, req, true).await {
+                        Ok(r) => {
+                            println!("{line}
+  -> {} | {}{}
+  dns: {}
+  addr: {}", r.outbound, r.rule, if r.decision.estimated { " (estimated)" } else { "" }, r.dns, r.resolved.clone().unwrap_or_default());
+                            if std::env::args().any(|a| a == "--steps") {
+                                for st in &r.decision.steps {
+                                    println!("     {:?} {} :: {}", st.status, st.label, st.reason);
+                                }
+                            }
+                        }
+                        Err(e) => println!("{line}
+  error: {e}"),
+                    }
+                }
+                if std::env::args().any(|a| a == "--inspect") {
+                    match features::inspect_rules(&ctx) {
+                        Ok(f) => {
+                            println!("inspector: {} finding(s)", f.len());
+                            for x in f {
+                                println!("  [{}] {} :: {}", x.kind, x.rule, x.problem);
+                            }
+                        }
+                        Err(e) => println!("inspector error: {e}"),
+                    }
+                }
+            });
+        }
+        return;
     }
 
     let bus = ui::Bus::new();

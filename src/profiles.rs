@@ -60,6 +60,17 @@ pub fn capture(d: &Persisted, p: &mut UsageProfile) {
     p.mtu = s.mtu;
     p.auto_switch_server = s.auto_switch_server;
     p.auto_reconnect = s.auto_reconnect;
+    p.enabled_packs = Some(d.rule_packs.iter().filter(|x| x.enabled).map(|x| x.id.clone()).collect());
+}
+
+/// Turns the profile's rule packs on and the others off (profiles from before packs keep the
+/// current state).
+pub fn apply_packs(d: &mut Persisted, p: &UsageProfile) {
+    if let Some(list) = &p.enabled_packs {
+        for pack in d.rule_packs.iter_mut() {
+            pack.enabled = list.contains(&pack.id);
+        }
+    }
 }
 
 /// The live settings with a profile's values in place; everything else (hotkeys, updates, the
@@ -115,6 +126,7 @@ fn profile_from(d: &Persisted, kind: ProfileKind, name: &str) -> UsageProfile {
         mtu: 9000,
         auto_switch_server: false,
         auto_reconnect: false,
+        enabled_packs: None,
         created_at: now_ms(),
         last_used: None,
     };
@@ -149,6 +161,7 @@ pub fn apply_preset(p: &mut UsageProfile) {
                         action: RouteAction::Proxy,
                         enabled: true,
                         program: None,
+                        via: None,
                     });
                 }
             }
@@ -215,6 +228,11 @@ pub fn verify_applied(d: &Persisted, p: &UsageProfile) -> Vec<String> {
     for (name, ok) in checks {
         if !ok {
             out.push(name.to_string());
+        }
+    }
+    if let Some(list) = &p.enabled_packs {
+        if d.rule_packs.iter().any(|x| x.enabled != list.contains(&x.id)) {
+            out.push("rule packs".to_string());
         }
     }
     out
@@ -306,6 +324,7 @@ mod tests {
             action: RouteAction::Direct,
             enabled: true,
             program: None,
+            via: None,
         });
         d
     }

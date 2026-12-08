@@ -39,6 +39,14 @@ pub struct AppCtx {
     pub diag_progress: Arc<crate::diagnostics::Progress>,
     /// One scan at a time.
     pub scanning: std::sync::atomic::AtomicBool,
+    /// Server groups of the running session.
+    pub groups: crate::groups::Groups,
+    /// Per-app traffic history.
+    pub analytics: crate::analytics::Analytics,
+    /// Indexes downloaded from rule pack sources (memory only).
+    pub pack_catalog: Mutex<std::collections::HashMap<String, Vec<crate::packs::IndexEntry>>>,
+    /// Upload limits Windows holds (`None` before the first check).
+    pub limits_state: Mutex<Option<Result<Vec<(String, u64)>, String>>>,
 }
 
 impl AppCtx {
@@ -105,6 +113,10 @@ pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
         last_report: Mutex::new(None),
         diag_progress: Arc::new(crate::diagnostics::Progress::default()),
         scanning: std::sync::atomic::AtomicBool::new(false),
+        groups: crate::groups::Groups::default(),
+        analytics: crate::analytics::Analytics::load(&app_data),
+        pack_catalog: Mutex::new(std::collections::HashMap::new()),
+        limits_state: Mutex::new(None),
     });
     ctx.intel.prune(&ctx.server_ids());
     if seeded && warning.is_none() {

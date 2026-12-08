@@ -20,6 +20,8 @@ pub enum Kind {
     ProfileSwitched,
     ServerChanged,
     Recovery,
+    /// Data usage alerts.
+    Usage,
 }
 
 struct Toast {
@@ -116,6 +118,7 @@ pub fn wanted(n: &crate::model::Notifications, kind: Kind) -> bool {
         Kind::ProfileSwitched => n.profile_switched,
         Kind::ServerChanged => n.server_changed,
         Kind::Recovery => n.recovery,
+        Kind::Usage => n.usage,
     }
 }
 
