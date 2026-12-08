@@ -147,9 +147,29 @@ impl RouteX {
                     ui.text(name.unwrap_or_else(|| "No server selected".into())).font_semibold().truncate();
                     hint(ui, format_args!("Mode: {}", mode_label(snap.settings.mode)));
                 });
-                ui.row().w_fill().justify_center().pt(10).children(|ui| {
+                let mut quit = false;
+                ui.row().w_fill().items_center().justify_between().pt(8).pl(6).children(|ui| {
                     ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).text_sm().text_color(TEXT_FAINT);
+                    if ui.button("Quit").icon(IconName::Power).small().ghost().tooltip("Disconnect and close RouteX").clicked() {
+                        quit = true;
+                    }
                 });
+                if quit {
+                    if snap.running() {
+                        ui.open_dialog("quit");
+                    } else {
+                        self.request_quit();
+                    }
+                }
+                let confirmed = ui
+                    .alert_dialog("quit", "Quit RouteX?")
+                    .description("You are connected. RouteX disconnects and your normal network comes back.")
+                    .confirm("Quit")
+                    .danger()
+                    .confirmed();
+                if confirmed {
+                    self.request_quit();
+                }
             });
             ui.column().w(1).h_fill().bg(BORDER_SOFT).children(|_| {});
         });

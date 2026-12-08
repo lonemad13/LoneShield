@@ -512,12 +512,27 @@ impl RouteX {
         }
     }
 
-    fn quit_now(&mut self) {
+    /// Restores the network and ends the process. Exits for certain: waiting for the event loop
+    /// and the runtime to wind down could hang on background work (update checks, monitors).
+    fn quit_now(&mut self) -> ! {
         let state = self.ctx.tunnel.snapshot().state;
-        if state == "connected" || state == "starting" || state == "error" {
+        if state != "disconnected" {
             let ctx = self.ctx.clone();
             let app = self.app.clone();
-            let _ = self.rt.block_on(async move { commands::disconnect(&ctx, app).await });
+            let _ = self.rt.block_on(async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), commands::disconnect(&ctx, app)).await
+            });
+        }
+        // Removes the tray icon now; `exit` skips destructors.
+        self.tray = None;
+        std::process::exit(0);
+    }
+
+    /// Asks `update` to quit (from a page; only `update` may end the app).
+    pub(crate) fn request_quit(&mut self) {
+        let _ = self.tray_tx.send(tray::TrayMsg::Quit);
+        if let Some(w) = &self.waker {
+            w.wake();
         }
     }
 }
@@ -829,9 +844,8 @@ impl App for RouteX {
                     }
                 }
                 tray::TrayMsg::Quit => {
-                    self.quit_now();
                     app.quit();
-                    return;
+                    self.quit_now();
                 }
             }
         }

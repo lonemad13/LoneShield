@@ -51,6 +51,28 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
         "action": "route",
         "server": DNS_DIRECT
     }));
+    // Every .ir name, and the user's own "direct" sites, resolve directly too: they must keep
+    // working when the proxy is slow or down, and Iranian CDNs answer with Iranian edges.
+    let mut direct_domains: Vec<String> = Vec::new();
+    let mut direct_suffixes: Vec<String> = vec!["ir".to_string()];
+    for r in i.rules.iter().filter(|r| r.enabled && r.action == RouteAction::Direct && r.program.is_none()) {
+        match r.kind {
+            RuleKind::Domain => direct_domains.push(r.value.trim().to_lowercase()),
+            RuleKind::DomainSuffix => direct_suffixes.push(r.value.trim().trim_start_matches('.').to_lowercase()),
+            _ => {}
+        }
+    }
+    direct_suffixes.dedup();
+    let mut names = json!({ "domain_suffix": direct_suffixes, "action": "route", "server": DNS_DIRECT });
+    if !direct_domains.is_empty() {
+        names["domain"] = json!(direct_domains);
+    }
+    dns_rules.push(names);
+    // Any other name: ask the direct resolver first and keep its answer when it points into
+    // Iran (Iranian services on .com and the like); otherwise ask through the proxy. A
+    // poisoned or foreign answer never matches geoip-ir, so it falls through.
+    dns_rules.push(json!({ "action": "evaluate", "server": DNS_DIRECT }));
+    dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
 
     let dns = json!({
         "servers": dns_servers(s),
@@ -396,6 +418,27 @@ mod tests {
         let cfg = gen(&sample_profile("proxy.example.com"), &Settings::default(), &[]);
         let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
         assert!(dns_rules.iter().any(|r| r["domain"][0] == "proxy.example.com" && r["server"] == DNS_DIRECT));
+    }
+
+    #[test]
+    fn iranian_names_resolve_directly_and_others_try_direct_first() {
+        let rules = vec![
+            rule(RuleKind::DomainSuffix, "corp.example", RouteAction::Direct),
+            rule(RuleKind::Domain, "a.example", RouteAction::Proxy),
+        ];
+        let cfg = gen(&sample_profile("1.2.3.4"), &Settings::default(), &rules);
+        let d = cfg["dns"]["rules"].as_array().unwrap();
+        let names = d.iter().find(|r| r.get("domain_suffix").is_some()).unwrap();
+        assert_eq!(names["domain_suffix"], json!(["ir", "corp.example"]));
+        assert_eq!(names["server"], DNS_DIRECT);
+        assert!(names.get("domain").is_none(), "proxy rules must not resolve directly");
+        let eval = d.iter().position(|r| r["action"] == "evaluate").unwrap();
+        let respond = d.iter().position(|r| r["action"] == "respond").unwrap();
+        assert_eq!(d[eval]["server"], DNS_DIRECT);
+        assert_eq!(d[respond]["rule_set"][0], RULESET_GEOIP_IR);
+        assert_eq!(d[respond]["match_response"], true);
+        assert_eq!(respond, eval + 1);
+        assert_eq!(cfg["dns"]["final"], DNS_PROXY);
     }
 
     #[test]
