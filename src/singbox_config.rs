@@ -68,10 +68,12 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
         names["domain"] = json!(direct_domains);
     }
     dns_rules.push(names);
-    // Any other name: ask the direct resolver first and keep its answer when it points into
-    // Iran (Iranian services on .com and the like); otherwise ask through the proxy. A
-    // poisoned or foreign answer never matches geoip-ir, so it falls through.
-    dns_rules.push(json!({ "action": "evaluate", "server": DNS_DIRECT }));
+    // Any other name: ask the direct resolver first for its IPv4 address and keep the answer
+    // when it points into Iran (Iranian services on .com and the like); otherwise ask through
+    // the proxy. The filter's IPv4 answer (10.10.34.x) is private, so it never matches geoip-ir.
+    // AAAA is never tried directly: the filter answers blocked names with
+    // 2001:4188:2:600:10:10:34:x, which is Iranian address space and would be kept.
+    dns_rules.push(json!({ "query_type": ["A"], "action": "evaluate", "server": DNS_DIRECT }));
     dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
 
     let dns = json!({
@@ -435,6 +437,7 @@ mod tests {
         let eval = d.iter().position(|r| r["action"] == "evaluate").unwrap();
         let respond = d.iter().position(|r| r["action"] == "respond").unwrap();
         assert_eq!(d[eval]["server"], DNS_DIRECT);
+        assert_eq!(d[eval]["query_type"], json!(["A"]), "a filtered AAAA answer is Iranian space");
         assert_eq!(d[respond]["rule_set"][0], RULESET_GEOIP_IR);
         assert_eq!(d[respond]["match_response"], true);
         assert_eq!(respond, eval + 1);
