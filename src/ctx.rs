@@ -54,7 +54,13 @@ pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
     let runtime = app_data.join("runtime");
     std::fs::create_dir_all(&runtime).map_err(|e| format!("Cannot create {}: {e}", runtime.display()))?;
     let store = Store::new(app_data.join("state.bin"));
-    let (persisted, warning) = store.load();
+    let (mut persisted, warning) = store.load();
+    // The old default direct resolver was outside Iran and broke sites whose DNS answers only
+    // Iranian resolvers. Users who never changed it move to "auto" (the network's own DNS).
+    let migrate_dns = persisted.settings.direct_dns.trim() == crate::model::OLD_DEFAULT_DIRECT_DNS;
+    if migrate_dns {
+        persisted.settings.direct_dns = crate::model::AUTO_DNS.into();
+    }
     let resource_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let ctx = Arc::new(AppCtx {
         data: Mutex::new(persisted),
@@ -68,6 +74,10 @@ pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
     });
     if let Some(w) = &warning {
         ctx.logs.push(logs::system(w.clone(), "error"));
+    }
+    if migrate_dns && warning.is_none() {
+        let _ = ctx.save();
+        ctx.logs.push(logs::system("Direct DNS changed from 223.5.5.5 to auto (your network's DNS) so all Iranian sites resolve", "info"));
     }
     Ok((ctx, warning))
 }

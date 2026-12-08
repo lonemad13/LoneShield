@@ -103,6 +103,9 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
     });
 
     let iran_rules = vec![
+        // Every .ir name goes direct even when the rule-set does not list it: Iranian sites often
+        // refuse visitors from foreign addresses, so sending one through the proxy breaks it.
+        json!({ "domain_suffix": ["ir"], "outbound": DIRECT_TAG }),
         json!({ "rule_set": [RULESET_GEOSITE_IR], "outbound": DIRECT_TAG }),
         json!({ "rule_set": [RULESET_GEOIP_IR], "outbound": DIRECT_TAG }),
     ];
@@ -195,9 +198,11 @@ pub fn build_test_config(profile: &Profile, clash_port: u16, clash_secret: &str,
 }
 
 pub fn validate_settings(s: &Settings) -> Result<(), String> {
-    s.direct_dns
-        .parse::<IpAddr>()
-        .map_err(|_| "Direct DNS must be an IP address".to_string())?;
+    if s.direct_dns.trim() != crate::model::AUTO_DNS {
+        s.direct_dns
+            .parse::<IpAddr>()
+            .map_err(|_| "Direct DNS must be an IP address or \"auto\"".to_string())?;
+    }
     s.proxy_dns
         .parse::<IpAddr>()
         .map_err(|_| "Proxy DNS must be an IP address".to_string())?;
@@ -210,6 +215,16 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     Ok(())
 }
 
+/// The direct resolver as an address. "auto" is resolved by the caller before the config is
+/// built (`tunnel::resolve_direct_dns`); if it reaches here unresolved, the national resolver is used.
+fn direct_dns_ip(v: &str) -> &str {
+    if v.trim() == crate::model::AUTO_DNS {
+        crate::model::FALLBACK_DIRECT_DNS
+    } else {
+        v
+    }
+}
+
 fn dns_servers(s: &Settings) -> Value {
     let proxy = match s.proxy_dns_type {
         DnsProxyType::Udp => json!({
@@ -220,7 +235,7 @@ fn dns_servers(s: &Settings) -> Value {
         }),
     };
     json!([
-        { "type": "udp", "tag": DNS_DIRECT, "server": s.direct_dns },
+        { "type": "udp", "tag": DNS_DIRECT, "server": direct_dns_ip(&s.direct_dns) },
         proxy
     ])
 }
@@ -393,6 +408,16 @@ mod tests {
     }
 
     #[test]
+    fn auto_direct_dns_is_valid_and_never_reaches_the_config_as_text() {
+        let s = Settings::default();
+        assert_eq!(s.direct_dns, crate::model::AUTO_DNS);
+        assert!(validate_settings(&s).is_ok());
+        let cfg = gen(&sample_profile("example.com"), &s, &[]);
+        let direct = cfg["dns"]["servers"].as_array().unwrap().iter().find(|x| x["tag"] == DNS_DIRECT).unwrap().clone();
+        assert!(direct["server"].as_str().unwrap().parse::<IpAddr>().is_ok());
+    }
+
+    #[test]
     fn default_order_puts_iran_before_custom_and_final_is_proxy() {
         let p = sample_profile("example.com");
         let rules = vec![rule(RuleKind::DomainSuffix, "corp.example", RouteAction::Direct)];
@@ -401,8 +426,11 @@ mod tests {
         let idx = |pred: &dyn Fn(&Value) -> bool| r.iter().position(|x| pred(x)).unwrap();
         let private = idx(&|x| x.get("ip_is_private").is_some());
         let geosite = idx(&|x| x.get("rule_set").map(|v| v[0] == RULESET_GEOSITE_IR).unwrap_or(false));
-        let custom = idx(&|x| x.get("domain_suffix").is_some());
+        let custom = idx(&|x| x["domain_suffix"][0] == "corp.example");
+        let ir = idx(&|x| x["domain_suffix"][0] == "ir");
         assert!(private < geosite && geosite < custom);
+        assert!(private < ir && ir < custom, "every .ir name goes direct before the user's rules");
+        assert_eq!(r[ir]["outbound"], DIRECT_TAG);
         assert_eq!(cfg["route"]["final"], PROXY_TAG);
     }
 
