@@ -334,6 +334,27 @@ pub async fn switch_server(ctx: Ctx<'_>, app: AppHandle, id: String) -> Result<S
     }
 }
 
+/// Changes the mode. While connected, RouteX reconnects in the new mode.
+pub async fn set_mode(ctx: Ctx<'_>, app: AppHandle, mode: Mode) -> Result<String, String> {
+    let was = running(ctx);
+    if was {
+        commands::disconnect(ctx, app.clone()).await?;
+    }
+    update_settings(ctx, |s| s.mode = mode)?;
+    let _ = crate::shim::Emitter::emit(&app, "profiles-changed", ());
+    let label = match mode {
+        Mode::Vpn => "VPN",
+        Mode::Gaming => "Gaming",
+        Mode::Proxy => "Proxy",
+    };
+    if was {
+        commands::connect(ctx, app).await.map_err(|e| format!("{label} mode set, but connecting failed: {e}"))?;
+        Ok(format!("{label} mode; reconnected"))
+    } else {
+        Ok(format!("{label} mode"))
+    }
+}
+
 pub fn recommended(ctx: &AppCtx) -> Option<(String, String, u32)> {
     let ids = ctx.server_ids();
     let rec = ctx.intel.recommend(&ids, ctx.scenario())?;

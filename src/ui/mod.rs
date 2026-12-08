@@ -14,7 +14,7 @@ mod tray;
 use crate::commands::{self, LatencyResult, UpdateInfo};
 use crate::ctx::AppCtx;
 use crate::datasets::DatasetStatus;
-use crate::model::{CustomRule, DayTraffic, Profile, QuickAction, RouteAction, RuleKind, Settings, Subscription, UsageProfile};
+use crate::model::{CustomRule, DayTraffic, Profile, RouteAction, RuleKind, Settings, Subscription, UsageProfile};
 use crate::shim::{AppHandle, Sink};
 use crate::tunnel::TunnelStatus;
 use cpui::{App, AppControl, Bitmap, Options, Theme, Ui, Waker, Window};
@@ -278,6 +278,8 @@ pub struct RouteX {
     pub(crate) pending_fix: Option<(crate::doctor::Issue, crate::doctor::FixOption)>,
     pub(crate) fix_results: HashMap<String, (String, bool)>,
     pub(crate) report_text: Option<String>,
+    /// Report text waiting for the save dialog's answer.
+    pub(crate) pending_report: Option<String>,
     // Live Network Map
     pub(crate) map: map::MapState,
     // Quick Actions
@@ -285,6 +287,8 @@ pub struct RouteX {
     pub(crate) palette_search: String,
     pub(crate) hotkeys: Option<Arc<crate::hotkeys::Hotkeys>>,
     pub(crate) recording: Option<usize>,
+    /// For animations (the map's moving traffic).
+    pub(crate) started_at: std::time::Instant,
 }
 
 pub fn theme() -> Theme {
@@ -371,11 +375,13 @@ impl RouteX {
             pending_fix: None,
             fix_results: HashMap::new(),
             report_text: None,
+            pending_report: None,
             map: map::MapState::default(),
             pending: quick::Pending::default(),
             palette_search: String::new(),
             hotkeys: None,
             recording: None,
+            started_at: std::time::Instant::now(),
         }
     }
 
@@ -756,6 +762,19 @@ fn load_demo(app: &mut RouteX) {
             AppUsage { name: "steam.exe".into(), route: "DIRECT".into(), up: 600_000, down: 74_000_000, direct: 2, proxy: 0, ..Default::default() },
         ];
     }
+    {
+        // Sample measurements for the Intelligence page (kept in memory; never saved).
+        let ids: Vec<String> = app.ctx.data.lock().unwrap().profiles.iter().map(|p| p.id.clone()).collect();
+        let samples: [&[u32]; 5] = [&[180, 185, 179, 190, 182], &[120, 260, 115, 310, 130], &[260, 270, 262, 268, 265], &[300, 0, 305, 0, 298], &[390, 400, 395, 410, 388]];
+        for (id, lat) in ids.iter().zip(samples) {
+            for _ in 0..3 {
+                app.ctx.intel.record_round(id, crate::intel::Source::Test, 5, lat.iter().copied().filter(|v| *v > 0).collect());
+            }
+        }
+        let mut d = app.ctx.data.lock().unwrap();
+        d.usage_profiles.clear();
+        crate::profiles::seed(&mut d);
+    }
     app.public_ip = Some((connected_at, "203.0.113.24".into()));
     app.singbox_version = Some("sing-box version 1.14.8".into());
     app.expanded_app = Some("chrome.exe".into());
@@ -770,9 +789,14 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
     }
     let pages = [
         (Page::Dashboard, "dashboard"),
+        (Page::Profiles, "profiles"),
         (Page::Servers, "servers"),
+        (Page::Intelligence, "intelligence"),
+        (Page::Map, "map"),
         (Page::Rules, "rules"),
         (Page::Logs, "logs"),
+        (Page::Doctor, "doctor"),
+        (Page::Diagnostics, "diagnostics"),
         (Page::Settings, "settings"),
     ];
     // Preview only: a few entries so the log layout can be checked without a live tunnel.
@@ -797,6 +821,30 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
             message: message.to_string(),
         });
     }
+    // Preview only: a scan result, so the Doctor and Diagnostics layouts can be checked.
+    {
+        use crate::diagnostics::{Category, CheckResult, Report, Status};
+        let c = |id: &'static str, category, name: &'static str, status, result: &str, expl: &str, detail: &str, ms| CheckResult { id, category, name, status, result: result.into(), explanation: expl.into(), detail: detail.into(), duration_ms: ms };
+        let report = Report {
+            started_at: now - 24_000,
+            finished_at: now,
+            tunnel_state: "connected".into(),
+            mode: crate::model::Mode::Vpn,
+            checks: vec![
+                c("net.adapter", Category::Connectivity, "Network adapter", Status::Passed, "1 connected", "Your network adapter is connected.", "Wi-Fi (Intel Wi-Fi 6)", None),
+                c("net.internet", Category::Connectivity, "External connectivity", Status::Passed, "Reached in 41 ms (through RouteX)", "The internet is reachable.", "", Some(41)),
+                c("dns.system", Category::Dns, "DNS resolution", Status::Passed, "Resolved in 38 ms", "Website names are found quickly.", "", Some(38)),
+                c("dns.proxy", Category::Dns, "DNS through the proxy", Status::Failed, "Answered with the filter's address", "Blocked sites resolve to the filter (10.10.34.x) instead of their real address, so they will not open.", "www.youtube.com → 10.10.34.35", Some(90)),
+                c("proxy.relay", Category::Proxy, "Connection through the server", Status::Warning, "1 of 3 requests lost", "The server works but drops some requests.", "3 requests: 182 ms, no answer, 190 ms", Some(182)),
+                c("tun.adapter", Category::Tun, "TUN interface", Status::Passed, "Up", "The RouteX adapter is running.", "", None),
+                c("route.live", Category::Routing, "Direct / Proxy classification", Status::Passed, "Iranian direct, foreign through the proxy", "Traffic takes the route it should.", "", None),
+                c("ip.v6", Category::Ip, "IPv6 connectivity", Status::NotApplicable, "No IPv6 address", "Your network does not use IPv6.", "", None),
+            ],
+        };
+        let issues = crate::features::doctor_issues(&app.ctx, &report);
+        *app.ctx.last_report.lock().unwrap() = Some(report.clone());
+        app.doctor = Some((report, issues));
+    }
     for (page, name) in pages {
         app.page = page;
         app.splash = Splash::Hidden;
@@ -806,6 +854,8 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
     // The whole dashboard, for the sections below the fold.
     app.page = Page::Dashboard;
     render_png_sized(&mut app, &dir.join("dashboard-full.png"), 1700.0)?;
+    app.page = Page::Settings;
+    render_png_sized(&mut app, &dir.join("settings-full.png"), 2600.0)?;
 
     // The start-up screen in its three states.
     let info = UpdateInfo {

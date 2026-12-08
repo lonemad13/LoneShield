@@ -292,7 +292,7 @@ pub struct Settings {
     pub auto_update: bool,
     /// Global keyboard shortcuts (work while RouteX is in the background).
     pub hotkeys: Vec<Hotkey>,
-    /// Actions offered in the Quick Actions palette, the mini window and the tray, in order.
+    /// Actions offered in the Quick Actions palette and the tray menu.
     pub quick_actions: Vec<QuickAction>,
     /// Which events show a Windows notification.
     pub notifications: Notifications,

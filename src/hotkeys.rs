@@ -222,3 +222,24 @@ mod tests {
         assert!(duplicates(&[h("ctrl-alt-r"), h("ctrl-alt-q")]).is_empty());
     }
 }
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    /// Registers a real global shortcut through the hotkey thread and reads its state back.
+    #[test]
+    #[ignore = "touches the real Windows hotkey table"]
+    fn registers_with_windows() {
+        let hk = Hotkeys::start(vec![Hotkey { action: QuickAction::ShowWindow, keys: "ctrl-alt-shift-f11".into(), enabled: true }], |_| {});
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(hk.states()[0].result, Ok(()));
+        // The same keys from a second thread are taken now: reported as a conflict.
+        let other = Hotkeys::start(vec![Hotkey { action: QuickAction::ShowWindow, keys: "ctrl-alt-shift-f11".into(), enabled: true }], |_| {});
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(other.states()[0].result, Err("Taken by another program".to_string()));
+        hk.reload(vec![]);
+        other.reload(vec![]);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+}

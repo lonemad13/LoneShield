@@ -149,6 +149,7 @@ pub fn route_color(route: &str) -> Color {
     match route {
         "DIRECT" => DIRECT,
         "PROXY" => PROXY,
+        "LOCAL" => super::map::LOCAL,
         _ => MIXED,
     }
 }
@@ -159,6 +160,7 @@ pub fn route_tag(ui: &mut Ui<'_>, route: &str) {
         "DIRECT" => "Direct",
         "PROXY" => "Proxy",
         "MIXED" => "Mixed",
+        "LOCAL" => "Local",
         other => other,
     };
     tag(ui, label, route_color(route));

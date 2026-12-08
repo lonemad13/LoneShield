@@ -51,6 +51,12 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 - Stored credentials encrypted with Windows DPAPI. Crash recovery removes leftover routes and processes.
 - Update check against GitHub Releases, with **Update now** (downloads, installs in place and restarts) and an optional automatic update at start-up while disconnected.
 - One RouteX at a time: opening it again brings the running window forward. Installers update the existing install in place.
+- **RouteX Doctor**: scans the network, DNS, core, server, tunnel adapter and routing, explains each problem in plain words with its impact and severity, and repairs what it safely can (after asking first when a repair interrupts the connection). Every repair is verified by running the checks again; problems and repairs are kept in a history. A background monitor records drops and an unresponsive server, and can reconnect once by itself.
+- **Profiles**: General, Gaming, Development, Privacy and Custom, plus your own. Each keeps its own server, mode, rules, DNS and connection behaviour; switch, rename, duplicate, import/export (without credentials) and set a default.
+- **Intelligence**: scores servers from real measurements (latency, jitter, loss, uptime, speed tests) for the scenario you are in, so a steady server beats a fast but unstable one for gaming. Recommendations, insights backed by numbers, 24-hour history, and an opt-in automatic switch when the server stops answering.
+- **Live Network Map**: programs → route (direct, proxy server, local) → destinations, live, with search, filters, zoom, pan and details for every node; site names can be shortened for privacy.
+- **Quick Actions**: global keyboard shortcuts with conflict detection, a Quick Actions palette, a mini always-on-top window, a richer tray menu (status, profiles, recent servers, recommended server) and Windows notifications you can choose.
+- **Network Diagnostics**: one-click scan of connectivity, DNS, proxy, TUN, routing and IPv4/IPv6 with pass/warning/fail results, timings, plain explanations and technical details; export a report without credentials, server addresses or subscription data.
 
 ### Requirements
 
@@ -135,6 +141,12 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 - اطلاعات ورود سرورها با DPAPI ویندوز رمزنگاری می‌شوند. بعد از کرش، مسیرها و پروسه‌های باقیمانده پاک می‌شوند.
 - بررسی نسخه جدید از Releases گیت‌هاب، با دکمه **Update now** (دانلود، نصب روی همان نسخه و اجرای دوباره) و آپدیت خودکار اختیاری هنگام اجرا وقتی متصل نیستید.
 - فقط یک RouteX اجرا می‌شود: اگر دوباره بازش کنید، همان پنجره قبلی جلو می‌آید. نصب‌کننده نسخه جدید را روی نسخه قبلی نصب می‌کند.
+- **RouteX Doctor**: شبکه، DNS، هسته، سرور، آداپتور تونل و مسیریابی را بررسی می‌کند، هر مشکل را به زبان ساده با اثر و شدتش توضیح می‌دهد و آنچه را بی‌خطر است خودش درست می‌کند (اگر اتصال قطع شود، اول می‌پرسد). نتیجه هر تعمیر با بررسی دوباره تأیید و در تاریخچه ثبت می‌شود.
+- **پروفایل‌ها**: عمومی، گیمینگ، توسعه، حریم خصوصی و سفارشی؛ هرکدام سرور، حالت، قوانین، DNS و رفتار اتصال خودش را دارد.
+- **هوشمندی**: امتیاز سرورها از اندازه‌گیری واقعی (تأخیر، جیتر، از دست رفتن درخواست، پایداری، تست سرعت) بر اساس کاربری، پیشنهاد سرور، بینش‌های مستند و تاریخچه ۲۴ ساعته.
+- **نقشه زنده شبکه**: برنامه‌ها ← مسیر (مستقیم، سرور پروکسی، محلی) ← مقصدها، به‌صورت زنده با جستجو، فیلتر، زوم و جزئیات.
+- **اقدامات سریع**: میانبرهای سراسری کیبورد با تشخیص تداخل، پنل اقدامات سریع، پنجره کوچک همیشه‌رو، منوی کامل‌تر تری و اعلان‌های ویندوز.
+- **عیب‌یابی شبکه**: بررسی یک‌کلیکی اتصال، DNS، پروکسی، TUN، مسیریابی و IPv4/IPv6 با نتیجه، زمان و توضیح، و خروجی گزارش بدون اطلاعات محرمانه.
 
 ### پیش‌نیازها
 

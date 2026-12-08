@@ -28,7 +28,7 @@ pub fn format_bytes(n: u64) -> String {
 }
 
 /// A rate split into number and unit, for the stat cards ("1.2", "MB/s").
-fn rate_parts(n: u64) -> (String, String) {
+pub(crate) fn rate_parts(n: u64) -> (String, String) {
     let s = format_bytes(n);
     match s.split_once(' ') {
         Some((v, u)) => (v.to_string(), format!("{u}/s")),
@@ -36,7 +36,7 @@ fn rate_parts(n: u64) -> (String, String) {
     }
 }
 
-fn format_time(ms: Option<u64>) -> String {
+pub(crate) fn format_time(ms: Option<u64>) -> String {
     match ms {
         Some(ms) if ms > 0 => chrono::DateTime::from_timestamp_millis(ms as i64)
             .map(|d| d.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
@@ -61,7 +61,7 @@ fn kind_label(k: RuleKind) -> &'static str {
     }
 }
 
-fn mode_label(mode: Mode) -> &'static str {
+pub(crate) fn mode_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Vpn => "VPN",
         Mode::Gaming => "Gaming",
@@ -70,7 +70,7 @@ fn mode_label(mode: Mode) -> &'static str {
 }
 
 /// Colour and label of the tunnel state.
-fn state_look(state: &str) -> (Color, &'static str) {
+pub(crate) fn state_look(state: &str) -> (Color, &'static str) {
     match state {
         "connected" => (GREEN, "Connected"),
         "starting" => (AMBER, "Connecting"),
@@ -81,7 +81,7 @@ fn state_look(state: &str) -> (Color, &'static str) {
 }
 
 /// Relay delay coloured by how good it is.
-fn delay_color(ms: u64) -> Color {
+pub(crate) fn delay_color(ms: u64) -> Color {
     if ms < 250 {
         GREEN_TEXT
     } else if ms < 500 {
@@ -92,7 +92,7 @@ fn delay_color(ms: u64) -> Color {
 }
 
 /// A labelled field in a column of a given width (fields have no size of their own).
-fn field_w(ui: &mut Ui<'_>, width: Option<f32>, label: &str, f: impl FnOnce(&mut Ui<'_>)) {
+pub(crate) fn field_w(ui: &mut Ui<'_>, width: Option<f32>, label: &str, f: impl FnOnce(&mut Ui<'_>)) {
     let column = ui.column();
     let column = match width {
         Some(w) => column.w(w),
@@ -104,7 +104,7 @@ fn field_w(ui: &mut Ui<'_>, width: Option<f32>, label: &str, f: impl FnOnce(&mut
 }
 
 /// A one-pixel divider.
-fn divider(ui: &mut Ui<'_>) {
+pub(crate) fn divider(ui: &mut Ui<'_>) {
     ui.row().w_fill().h(1).bg(BORDER_SOFT).children(|_| {});
 }
 
@@ -127,10 +127,22 @@ impl RouteX {
                 });
                 ui.sidebar_label("Overview");
                 ui.sidebar_item(&mut self.page, Page::Dashboard, "Dashboard").icon(IconName::Home);
+                ui.sidebar_item(&mut self.page, Page::Profiles, "Profiles").icon(IconName::Layers);
                 ui.sidebar_item(&mut self.page, Page::Servers, "Servers").icon(IconName::Server);
+                ui.sidebar_item(&mut self.page, Page::Intelligence, "Intelligence").icon(IconName::Sparkle);
                 ui.sidebar_label("Routing");
+                ui.sidebar_item(&mut self.page, Page::Map, "Live Network Map").icon(IconName::Map);
                 ui.sidebar_item(&mut self.page, Page::Rules, "Rules").icon(IconName::ShieldCheck);
                 ui.sidebar_item(&mut self.page, Page::Logs, "Connection logs").icon(IconName::List);
+                ui.sidebar_label("Health");
+                let open = self.ctx.doctor.open_keys().len();
+                let doctor = ui.sidebar_item(&mut self.page, Page::Doctor, "Doctor").icon(IconName::Wrench);
+                if open > 0 {
+                    drop(doctor.badge(open));
+                } else {
+                    drop(doctor);
+                }
+                ui.sidebar_item(&mut self.page, Page::Diagnostics, "Diagnostics").icon(IconName::Compass);
                 ui.sidebar_label("App");
                 ui.sidebar_item(&mut self.page, Page::Settings, "Settings").icon(IconName::Settings);
                 ui.spacer();
@@ -146,6 +158,9 @@ impl RouteX {
                     });
                     ui.text(name.unwrap_or_else(|| "No server selected".into())).font_semibold().truncate();
                     hint(ui, format_args!("Mode: {}", mode_label(snap.settings.mode)));
+                    if let Some(p) = snap.active_usage_profile() {
+                        hint(ui, format_args!("Profile: {}", p.name));
+                    }
                 });
                 let mut quit = false;
                 ui.row().w_fill().items_center().justify_between().pt(8).pl(6).children(|ui| {
@@ -1582,6 +1597,8 @@ impl RouteX {
                     hint(ui, if snap.elevated { "Running as administrator." } else { "Not running as administrator: VPN and Gaming modes are unavailable." });
                 });
             });
+
+            self.quick_settings(ui, snap);
         });
 
         if let Some(s) = save_now {
