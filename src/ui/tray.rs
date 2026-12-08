@@ -12,6 +12,12 @@ pub enum TrayMsg {
     Toggle,
     Profile(String),
     Mode(crate::model::Mode),
+    /// A quick action (tray entry or global shortcut).
+    Quick(crate::model::QuickAction),
+    /// Activate a RouteX profile.
+    UsageProfile(String),
+    /// Switch to a recent server (reconnects when connected).
+    Server(String),
     Quit,
 }
 
@@ -47,7 +53,19 @@ impl Tray {
                 "mode:vpn" => Some(TrayMsg::Mode(crate::model::Mode::Vpn)),
                 "mode:gaming" => Some(TrayMsg::Mode(crate::model::Mode::Gaming)),
                 "mode:proxy" => Some(TrayMsg::Mode(crate::model::Mode::Proxy)),
-                other => other.strip_prefix("profile:").map(|p| TrayMsg::Profile(p.to_string())),
+                other => {
+                    if let Some(p) = other.strip_prefix("profile:") {
+                        Some(TrayMsg::Profile(p.to_string()))
+                    } else if let Some(p) = other.strip_prefix("usage:") {
+                        Some(TrayMsg::UsageProfile(p.to_string()))
+                    } else if let Some(p) = other.strip_prefix("recent:") {
+                        Some(TrayMsg::Server(p.to_string()))
+                    } else if let Some(q) = other.strip_prefix("quick:") {
+                        crate::model::QuickAction::ALL.iter().find(|a| format!("{a:?}") == q).map(|a| TrayMsg::Quick(*a))
+                    } else {
+                        None
+                    }
+                }
             };
             if let Some(m) = msg {
                 let _ = menu_tx.send(m);
@@ -71,7 +89,7 @@ impl Tray {
     }
 
     /// Rebuilds the menu from the current servers and tunnel state.
-    pub fn refresh(&self, snap: &Snap) {
+    pub fn refresh(&self, snap: &Snap, recommended: Option<(String, String, u32)>) {
         let running = snap.running();
         let show = MenuItem::with_id("show", "Show RouteX", true, None);
         let toggle = MenuItem::with_id("toggle", if running { "Disconnect" } else { "Connect" }, true, None);
@@ -111,13 +129,69 @@ impl Tray {
             .collect();
         let mode_refs: Vec<&dyn IsMenuItem> = mode_items.iter().map(|c| c as &dyn IsMenuItem).collect();
         let Ok(mode_menu) = Submenu::with_items("Mode", true, &mode_refs) else { return };
-        let Ok(menu) = Menu::with_items(&[&show, &toggle, &mode_menu, &servers, &separator, &quit]) else { return };
+        // Status line: real state, server, profile and latency (only when measured).
+        let profile = snap.active_usage_profile().map(|p| p.name.clone()).unwrap_or_else(|| "no profile".into());
+        let status = match snap.tunnel.state.as_str() {
+            "connected" => format!(
+                "Connected · {} · {}{}",
+                snap.tunnel.profile_name.clone().unwrap_or_default(),
+                profile,
+                snap.tunnel.latency_ms.map(|ms| format!(" · {ms} ms")).unwrap_or_default()
+            ),
+            "starting" => "Connecting…".to_string(),
+            "error" => "Connection failed".to_string(),
+            _ => format!("Disconnected · {profile}"),
+        };
+        let status_item = MenuItem::with_id("status", status, false, None);
+        let separator2 = PredefinedMenuItem::separator();
+
+        let usage: Vec<CheckMenuItem> = snap
+            .usage_profiles
+            .iter()
+            .map(|p| CheckMenuItem::with_id(format!("usage:{}", p.id), &p.name, true, snap.active_usage.as_deref() == Some(p.id.as_str()), None))
+            .collect();
+        let usage_refs: Vec<&dyn IsMenuItem> = usage.iter().map(|c| c as &dyn IsMenuItem).collect();
+        let Ok(profiles_menu) = Submenu::with_items(if running { "Profile (reconnects)" } else { "Profile" }, !usage.is_empty(), &usage_refs) else { return };
+
+        let recent: Vec<MenuItem> = snap
+            .recent_servers
+            .iter()
+            .filter(|id| snap.profiles.iter().any(|p| &p.id == *id))
+            .take(5)
+            .map(|id| {
+                let current = snap.active.as_deref() == Some(id.as_str());
+                MenuItem::with_id(format!("recent:{id}"), format!("{}{}", snap.server_name(id), if current { "  (in use)" } else { "" }), !current, None)
+            })
+            .collect();
+        let none_recent = MenuItem::with_id("none-recent", "No recent servers", false, None);
+        let recent_refs: Vec<&dyn IsMenuItem> = if recent.is_empty() { vec![&none_recent] } else { recent.iter().map(|c| c as &dyn IsMenuItem).collect() };
+        let Ok(recent_menu) = Submenu::with_items("Recent servers", true, &recent_refs) else { return };
+
+        let rec_label = match &recommended {
+            Some((id, name, score)) if snap.active.as_deref() != Some(id.as_str()) => format!("Use recommended: {name} (score {score})"),
+            Some((_, name, _)) => format!("Recommended: {name} (in use)"),
+            None => "No recommendation yet".to_string(),
+        };
+        let rec_on = recommended.as_ref().map(|(id, _, _)| snap.active.as_deref() != Some(id.as_str())).unwrap_or(false);
+        let rec_item = MenuItem::with_id("quick:UseRecommendedServer", rec_label, rec_on, None);
+
+        let quick: Vec<MenuItem> = snap
+            .settings
+            .quick_actions
+            .iter()
+            .filter(|a| !matches!(a, crate::model::QuickAction::ToggleConnection | crate::model::QuickAction::UseRecommendedServer | crate::model::QuickAction::ShowWindow))
+            .map(|a| MenuItem::with_id(format!("quick:{a:?}"), a.label(), true, None))
+            .collect();
+        let quick_refs: Vec<&dyn IsMenuItem> = quick.iter().map(|c| c as &dyn IsMenuItem).collect();
+        let Ok(quick_menu) = Submenu::with_items("Quick actions", !quick.is_empty(), &quick_refs) else { return };
+
+        let Ok(menu) = Menu::with_items(&[&status_item, &separator2, &show, &toggle, &profiles_menu, &mode_menu, &servers, &recent_menu, &rec_item, &quick_menu, &separator, &quit]) else { return };
         let _ = self.icon.set_menu(Some(Box::new(menu)));
         let tip = match snap.tunnel.state.as_str() {
-            "connected" => "RouteX: connected",
-            "starting" => "RouteX: connecting…",
-            "error" => "RouteX: error",
-            _ => "RouteX: disconnected",
+            "connected" => format!("RouteX: connected via {}", snap.tunnel.profile_name.clone().unwrap_or_default()),
+            "starting" => "RouteX: connecting…".to_string(),
+            "error" => "RouteX: error".to_string(),
+            _ => "RouteX: disconnected".to_string(),
         };
         let _ = self.icon.set_tooltip(Some(tip));
     }
