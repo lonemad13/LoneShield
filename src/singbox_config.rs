@@ -178,10 +178,15 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
 /// Minimal config used only to measure relay delay: one proxy outbound, no inbound and no TUN,
 /// so it needs no administrator rights. `auto_detect_interface` keeps its sockets on the physical
 /// NIC, which also makes the measurement valid while the main tunnel is running.
-pub fn build_test_config(profile: &Profile, clash_port: u16, clash_secret: &str, cache_path: &str) -> Result<Value, String> {
+pub fn build_test_config(profile: &Profile, clash_port: u16, clash_secret: &str, cache_path: &str, inbound_port: Option<u16>) -> Result<Value, String> {
     profile.validate()?;
+    // A speed test needs a local port to send its requests through; a delay test needs none.
+    let inbounds: Vec<Value> = inbound_port
+        .map(|p| vec![json!({ "type": "mixed", "tag": "test-in", "listen": "127.0.0.1", "listen_port": p })])
+        .unwrap_or_default();
     Ok(json!({
         "log": { "level": "error" },
+        "inbounds": inbounds,
         "outbounds": [proxy_outbound(profile), { "type": "direct", "tag": DIRECT_TAG }],
         "route": {
             "auto_detect_interface": true,

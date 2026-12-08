@@ -30,13 +30,41 @@ pub struct AppCtx {
     pub http: reqwest::Client,
     /// Checked once at startup: TUN mode needs administrator rights.
     pub elevated: bool,
+    /// Measurements and scores of servers (RouteX Intelligence).
+    pub intel: crate::intel::Intel,
+    /// Problems found and repaired (RouteX Doctor).
+    pub doctor: crate::doctor::DoctorStore,
+    /// The newest diagnostic scan and the progress of a running one.
+    pub last_report: Mutex<Option<crate::diagnostics::Report>>,
+    pub diag_progress: Arc<crate::diagnostics::Progress>,
+    /// One scan at a time.
+    pub scanning: std::sync::atomic::AtomicBool,
 }
 
 impl AppCtx {
     /// Persists the current state. Callers must not hold the `data` lock across this call.
+    /// The active RouteX profile is updated from the live configuration first, so a profile
+    /// always holds what the user last set while it was active.
     pub fn save(&self) -> Result<(), String> {
-        let d = self.data.lock().unwrap();
+        let mut d = self.data.lock().unwrap();
+        crate::profiles::sync_active(&mut d);
         self.store.save(&d)
+    }
+
+    /// Server ids, in the user's order.
+    pub fn server_ids(&self) -> Vec<String> {
+        self.data.lock().unwrap().profiles.iter().map(|p| p.id.clone()).collect()
+    }
+
+    pub fn server_name(&self, id: &str) -> String {
+        self.data.lock().unwrap().profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| "A removed server".into())
+    }
+
+    /// The Intelligence scenario of the active RouteX profile.
+    pub fn scenario(&self) -> crate::intel::Scenario {
+        let d = self.data.lock().unwrap();
+        let kind = d.active_usage_profile.as_ref().and_then(|id| d.usage_profiles.iter().find(|p| &p.id == id)).map(|p| p.kind).unwrap_or_default();
+        crate::intel::Scenario::for_profile(kind)
     }
 }
 
@@ -61,6 +89,7 @@ pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
     if migrate_dns {
         persisted.settings.direct_dns = crate::model::AUTO_DNS.into();
     }
+    let seeded = crate::profiles::seed(&mut persisted);
     let resource_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
     let ctx = Arc::new(AppCtx {
         data: Mutex::new(persisted),
@@ -71,7 +100,16 @@ pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
         datasets: Datasets::new(app_data.join("datasets")),
         http: reqwest::Client::builder().user_agent("RouteX").build().map_err(|e| e.to_string())?,
         elevated: crate::netwin::is_elevated(),
+        intel: crate::intel::Intel::load(&app_data),
+        doctor: crate::doctor::DoctorStore::load(&app_data),
+        last_report: Mutex::new(None),
+        diag_progress: Arc::new(crate::diagnostics::Progress::default()),
+        scanning: std::sync::atomic::AtomicBool::new(false),
     });
+    ctx.intel.prune(&ctx.server_ids());
+    if seeded && warning.is_none() {
+        let _ = ctx.save();
+    }
     if let Some(w) = &warning {
         ctx.logs.push(logs::system(w.clone(), "error"));
     }
@@ -92,6 +130,7 @@ pub fn start_background(ctx: Arc<AppCtx>, app: AppHandle) {
         let _ = a.emit("logs-changed", ());
     });
     tokio::spawn(subscription_auto_refresh(ctx.clone(), app.clone()));
+    tokio::spawn(crate::watch::watchdog(ctx.clone(), app.clone()));
     tokio::spawn(dataset_auto_update(ctx, app));
 }
 

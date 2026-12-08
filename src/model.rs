@@ -290,6 +290,120 @@ pub struct Settings {
     pub proxy_port: u16,
     /// Download and install new releases at startup (only while disconnected).
     pub auto_update: bool,
+    /// Global keyboard shortcuts (work while RouteX is in the background).
+    pub hotkeys: Vec<Hotkey>,
+    /// Actions offered in the Quick Actions palette and the tray menu.
+    pub quick_actions: Vec<QuickAction>,
+    /// Which events show a Windows notification.
+    pub notifications: Notifications,
+    /// Intelligence: when the connected server stops answering, reconnect through the
+    /// recommended server (only one with fresh measurements). Off unless the user turns it on.
+    pub auto_switch_server: bool,
+    /// Doctor: after an unexpected drop, reconnect once on the same server.
+    pub auto_reconnect: bool,
+    /// Live Network Map: show only the registrable part of destination names.
+    pub mask_destinations: bool,
+}
+
+/// What a quick action, hotkey or tray entry does.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickAction {
+    ToggleConnection,
+    ShowWindow,
+    OpenQuickActions,
+    NextProfile,
+    ToggleGamingMode,
+    ToggleProxyMode,
+    OpenServers,
+    UseRecommendedServer,
+    RunDoctor,
+    RunDiagnostics,
+    OpenNetworkMap,
+    MiniMode,
+}
+
+impl QuickAction {
+    pub const ALL: [QuickAction; 12] = [
+        QuickAction::ToggleConnection,
+        QuickAction::ShowWindow,
+        QuickAction::OpenQuickActions,
+        QuickAction::NextProfile,
+        QuickAction::ToggleGamingMode,
+        QuickAction::ToggleProxyMode,
+        QuickAction::OpenServers,
+        QuickAction::UseRecommendedServer,
+        QuickAction::RunDoctor,
+        QuickAction::RunDiagnostics,
+        QuickAction::OpenNetworkMap,
+        QuickAction::MiniMode,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            QuickAction::ToggleConnection => "Connect / Disconnect",
+            QuickAction::ShowWindow => "Open RouteX",
+            QuickAction::OpenQuickActions => "Open Quick Actions",
+            QuickAction::NextProfile => "Switch to the next profile",
+            QuickAction::ToggleGamingMode => "Turn Gaming mode on or off",
+            QuickAction::ToggleProxyMode => "Turn Proxy mode on or off",
+            QuickAction::OpenServers => "Choose a server",
+            QuickAction::UseRecommendedServer => "Use the recommended server",
+            QuickAction::RunDoctor => "Run RouteX Doctor",
+            QuickAction::RunDiagnostics => "Run network diagnostics",
+            QuickAction::OpenNetworkMap => "Open the Live Network Map",
+            QuickAction::MiniMode => "Open mini mode",
+        }
+    }
+}
+
+/// A global shortcut, written as CPUI shortcut text: "ctrl-alt-r".
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Hotkey {
+    pub action: QuickAction,
+    pub keys: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+#[serde(default)]
+pub struct Notifications {
+    pub connected: bool,
+    pub interrupted: bool,
+    pub profile_switched: bool,
+    pub server_changed: bool,
+    pub recovery: bool,
+}
+
+impl Default for Notifications {
+    fn default() -> Self {
+        Notifications { connected: true, interrupted: true, profile_switched: true, server_changed: true, recovery: true }
+    }
+}
+
+pub fn default_hotkeys() -> Vec<Hotkey> {
+    vec![
+        Hotkey { action: QuickAction::ToggleConnection, keys: "ctrl-alt-r".into(), enabled: true },
+        Hotkey { action: QuickAction::OpenQuickActions, keys: "ctrl-alt-q".into(), enabled: true },
+        Hotkey { action: QuickAction::NextProfile, keys: "ctrl-alt-p".into(), enabled: true },
+        Hotkey { action: QuickAction::MiniMode, keys: "ctrl-alt-m".into(), enabled: true },
+        Hotkey { action: QuickAction::ShowWindow, keys: "ctrl-alt-o".into(), enabled: false },
+    ]
+}
+
+pub fn default_quick_actions() -> Vec<QuickAction> {
+    vec![
+        QuickAction::ToggleConnection,
+        QuickAction::NextProfile,
+        QuickAction::UseRecommendedServer,
+        QuickAction::ToggleGamingMode,
+        QuickAction::RunDoctor,
+        QuickAction::OpenNetworkMap,
+        QuickAction::MiniMode,
+    ]
 }
 
 impl Default for Settings {
@@ -313,8 +427,106 @@ impl Default for Settings {
             games: Vec::new(),
             proxy_port: 10808,
             auto_update: false,
+            hotkeys: default_hotkeys(),
+            quick_actions: default_quick_actions(),
+            notifications: Notifications::default(),
+            auto_switch_server: false,
+            auto_reconnect: false,
+            mask_destinations: false,
         }
     }
+}
+
+/// The usage scenario a profile was made for. Intelligence weighs servers by it.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ProfileKind {
+    #[default]
+    General,
+    Gaming,
+    Development,
+    Privacy,
+    Custom,
+}
+
+impl ProfileKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProfileKind::General => "General",
+            ProfileKind::Gaming => "Gaming",
+            ProfileKind::Development => "Development",
+            ProfileKind::Privacy => "Privacy",
+            ProfileKind::Custom => "Custom",
+        }
+    }
+}
+
+/// A RouteX profile: one usage scenario with its own server, mode, rules, DNS and behaviour.
+/// (Not to be confused with [`Profile`], which is one server configuration.)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageProfile {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub kind: ProfileKind,
+    /// Built-in profiles can be edited and reset, not deleted.
+    #[serde(default)]
+    pub builtin: bool,
+    /// Server (`Profile::id`) this profile connects through.
+    #[serde(default)]
+    pub server_id: Option<String>,
+    #[serde(default)]
+    pub mode: Mode,
+    #[serde(default)]
+    pub games: Vec<String>,
+    #[serde(default = "default_proxy_port")]
+    pub proxy_port: u16,
+    #[serde(default)]
+    pub rules: Vec<CustomRule>,
+    #[serde(default = "default_priority")]
+    pub rule_priority: RulePriority,
+    #[serde(default = "default_direct_dns")]
+    pub direct_dns: String,
+    #[serde(default = "default_proxy_dns")]
+    pub proxy_dns: String,
+    #[serde(default = "default_dns_type")]
+    pub proxy_dns_type: DnsProxyType,
+    #[serde(default)]
+    pub ipv6: bool,
+    #[serde(default)]
+    pub kill_switch: bool,
+    #[serde(default = "default_mtu")]
+    pub mtu: u32,
+    #[serde(default)]
+    pub auto_switch_server: bool,
+    #[serde(default)]
+    pub auto_reconnect: bool,
+    #[serde(default)]
+    pub created_at: u64,
+    #[serde(default)]
+    pub last_used: Option<u64>,
+}
+
+fn default_proxy_port() -> u16 {
+    10808
+}
+fn default_priority() -> RulePriority {
+    RulePriority::AfterIran
+}
+fn default_direct_dns() -> String {
+    Settings::default().direct_dns
+}
+fn default_proxy_dns() -> String {
+    Settings::default().proxy_dns
+}
+fn default_dns_type() -> DnsProxyType {
+    DnsProxyType::Tls
+}
+fn default_mtu() -> u32 {
+    9000
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -347,6 +559,17 @@ pub struct Persisted {
     /// Traffic per local day, kept for the last 60 days.
     #[serde(default)]
     pub traffic_history: Vec<DayTraffic>,
+    /// RouteX profiles (usage scenarios). Seeded with the built-in ones on first start.
+    #[serde(default)]
+    pub usage_profiles: Vec<UsageProfile>,
+    #[serde(default)]
+    pub active_usage_profile: Option<String>,
+    /// Applied at start-up, while disconnected.
+    #[serde(default)]
+    pub default_usage_profile: Option<String>,
+    /// Servers connected through most recently, newest first (ids, at most eight).
+    #[serde(default)]
+    pub recent_servers: Vec<String>,
 }
 
 pub fn now_ms() -> u64 {

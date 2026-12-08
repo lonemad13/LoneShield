@@ -1,15 +1,20 @@
 //! CPUI front end. The app owns its state (CPUI rule 1); slow work runs on the Tokio runtime and
 //! reports back through a channel plus a `Waker` (CPUI guide, section 8).
 
+mod doctor_page;
+mod intel_page;
 mod kit;
+mod map;
 mod pages;
+mod profiles_page;
+mod quick;
 mod splash;
 mod tray;
 
 use crate::commands::{self, LatencyResult, UpdateInfo};
 use crate::ctx::AppCtx;
 use crate::datasets::DatasetStatus;
-use crate::model::{CustomRule, DayTraffic, Profile, RouteAction, RuleKind, Settings, Subscription};
+use crate::model::{CustomRule, DayTraffic, Profile, RouteAction, RuleKind, Settings, Subscription, UsageProfile};
 use crate::shim::{AppHandle, Sink};
 use crate::tunnel::TunnelStatus;
 use cpui::{App, AppControl, Bitmap, Options, Theme, Ui, Waker, Window};
@@ -65,9 +70,14 @@ impl Bus {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Dashboard,
+    Profiles,
     Servers,
+    Intelligence,
+    Map,
     Rules,
     Logs,
+    Doctor,
+    Diagnostics,
     Settings,
 }
 
@@ -84,6 +94,12 @@ pub enum Done {
     Programs(Vec<String>),
     /// Result of the update check made while the splash screen shows.
     StartupUpdate(Option<UpdateInfo>),
+    ProfileApplied(crate::features::ApplyReport),
+    Scan(crate::diagnostics::Report),
+    DoctorScan(crate::diagnostics::Report, Vec<crate::doctor::Issue>),
+    /// Issue key, what happened, whether the problem is gone.
+    Fixed(String, String, bool),
+    ReportText(String),
 }
 
 pub struct OpResult {
@@ -104,11 +120,23 @@ pub struct Snap {
     pub kill_switch_active: bool,
     pub traffic: Vec<DayTraffic>,
     pub elevated: bool,
+    pub usage_profiles: Vec<UsageProfile>,
+    pub active_usage: Option<String>,
+    pub default_usage: Option<String>,
+    pub recent_servers: Vec<String>,
 }
 
 impl Snap {
     pub fn running(&self) -> bool {
         self.tunnel.state == "connected" || self.tunnel.state == "starting"
+    }
+
+    pub fn active_usage_profile(&self) -> Option<&UsageProfile> {
+        self.active_usage.as_ref().and_then(|id| self.usage_profiles.iter().find(|p| &p.id == id))
+    }
+
+    pub fn server_name(&self, id: &str) -> String {
+        self.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| "A removed server".into())
     }
 }
 
@@ -157,6 +185,10 @@ fn snapshot(ctx: &AppCtx, cache: &mut Option<SlowState>) -> Snap {
         singbox: None,
         kill_switch_active: false,
         elevated: ctx.elevated,
+        usage_profiles: d.usage_profiles.clone(),
+        active_usage: d.active_usage_profile.clone(),
+        default_usage: d.default_usage_profile.clone(),
+        recent_servers: d.recent_servers.clone(),
     };
     drop(d);
     let slow = slow_state(ctx, &settings, cache);
@@ -230,6 +262,33 @@ pub struct RouteX {
     pub(crate) slow: Option<SlowState>,
     /// Log entries shown on the Logs page, with the filter and time they were read.
     pub(crate) logs_cache: Option<(std::time::Instant, Option<&'static str>, Option<&'static str>, Arc<Vec<crate::logs::LogEntry>>)>,
+
+    // Profiles
+    pub(crate) new_profile_name: String,
+    pub(crate) new_profile_kind: crate::model::ProfileKind,
+    pub(crate) pending_profile_switch: Option<String>,
+    pub(crate) pending_profile_delete: Option<UsageProfile>,
+    pub(crate) profile_edit: Option<(String, String, String)>,
+    pub(crate) profile_import: String,
+    // Intelligence
+    pub(crate) scenario: Option<crate::intel::Scenario>,
+    pub(crate) history_server: Option<String>,
+    // Doctor and diagnostics
+    pub(crate) doctor: Option<(crate::diagnostics::Report, Vec<crate::doctor::Issue>)>,
+    pub(crate) pending_fix: Option<(crate::doctor::Issue, crate::doctor::FixOption)>,
+    pub(crate) fix_results: HashMap<String, (String, bool)>,
+    pub(crate) report_text: Option<String>,
+    /// Report text waiting for the save dialog's answer.
+    pub(crate) pending_report: Option<String>,
+    // Live Network Map
+    pub(crate) map: map::MapState,
+    // Quick Actions
+    pub(crate) pending: quick::Pending,
+    pub(crate) palette_search: String,
+    pub(crate) hotkeys: Option<Arc<crate::hotkeys::Hotkeys>>,
+    pub(crate) recording: Option<usize>,
+    /// For animations (the map's moving traffic).
+    pub(crate) started_at: std::time::Instant,
 }
 
 pub fn theme() -> Theme {
@@ -304,6 +363,25 @@ impl RouteX {
             logo: Bitmap::from_png(include_bytes!("../../assets/window.png")).ok(),
             slow: None,
             logs_cache: None,
+            new_profile_name: String::new(),
+            new_profile_kind: crate::model::ProfileKind::Custom,
+            pending_profile_switch: None,
+            pending_profile_delete: None,
+            profile_edit: None,
+            profile_import: String::new(),
+            scenario: None,
+            history_server: None,
+            doctor: None,
+            pending_fix: None,
+            fix_results: HashMap::new(),
+            report_text: None,
+            pending_report: None,
+            map: map::MapState::default(),
+            pending: quick::Pending::default(),
+            palette_search: String::new(),
+            hotkeys: None,
+            recording: None,
+            started_at: std::time::Instant::now(),
         }
     }
 
@@ -457,6 +535,46 @@ impl RouteX {
                 Ok(Done::Update(info)) => self.update_info = Some(info),
                 Ok(Done::SingBox(v)) => self.singbox_version = Some(v),
                 Ok(Done::Programs(p)) => self.programs = p,
+                Ok(Done::ProfileApplied(r)) => {
+                    let mut text = format!("Profile \"{}\" is active{}", r.name, if r.reconnected { "; reconnected" } else { "" });
+                    if let Some(n) = &r.note {
+                        text.push_str(&format!(". {n}"));
+                    }
+                    if r.problems.is_empty() {
+                        self.toast_ok(text);
+                    } else {
+                        self.toast_err(format!("{text}, but these settings were not applied: {}", r.problems.join(", ")));
+                    }
+                    self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Ok(Done::Scan(report)) => {
+                    self.toast_ok(format!(
+                        "Scan finished: {} passed, {} warnings, {} failed",
+                        report.count(crate::diagnostics::Status::Passed),
+                        report.count(crate::diagnostics::Status::Warning),
+                        report.count(crate::diagnostics::Status::Failed)
+                    ));
+                }
+                Ok(Done::DoctorScan(report, issues)) => {
+                    if issues.is_empty() {
+                        self.toast_ok("RouteX Doctor found no problems");
+                    }
+                    self.doctor = Some((report, issues));
+                }
+                Ok(Done::Fixed(key, text, gone)) => {
+                    self.fix_results.insert(key.clone(), (text.clone(), gone));
+                    if gone {
+                        self.toast_ok(format!("Fixed: {text}"));
+                    } else {
+                        self.toast_ok(format!("{text}. The problem is still detected; see the details."));
+                    }
+                    if gone {
+                        if let Some((_, issues)) = self.doctor.as_mut() {
+                            issues.retain(|i| i.key != key);
+                        }
+                    }
+                }
+                Ok(Done::ReportText(t)) => self.report_text = Some(t),
                 Ok(Done::StartupUpdate(info)) => {
                     let since = match self.splash {
                         Splash::Checking(t) => Some(t),
@@ -644,6 +762,19 @@ fn load_demo(app: &mut RouteX) {
             AppUsage { name: "steam.exe".into(), route: "DIRECT".into(), up: 600_000, down: 74_000_000, direct: 2, proxy: 0, ..Default::default() },
         ];
     }
+    {
+        // Sample measurements for the Intelligence page (kept in memory; never saved).
+        let ids: Vec<String> = app.ctx.data.lock().unwrap().profiles.iter().map(|p| p.id.clone()).collect();
+        let samples: [&[u32]; 5] = [&[180, 185, 179, 190, 182], &[120, 260, 115, 310, 130], &[260, 270, 262, 268, 265], &[300, 0, 305, 0, 298], &[390, 400, 395, 410, 388]];
+        for (id, lat) in ids.iter().zip(samples) {
+            for _ in 0..3 {
+                app.ctx.intel.record_round(id, crate::intel::Source::Test, 5, lat.iter().copied().filter(|v| *v > 0).collect());
+            }
+        }
+        let mut d = app.ctx.data.lock().unwrap();
+        d.usage_profiles.clear();
+        crate::profiles::seed(&mut d);
+    }
     app.public_ip = Some((connected_at, "203.0.113.24".into()));
     app.singbox_version = Some("sing-box version 1.14.8".into());
     app.expanded_app = Some("chrome.exe".into());
@@ -658,9 +789,14 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
     }
     let pages = [
         (Page::Dashboard, "dashboard"),
+        (Page::Profiles, "profiles"),
         (Page::Servers, "servers"),
+        (Page::Intelligence, "intelligence"),
+        (Page::Map, "map"),
         (Page::Rules, "rules"),
         (Page::Logs, "logs"),
+        (Page::Doctor, "doctor"),
+        (Page::Diagnostics, "diagnostics"),
         (Page::Settings, "settings"),
     ];
     // Preview only: a few entries so the log layout can be checked without a live tunnel.
@@ -685,6 +821,30 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
             message: message.to_string(),
         });
     }
+    // Preview only: a scan result, so the Doctor and Diagnostics layouts can be checked.
+    {
+        use crate::diagnostics::{Category, CheckResult, Report, Status};
+        let c = |id: &'static str, category, name: &'static str, status, result: &str, expl: &str, detail: &str, ms| CheckResult { id, category, name, status, result: result.into(), explanation: expl.into(), detail: detail.into(), duration_ms: ms };
+        let report = Report {
+            started_at: now - 24_000,
+            finished_at: now,
+            tunnel_state: "connected".into(),
+            mode: crate::model::Mode::Vpn,
+            checks: vec![
+                c("net.adapter", Category::Connectivity, "Network adapter", Status::Passed, "1 connected", "Your network adapter is connected.", "Wi-Fi (Intel Wi-Fi 6)", None),
+                c("net.internet", Category::Connectivity, "External connectivity", Status::Passed, "Reached in 41 ms (through RouteX)", "The internet is reachable.", "", Some(41)),
+                c("dns.system", Category::Dns, "DNS resolution", Status::Passed, "Resolved in 38 ms", "Website names are found quickly.", "", Some(38)),
+                c("dns.proxy", Category::Dns, "DNS through the proxy", Status::Failed, "Answered with the filter's address", "Blocked sites resolve to the filter (10.10.34.x) instead of their real address, so they will not open.", "www.youtube.com → 10.10.34.35", Some(90)),
+                c("proxy.relay", Category::Proxy, "Connection through the server", Status::Warning, "1 of 3 requests lost", "The server works but drops some requests.", "3 requests: 182 ms, no answer, 190 ms", Some(182)),
+                c("tun.adapter", Category::Tun, "TUN interface", Status::Passed, "Up", "The RouteX adapter is running.", "", None),
+                c("route.live", Category::Routing, "Direct / Proxy classification", Status::Passed, "Iranian direct, foreign through the proxy", "Traffic takes the route it should.", "", None),
+                c("ip.v6", Category::Ip, "IPv6 connectivity", Status::NotApplicable, "No IPv6 address", "Your network does not use IPv6.", "", None),
+            ],
+        };
+        let issues = crate::features::doctor_issues(&app.ctx, &report);
+        *app.ctx.last_report.lock().unwrap() = Some(report.clone());
+        app.doctor = Some((report, issues));
+    }
     for (page, name) in pages {
         app.page = page;
         app.splash = Splash::Hidden;
@@ -694,6 +854,8 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
     // The whole dashboard, for the sections below the fold.
     app.page = Page::Dashboard;
     render_png_sized(&mut app, &dir.join("dashboard-full.png"), 1700.0)?;
+    app.page = Page::Settings;
+    render_png_sized(&mut app, &dir.join("settings-full.png"), 2600.0)?;
 
     // The start-up screen in its three states.
     let info = UpdateInfo {
@@ -753,10 +915,17 @@ impl App for RouteX {
                 ToastKind::Err => ui.toast(text).danger(),
             };
         }
+        let snap = snapshot(&self.ctx, &mut self.slow);
+        if ui.window() == quick::mini_window() {
+            if snap.tunnel.state == "connected" {
+                ui.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            self.mini_ui(ui, &snap);
+            return;
+        }
         if self.splash_page(ui) {
             return;
         }
-        let snap = snapshot(&self.ctx, &mut self.slow);
         self.maybe_fetch_ip(&snap);
         if snap.tunnel.state == "connected" {
             // Live speeds and app usage change every second while connected.
@@ -766,12 +935,21 @@ impl App for RouteX {
             self.sidebar(ui, &snap);
             ui.column().fill().children(|ui| match self.page {
                 Page::Dashboard => self.dashboard(ui, &snap),
+                Page::Profiles => self.profiles_page(ui, &snap),
                 Page::Servers => self.servers(ui, &snap),
+                Page::Intelligence => self.intel_page(ui, &snap),
+                Page::Map => self.map_page(ui, &snap),
                 Page::Rules => self.rules(ui, &snap),
                 Page::Logs => self.logs_page(ui, &snap),
+                Page::Doctor => self.doctor_page(ui, &snap),
+                Page::Diagnostics => self.diagnostics_page(ui, &snap),
                 Page::Settings => self.settings_page(ui, &snap),
             });
         });
+        self.palette(ui, &snap);
+        if self.is_busy("scan") || self.is_busy("doctor") {
+            ui.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         if !self.toasts.is_empty() {
             // A page action queued a message; show it on the next frame.
             ui.request_repaint();
@@ -794,6 +972,16 @@ impl App for RouteX {
                 let _ = tx.send(tray::TrayMsg::Show);
                 w.wake();
             });
+        }
+        if self.hotkeys.is_none() {
+            if let Some(w) = self.waker.clone() {
+                let tx = self.tray_tx.clone();
+                let list = self.ctx.data.lock().unwrap().settings.hotkeys.clone();
+                self.hotkeys = Some(crate::hotkeys::Hotkeys::start(list, move |a| {
+                    let _ = tx.send(tray::TrayMsg::Quick(a));
+                    w.wake();
+                }));
+            }
         }
         if self.tray.is_none() {
             if let Some(w) = self.waker.clone() {
@@ -843,11 +1031,23 @@ impl App for RouteX {
                         self.update_settings(|st| st.mode = mode);
                     }
                 }
+                tray::TrayMsg::Quick(a) => self.quick(a),
+                tray::TrayMsg::UsageProfile(id) => self.activate_profile(id),
+                tray::TrayMsg::Server(id) => self.switch_server(id),
                 tray::TrayMsg::Quit => {
                     app.quit();
                     self.quit_now();
                 }
             }
+        }
+        if std::mem::take(&mut self.pending.show) {
+            app.open_window(Window::MAIN, window_options());
+        }
+        if std::mem::take(&mut self.pending.mini) {
+            app.open_window(quick::mini_window(), quick::mini_options());
+        }
+        if let Some(err) = crate::notify::take_failure() {
+            self.ctx.logs.push(crate::logs::system(format!("Windows did not show a notification: {err}"), "error"));
         }
 
         self.drain_results();
@@ -856,7 +1056,7 @@ impl App for RouteX {
             if let Some(t) = &self.tray {
                 self.slow = None;
                 let snap = snapshot(&self.ctx, &mut self.slow);
-                t.refresh(&snap);
+                t.refresh(&snap, crate::features::recommended(&self.ctx));
             }
         }
         // Without a quit here, closing the window keeps the app running in the tray.

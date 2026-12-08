@@ -27,6 +27,13 @@ and reads its state back through the sing-box Clash-compatible API.
 | `logs.rs` | Bounded ring buffer of log entries with filter by route; emits `log` events. |
 | `commands.rs` | Operation surface used by the interface (thin layer over the modules above). |
 | `ctx.rs`, `shim.rs` | Shared context and background jobs; `shim` routes backend events to the interface and wakes it. |
+| `profiles.rs` | RouteX Profiles: built-in presets, sync of the active profile on every save, apply + verify, export/import without credentials. |
+| `intel.rs` | Intelligence: probe rounds, speed samples and session events per server (`intelligence.json`), scenario-weighted scores, recommendations, insights, hourly history. |
+| `diagnostics.rs` | Network Diagnostics: read-only checks (PowerShell network facts, raw DNS, TCP/HTTPS probes, relay probes, rule conflicts, live route classification) and the redacted text report. |
+| `doctor.rs` | Doctor: maps scan results and state to issues with impact, severity and repairs; history (`doctor.json`). |
+| `features.rs` | Operations for profiles, server switching, analysis, scans and verified repairs. |
+| `watch.rs` | One watchdog task: drops and unresponsive servers → Doctor history, notifications, opt-in auto-reconnect / auto-switch. |
+| `hotkeys.rs`, `notify.rs` | Global shortcuts (`RegisterHotKey` on a message thread) and Windows toasts under the `RouteX.Desktop` AppUserModelID. |
 | `ui/` | CPUI interface: `mod.rs` (state, async operations, window and tray lifecycle), `pages.rs` (pages), `tray.rs` (tray icon via `tray-icon`). |
 
 Interface: CPUI immediate-mode UI. The app owns its state; slow work runs on a Tokio runtime and

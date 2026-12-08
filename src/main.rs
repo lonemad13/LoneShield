@@ -6,10 +6,17 @@
 mod commands;
 mod ctx;
 mod datasets;
+mod diagnostics;
+mod doctor;
+mod features;
+mod hotkeys;
+mod intel;
 mod logs;
 mod model;
 mod netwin;
+mod notify;
 mod parse;
+mod profiles;
 mod routing;
 mod shim;
 mod single;
@@ -18,6 +25,7 @@ mod store;
 mod system;
 mod tunnel;
 mod ui;
+mod watch;
 
 pub use ctx::{record_traffic, refresh_tray, AppCtx};
 
@@ -50,6 +58,13 @@ fn main() {
             return;
         }
     };
+
+    if !rendering_only {
+        // The toast icon: the window icon, written next to the app data.
+        let icon = ctx.dirs.app_data.join("notify-icon.png");
+        let _ = std::fs::write(&icon, include_bytes!("../assets/window.png"));
+        notify::init(Some(icon));
+    }
 
     let bus = ui::Bus::new();
     let app = shim::AppHandle::new(bus.sink());
