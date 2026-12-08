@@ -16,6 +16,9 @@ pub const DNS_DIRECT: &str = "dns-direct";
 pub const DNS_PROXY: &str = "dns-proxy";
 pub const RULESET_GEOIP_IR: &str = "geoip-ir";
 pub const RULESET_GEOSITE_IR: &str = "geosite-ir";
+/// IPv6 is switched off for everyone until filtered sites work with it: the saved `ipv6`
+/// setting is ignored, the tunnel gets no IPv6 address and DNS answers IPv4 only.
+pub const IPV6_SUPPORTED: bool = false;
 
 pub struct GenInput<'a> {
     pub profile: &'a Profile,
@@ -76,15 +79,16 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
     dns_rules.push(json!({ "query_type": ["A"], "action": "evaluate", "server": DNS_DIRECT }));
     dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
 
+    let ipv6 = IPV6_SUPPORTED && s.ipv6;
     let dns = json!({
         "servers": dns_servers(s),
         "rules": dns_rules,
         "final": DNS_PROXY,
-        "strategy": if s.ipv6 { "prefer_ipv4" } else { "ipv4_only" }
+        "strategy": if ipv6 { "prefer_ipv4" } else { "ipv4_only" }
     });
 
     let mut addresses = vec!["172.19.0.1/30".to_string()];
-    if s.ipv6 {
+    if ipv6 {
         addresses.push("fdfe:dcba:9876::1/126".to_string());
     }
     let tun = json!({
@@ -460,6 +464,15 @@ mod tests {
         let cfg = gen(&sample_profile("1.2.3.4"), &s, &[r]);
         let rules = cfg["route"]["rules"].as_array().unwrap();
         assert!(!rules.iter().any(|x| x.get("domain").is_some()));
+        assert_eq!(cfg["inbounds"][0]["address"].as_array().unwrap().len(), 1);
+        assert_eq!(cfg["dns"]["strategy"], "ipv4_only");
+    }
+
+    #[test]
+    fn ipv6_stays_off_even_when_saved_on() {
+        let mut s = Settings::default();
+        s.ipv6 = true;
+        let cfg = gen(&sample_profile("1.2.3.4"), &s, &[]);
         assert_eq!(cfg["inbounds"][0]["address"].as_array().unwrap().len(), 1);
         assert_eq!(cfg["dns"]["strategy"], "ipv4_only");
     }

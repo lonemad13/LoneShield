@@ -289,7 +289,7 @@ impl Default for Settings {
             direct_dns: "223.5.5.5".into(),
             proxy_dns: "1.1.1.1".into(),
             proxy_dns_type: DnsProxyType::Tls,
-            ipv6: true,
+            ipv6: false,
             rule_priority: RulePriority::AfterIran,
             geoip_url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ir.srs".into(),
             geosite_url: "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ir.srs".into(),

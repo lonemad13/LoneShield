@@ -1456,7 +1456,11 @@ impl RouteX {
                         ui.select(&mut draft.proxy_dns_type, &options).w_fill();
                     });
                 });
-                ui.switch(&mut draft.ipv6, "IPv6 through the tunnel");
+                if crate::singbox_config::IPV6_SUPPORTED {
+                    ui.switch(&mut draft.ipv6, "IPv6 through the tunnel");
+                } else {
+                    hint(ui, "IPv6 is turned off for now: the tunnel uses IPv4 only.");
+                }
             });
 
             // Core
