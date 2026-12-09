@@ -624,7 +624,8 @@ impl LoneShield {
                     hint(ui, super::i18n::tr("Switch to a reachable server after the chosen number of failed checks."));
                 });
                 let mut enabled = snap.settings.auto_failover;
-                if ui.switch(&mut enabled, super::i18n::tr(if enabled { "On" } else { "Off" })).changed() {
+                let label = if enabled { "On" } else { "Off" };
+                if ui.switch(&mut enabled, super::i18n::tr(label)).changed() {
                     self.update_settings(|s| s.auto_failover = enabled);
                 }
             });
@@ -978,13 +979,14 @@ impl LoneShield {
         let mut add_subscription = false;
         let mut add_servers = false;
         let mut go_back = false;
+        let add_success = self.add_success.clone();
 
         kit::page(ui, 20.0, |ui| {
             ui.row().w_fill().items_center().gap(10).children(|ui| {
                 if ui.button(super::i18n::tr("Back to servers")).icon(IconName::ChevronLeft).ghost().clicked() { go_back = true; }
             });
             kit::header(ui, "Add connection", "Add a subscription or one or more server links.", |_| {});
-            if let Some(message) = &self.add_success {
+            if let Some(message) = &add_success {
                 panel(ui).children(|ui| {
                     ui.alert(super::i18n::tr_dynamic(message)).success().title(super::i18n::tr("Added successfully"));
                     ui.row().gap(8).children(|ui| {

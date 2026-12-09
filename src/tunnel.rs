@@ -191,7 +191,7 @@ impl Tunnel {
         redact_with(text, &self.secrets.lock().unwrap())
     }
 
-    fn set_state(&self, f: impl FnOnce(&mut TunnelStatus)) {
+    pub(crate) fn set_state(&self, f: impl FnOnce(&mut TunnelStatus)) {
         f(&mut self.status.lock().unwrap());
     }
 }
