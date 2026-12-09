@@ -92,7 +92,7 @@ Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools wit
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
-makensis /DVERSION=1.2.5 installer\loneshield.nsi  # dist\LoneShield_1.2.5_x64-setup.exe
+makensis /DVERSION=1.3.0 installer\loneshield.nsi  # dist\LoneShield_1.3.0_x64-setup.exe
 ```
 
 `cargo test` needs an elevated terminal, because the binary carries the administrator manifest; in a normal terminal, set `__COMPAT_LAYER=RunAsInvoker` for the run.
@@ -198,7 +198,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
-makensis /DVERSION=1.2.5 installer\loneshield.nsi  # dist\LoneShield_1.2.5_x64-setup.exe
+makensis /DVERSION=1.3.0 installer\loneshield.nsi  # dist\LoneShield_1.3.0_x64-setup.exe
 ```
 
 اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد؛ در ترمینال معمولی، متغیر `__COMPAT_LAYER=RunAsInvoker` را برای اجرا تنظیم کنید.

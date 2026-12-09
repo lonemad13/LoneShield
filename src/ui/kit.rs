@@ -4,30 +4,36 @@
 
 use cpui::{Color, IconName, Theme, Ui};
 
-/// Window background and sidebar.
-pub const BG: Color = Color::hex(0x0b0f14);
-/// Cards.
-pub const SURFACE: Color = Color::hex(0x131922);
-/// Panels inside a card, inputs.
-pub const INSET: Color = Color::hex(0x0e1319);
-pub const MUTED: Color = Color::hex(0x1a212b);
-pub const BORDER: Color = Color::hex(0x232b38);
-pub const BORDER_SOFT: Color = Color::hex(0x1a202b);
-pub const BORDER_STRONG: Color = Color::hex(0x34404f);
-pub const TEXT: Color = Color::hex(0xe6eaf0);
-pub const TEXT_MUTED: Color = Color::hex(0x8a94a6);
-pub const TEXT_FAINT: Color = Color::hex(0x5a6575);
+/// Brand colors sampled from the LoneShield shield mark.
+pub const BRAND: Color = Color::hex(0x922dff);
+pub const BRAND_LIGHT: Color = Color::hex(0xc15cff);
+pub const BRAND_DEEP: Color = Color::hex(0x4c168c);
+pub const SILVER: Color = Color::hex(0xd9d4e2);
 
-pub const GREEN: Color = Color::hex(0x10b981);
-pub const GREEN_TEXT: Color = Color::hex(0x4feab0);
-pub const AMBER: Color = Color::hex(0xf2b84b);
-pub const RED: Color = Color::hex(0xf2495c);
-/// Route: direct (blue) — never a green, so it cannot be confused with "connected".
-pub const DIRECT: Color = Color::hex(0x4c8dff);
-/// Route: through the proxy (the logo's orange).
-pub const PROXY: Color = Color::hex(0xf2984a);
+/// Window background and sidebar: near-black with a slight violet cast.
+pub const BG: Color = Color::hex(0x09070f);
+/// Main cards.
+pub const SURFACE: Color = Color::hex(0x13101b);
+/// Panels inside a card, inputs.
+pub const INSET: Color = Color::hex(0x0d0a13);
+pub const MUTED: Color = Color::hex(0x201a2a);
+pub const BORDER: Color = Color::hex(0x2a2237);
+pub const BORDER_SOFT: Color = Color::hex(0x1d1727);
+pub const BORDER_STRONG: Color = Color::hex(0x49365f);
+pub const TEXT: Color = Color::hex(0xf4f1f8);
+pub const TEXT_MUTED: Color = Color::hex(0xa79eb5);
+pub const TEXT_FAINT: Color = Color::hex(0x756b83);
+
+pub const GREEN: Color = Color::hex(0x39d6a0);
+pub const GREEN_TEXT: Color = Color::hex(0x69edbb);
+pub const AMBER: Color = Color::hex(0xffc15c);
+pub const RED: Color = Color::hex(0xff5d78);
+/// Route: direct traffic, kept cool-toned so it remains distinct from connected status.
+pub const DIRECT: Color = Color::hex(0x79aaff);
+/// Route: through the proxy, aligned with the brand's purple shield.
+pub const PROXY: Color = BRAND_LIGHT;
 /// Route: a program that uses both.
-pub const MIXED: Color = Color::hex(0xb9a3f5);
+pub const MIXED: Color = Color::hex(0xe1b4ff);
 
 pub fn theme() -> Theme {
     Theme {
@@ -38,11 +44,11 @@ pub fn theme() -> Theme {
         muted_foreground: TEXT_MUTED,
         border: BORDER,
         border_strong: BORDER_STRONG,
-        accent: GREEN,
-        accent_hover: Color::hex(0x15c78d),
-        accent_active: Color::hex(0x0d9468),
-        accent_foreground: Color::hex(0x06201a),
-        secondary: Color::hex(0x232b36),
+        accent: BRAND,
+        accent_hover: Color::hex(0xa94cff),
+        accent_active: BRAND_DEEP,
+        accent_foreground: Color::hex(0xffffff),
+        secondary: Color::hex(0x261d34),
         secondary_foreground: TEXT,
         danger: RED,
         danger_hover: Color::hex(0xf4606f),
@@ -52,24 +58,24 @@ pub fn theme() -> Theme {
         success_foreground: Color::hex(0x06201a),
         warning: AMBER,
         warning_foreground: Color::hex(0x2a1d05),
-        ring: DIRECT,
+        ring: BRAND_LIGHT,
         shadow: Color::hex(0x02060c).alpha(0.45),
         scrim: Color::hex(0x05080d).alpha(0.6),
-        tooltip: Color::hex(0x20262f),
+        tooltip: Color::hex(0x241b31),
         tooltip_foreground: TEXT,
-        selection: GREEN.alpha(0.16),
-        radius_sm: 4.0,
-        radius: 8.0,
-        radius_lg: 12.0,
+        selection: BRAND.alpha(0.2),
+        radius_sm: 7.0,
+        radius: 11.0,
+        radius_lg: 17.0,
         motion: 0.12,
         ..Theme::dark()
     }
 }
 
 /// Width of the sidebar, including its border.
-pub const SIDEBAR_W: f32 = 232.0;
+pub const SIDEBAR_W: f32 = 248.0;
 /// Horizontal padding of a page.
-pub const PAGE_PX: f32 = 32.0;
+pub const PAGE_PX: f32 = 36.0;
 /// How far a scroll area reaches past its clip, which hides CPUI's overlay scrollbar while the
 /// wheel, keyboard and touch still scroll the page.
 const BAR_HIDE: f32 = 14.0;
@@ -83,8 +89,8 @@ pub fn page(ui: &mut Ui<'_>, gap: f32, f: impl FnOnce(&mut Ui<'_>)) {
             .h_fill()
             .pl(PAGE_PX)
             .pr(PAGE_PX + BAR_HIDE)
-            .pt(30)
-            .pb(32)
+            .pt(34)
+            .pb(40)
             .gap(gap)
             .children(f);
     });
@@ -107,27 +113,27 @@ pub fn header(ui: &mut Ui<'_>, title: &str, description: &str, actions: impl FnO
             if let Some(c) = super::nav::crumb() {
                 ui.text(c).text_sm().text_color(TEXT_FAINT);
             }
-            ui.text(title).text_size(26).font_extrabold();
-            ui.text(description).text_color(TEXT_MUTED);
+            ui.text(title).text_size(29).font_extrabold();
+            ui.text(description).text_color(TEXT_MUTED).text_size(14);
         });
         ui.row().gap(8).items_center().children(|ui| actions(ui));
     });
 }
 
-/// A card: flat surface, border, large radius, no shadow.
+/// A spacious card on the charcoal-violet surface.
 pub fn panel<'u, 'a>(ui: &'u mut Ui<'a>) -> cpui::Container<'u, 'a> {
-    ui.column().w_fill().p(20).gap(12).bg(SURFACE).border(1, BORDER).rounded(14)
+    ui.column().w_fill().p(22).gap(15).bg(SURFACE).border(1, BORDER).rounded(18)
 }
 
 /// A recessed panel inside a card.
 pub fn inset<'u, 'a>(ui: &'u mut Ui<'a>) -> cpui::Container<'u, 'a> {
-    ui.column().w_fill().px(16).py(14).gap(10).bg(INSET).border(1, BORDER).rounded(10)
+    ui.column().w_fill().px(18).py(16).gap(11).bg(INSET).border(1, BORDER_SOFT).rounded(13)
 }
 
 /// Card heading with an optional note on the right.
 pub fn card_title(ui: &mut Ui<'_>, title: &str, note: Option<&str>) {
     ui.row().w_fill().items_center().justify_between().children(|ui| {
-        ui.text(title).text_size(16).font_bold();
+        ui.text(title).text_size(17).font_bold();
         if let Some(n) = note {
             ui.text(n).text_sm().text_color(TEXT_MUTED);
         }
@@ -136,14 +142,14 @@ pub fn card_title(ui: &mut Ui<'_>, title: &str, note: Option<&str>) {
 
 /// A tinted pill in `color`.
 pub fn tag(ui: &mut Ui<'_>, text: &str, color: Color) {
-    ui.row().px(8).h(20).items_center().bg(color.alpha(0.15)).rounded(5).children(|ui| {
+    ui.row().px(10).h(24).items_center().bg(color.alpha(0.14)).border(1, color.alpha(0.16)).rounded(8).children(|ui| {
         ui.text(text).text_sm().font_semibold().text_color(color);
     });
 }
 
 /// A neutral pill.
 pub fn tag_neutral(ui: &mut Ui<'_>, text: &str) {
-    ui.row().px(8).h(20).items_center().bg(MUTED).rounded(5).children(|ui| {
+    ui.row().px(10).h(24).items_center().bg(MUTED).rounded(8).children(|ui| {
         ui.text(text).text_sm().font_semibold().text_color(TEXT_MUTED);
     });
 }
@@ -183,8 +189,8 @@ pub fn icon_tile(ui: &mut Ui<'_>, icon: IconName, color: Color, size: f32) {
 
 /// A stat card: tinted icon, label and a large value with its unit.
 pub fn stat(ui: &mut Ui<'_>, icon: IconName, color: Color, label: &str, value: &str, unit: &str, mono: bool) {
-    ui.column().w_fill().p(18).gap(10).bg(SURFACE).border(1, BORDER).rounded(14).children(|ui| {
-        icon_tile(ui, icon, color, 34.0);
+    ui.column().w_fill().p(19).gap(11).bg(SURFACE).border(1, BORDER).rounded(17).children(|ui| {
+        icon_tile(ui, icon, color, 38.0);
         ui.text(label).text_sm().text_color(TEXT_MUTED);
         ui.row().h(34).gap(4).items_baseline().children(|ui| {
             if mono {

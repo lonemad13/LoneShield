@@ -113,38 +113,45 @@ impl LoneShield {
 
     pub(crate) fn sidebar(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
         ui.row().w(kit::SIDEBAR_W).h_fill().children(|ui| {
-            ui.column().w_fill().h_fill().px(10).pt(18).pb(14).gap(2).bg(BG).children(|ui| {
-                ui.row().gap(11).items_center().px(6).pb(16).children(|ui| {
-                    ui.row().w(36).h(36).rounded(11).overflow_hidden().children(|ui| match &self.logo {
-                        Some(logo) => {
-                            ui.image(logo).size(36, 36);
-                        }
-                        None => {
-                            ui.icon(IconName::Navigation);
-                        }
+            ui.column().w_fill().h_fill().px(12).pt(20).pb(16).gap(4).bg(BG).children(|ui| {
+                ui.row().gap(12).items_center().px(7).pb(21).children(|ui| {
+                    ui.row().w(44).h(44).rounded(14).bg(SURFACE).border(1, kit::BRAND.alpha(0.42)).center().overflow_hidden().children(|ui| match &self.logo {
+                        Some(logo) => { ui.image(logo).size(40, 40); }
+                        None => { ui.icon(IconName::Shield).text_color(kit::BRAND_LIGHT); }
                     });
-                    ui.text("LoneShield").text_size(18).font_extrabold();
+                    ui.column().gap(2).children(|ui| {
+                        ui.row().gap(0).items_center().children(|ui| {
+                            ui.text("Lone").text_size(19).font_bold().text_color(kit::SILVER);
+                            ui.text("Shield").text_size(19).font_extrabold().text_color(kit::BRAND_LIGHT);
+                        });
+                        ui.text("SECURE ROUTING").text_size(10).font_semibold().text_color(TEXT_MUTED);
+                    });
                 });
                 // The tree scrolls on its own, so the status card below stays visible.
-                ui.scroll().w_fill().h_fill().gap(2).children(|ui| self.nav_tree(ui, snap));
+                ui.scroll().w_fill().h_fill().gap(5).children(|ui| self.nav_tree(ui, snap));
 
                 let (color, label) = state_look(&snap.tunnel.state);
                 let name = snap.tunnel.profile_name.clone().or_else(|| {
                     snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id)).map(|p| p.name.clone())
                 });
-                ui.column().w_fill().p(13).gap(7).bg(SURFACE).border(1, color.alpha(0.3)).rounded(12).children(|ui| {
+                ui.column().w_fill().p(15).gap(8).bg(SURFACE.mix(color, 0.045)).border(1, color.alpha(0.32)).rounded(16).children(|ui| {
                     ui.row().gap(8).items_center().children(|ui| {
-                        ui.row().w(16).h(16).rounded(8).bg(color.alpha(0.18)).center().children(|ui| dot(ui, color, 7.0));
+                        ui.row().w(20).h(20).rounded(10).bg(color.alpha(0.13)).center().children(|ui| dot(ui, color, 7.0));
                         tag(ui, label, if color == TEXT_FAINT { TEXT_MUTED } else { color });
                     });
-                    ui.text(name.unwrap_or_else(|| "No server selected".into())).font_semibold().truncate();
-                    hint(ui, format_args!("Mode: {}", mode_label(snap.settings.mode)));
+                    ui.text(name.unwrap_or_else(|| "No server selected".into())).font_semibold().text_color(kit::SILVER).truncate();
+                    ui.row().w_fill().justify_between().children(|ui| {
+                        hint(ui, mode_label(snap.settings.mode));
+                        if let Some(ms) = snap.tunnel.latency_ms {
+                            hint(ui, format_args!("{ms} ms"));
+                        }
+                    });
                     if let Some(p) = snap.active_usage_profile() {
-                        hint(ui, format_args!("Profile: {}", p.name));
+                        hint(ui, p.name.as_str());
                     }
                 });
                 let mut quit = false;
-                ui.row().w_fill().items_center().justify_between().pt(8).pl(6).children(|ui| {
+                ui.row().w_fill().items_center().justify_between().pt(12).pl(7).children(|ui| {
                     ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).text_sm().text_color(TEXT_FAINT);
                     if ui.button("Quit").icon(IconName::Power).small().ghost().tooltip("Disconnect and close LoneShield").clicked() {
                         quit = true;
@@ -183,16 +190,18 @@ impl LoneShield {
             && snap.dataset.in_use.is_some();
 
         kit::page(ui, 28.0, |ui| {
-            kit::header(ui, "Connect", "Choose a server, then connect.", |_| {});
+            kit::header(ui, "Your connection", "A clear view of your privacy and connection status.", |_| {});
             if let Some(err) = &t.error {
                 ui.alert(err).danger().title("Connection problem");
             }
-            panel(ui).children(|ui| {
+            ui.column().w_fill().p(24).gap(18).bg(SURFACE.mix(kit::BRAND, 0.055)).border(1, kit::BRAND.alpha(0.38)).rounded(20).children(|ui| {
                 let (color, state) = state_look(&t.state);
                 ui.row().w_fill().gap(12).items_center().children(|ui| {
-                    dot(ui, color, 10.0);
-                    ui.column().w_fill().gap(3).children(|ui| {
-                        ui.text(state).text_size(20).font_bold().text_color(color);
+                    ui.row().w(48).h(48).rounded(16).bg(kit::BRAND.alpha(0.15)).border(1, kit::BRAND.alpha(0.3)).center().children(|ui| {
+                        ui.icon(IconName::Shield).size(23).text_color(kit::BRAND_LIGHT);
+                    });
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(state).text_size(21).font_extrabold().text_color(color);
                         ui.text(active.map(|p| p.name.as_str()).unwrap_or("No server selected"))
                             .text_color(TEXT_MUTED).truncate();
                     });
@@ -209,7 +218,7 @@ impl LoneShield {
 
                 if !running {
                     ui.row().w_fill().gap(10).items_center().pt(16).children(|ui| {
-                        ui.text("Server").w(70).text_color(TEXT_MUTED);
+                        ui.text("Server").w(72).text_color(TEXT_MUTED).font_semibold();
                         let mut options: Vec<(String, String)> =
                             vec![(String::new(), "Choose a server".into())];
                         options.extend(snap.profiles.iter().map(|p| {
@@ -261,9 +270,24 @@ impl LoneShield {
             });
 
             panel(ui).children(|ui| {
-                card_title(ui, "How routing works", None);
-                hint(ui, "Iranian destinations go direct. Other traffic uses your selected server.");
-                ui.row().w_fill().gap(8).pt(10).children(|ui| {
+                card_title(ui, "Smart routing", Some("Automatic"));
+                ui.row().w_fill().gap(12).children(|ui| {
+                    inset(ui).w_fill().children(|ui| {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            dot(ui, DIRECT, 8.0);
+                            ui.text("Direct").font_semibold();
+                        });
+                        hint(ui, "Iranian destinations");
+                    });
+                    inset(ui).w_fill().children(|ui| {
+                        ui.row().gap(8).items_center().children(|ui| {
+                            dot(ui, PROXY, 8.0);
+                            ui.text("Via server").font_semibold();
+                        });
+                        hint(ui, "Other destinations");
+                    });
+                });
+                ui.row().w_fill().gap(8).pt(4).children(|ui| {
                     if ui.button("Manage servers").outline().small().clicked() {
                         self.page = super::Page::Servers;
                     }
@@ -392,8 +416,8 @@ impl LoneShield {
         let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
         let (color, _) = state_look(&t.state);
         let accent = if t.state == "disconnected" || t.state.is_empty() { kit::BORDER_STRONG } else { color };
-        let fill = if running { SURFACE.mix(accent, 0.05) } else { SURFACE };
-        ui.column().w_fill().bg(fill).border(1, accent.alpha(0.45)).rounded(18).children(|ui| {
+        let fill = if running { SURFACE.mix(accent, 0.055) } else { SURFACE.mix(kit::BRAND, 0.035) };
+        ui.column().w_fill().bg(fill).border(1, accent.alpha(0.48)).rounded(20).children(|ui| {
             ui.column().w_fill().px(26).pt(22).pb(24).gap(16).children(|ui| {
                 ui.row().w_fill().gap(16).items_center().children(|ui| {
                     ui.row().w(56).h(56).rounded(28).bg(accent.alpha(0.12)).center().children(|ui| {

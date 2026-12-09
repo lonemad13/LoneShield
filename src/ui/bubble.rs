@@ -190,7 +190,7 @@ impl LoneShield {
                 for (i, (c, action)) in items.iter().zip(&actions).enumerate() {
                     let hover = over_item == Some(i);
                     let r = if hover { ITEM_R + 3.0 } else { ITEM_R };
-                    let accent = if *action == QuickAction::ToggleConnection { if snap.running() { RED } else { GREEN } } else { kit::DIRECT };
+                    let accent = if *action == QuickAction::ToggleConnection { if snap.running() { RED } else { GREEN } } else { kit::BRAND_LIGHT };
                     p.rounded(Rect::new(c.0 - r - 1.0, c.1 - r - 1.0, 2.0 * r + 2.0, 2.0 * r + 2.0), r + 1.0, kit::BORDER_STRONG.alpha(a));
                     p.rounded(Rect::new(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r), r, if hover { accent.alpha(0.95 * a) } else { kit::SURFACE.alpha(0.97 * a) });
                     let s = 18.0;
