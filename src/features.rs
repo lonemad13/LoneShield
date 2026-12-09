@@ -141,6 +141,7 @@ pub fn create_profile(ctx: Ctx<'_>, name: &str, kind: ProfileKind) -> Result<Str
             mtu: 9000,
             auto_switch_server: false,
             auto_reconnect: false,
+            dns_private: false,
             enabled_packs: None,
             created_at: now_ms(),
             last_used: None,
@@ -438,6 +439,10 @@ pub async fn run_scan(ctx: Ctx<'_>, only: Option<Vec<&'static str>>) -> Result<R
     ctx.scanning.store(false, Ordering::SeqCst);
     if only.is_none() {
         *ctx.last_report.lock().unwrap() = Some(report.clone());
+        let failed = report.count(diagnostics::Status::Failed);
+        let warnings = report.count(diagnostics::Status::Warning);
+        let level = if failed > 0 { crate::timeline::Level::Warning } else { crate::timeline::Level::Info };
+        ctx.timeline.add(crate::timeline::Cat::Diagnostics, level, format!("Diagnostic scan: {} passed, {warnings} warnings, {failed} failed", report.count(diagnostics::Status::Passed)), None, None);
     }
     Ok(report)
 }
@@ -596,6 +601,8 @@ pub async fn apply_fix(ctx: Ctx<'_>, app: AppHandle, issue: Issue, fix: Fix, lab
             !doctor_issues(ctx, &report).iter().any(|i| i.key == key)
         }
     };
+    let (level, what) = if gone { (crate::timeline::Level::Info, "fixed") } else { (crate::timeline::Level::Warning, "still detected after the repair") };
+    ctx.timeline.add(crate::timeline::Cat::Recovery, level, format!("{}: {what} ({label}: {text})", issue.title), None, None);
     if gone {
         ctx.doctor.set_status(&key, RecordStatus::Resolved, format!("{label}: {text}"));
         notify::event(ctx, Kind::Recovery, "Problem fixed", format!("{}: {text}", issue.title));

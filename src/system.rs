@@ -9,6 +9,24 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 pub const KS_PREFIX: &str = "RouteX-KS";
+/// Firewall rule letting devices on the local network reach the LAN sharing port.
+pub const LAN_RULE: &str = "RouteX-LAN";
+
+/// Opens `port` (TCP and UDP) to devices on the local subnet only, on every network profile
+/// (Windows often calls a home network "Public").
+pub fn allow_lan_port(port: u16) -> Result<(), String> {
+    run_ps(&format!(
+        "$ErrorActionPreference = 'Stop'; \
+         Get-NetFirewallRule -DisplayName '{LAN_RULE}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         New-NetFirewallRule -DisplayName '{LAN_RULE}-tcp' -Direction Inbound -Protocol TCP -LocalPort {port} -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null; \
+         New-NetFirewallRule -DisplayName '{LAN_RULE}-udp' -Direction Inbound -Protocol UDP -LocalPort {port} -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null"
+    ))
+    .map(|_| ())
+}
+
+pub fn remove_lan_rule() {
+    let _ = run_ps(&format!("Get-NetFirewallRule -DisplayName '{LAN_RULE}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule"));
+}
 pub const AUTOSTART_TASK: &str = "RouteX-Autostart";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]

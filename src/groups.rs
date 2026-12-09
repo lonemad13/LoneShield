@@ -304,6 +304,7 @@ pub async fn controller(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Str
                 format!("{name}: could not switch from {from_name} to {to_name}: {}", result.err().unwrap_or_else(|| "the core kept the old server".into()))
             };
             ctx.logs.push(crate::logs::system(text.clone(), if ok { "info" } else { "error" }));
+            ctx.timeline.add(crate::timeline::Cat::Server, if ok { crate::timeline::Level::Info } else { crate::timeline::Level::Warning }, text.clone(), Some(name.clone()), None);
             if ok {
                 notify::event(&ctx, Kind::ServerChanged, format!("{name}: now {to_name}"), reason);
             }

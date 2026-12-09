@@ -487,6 +487,20 @@ pub struct Settings {
     pub analytics: AnalyticsSettings,
     pub bandwidth_limits: Vec<BandwidthLimit>,
     pub backup: BackupSettings,
+    /// DNS resolvers you keep and test (Smart DNS).
+    pub dns_resolvers: Vec<crate::dnsintel::Resolver>,
+    /// With direct DNS on "auto": use the best tested Iranian resolver instead of the router's.
+    pub dns_auto_direct: bool,
+    /// Never ask the direct (ISP) resolver about non-Iranian names. More private; Iranian
+    /// services on non-.ir domains may then get foreign addresses.
+    pub dns_private: bool,
+    /// LAN sharing: other devices on this network use RouteX through `lan_port`.
+    pub lan_share: bool,
+    pub lan_port: u16,
+    /// Ask devices for `lan_user` / `lan_password` (phones' Wi-Fi proxy settings cannot send one).
+    pub lan_auth: bool,
+    pub lan_user: String,
+    pub lan_password: String,
     /// Sidebar sections left open.
     pub nav_open: Vec<String>,
     /// Pages pinned at the top of the sidebar.
@@ -625,7 +639,15 @@ impl Default for Settings {
             analytics: AnalyticsSettings::default(),
             bandwidth_limits: Vec::new(),
             backup: BackupSettings { every_days: 7, keep: 5, before_changes: true, ..Default::default() },
-            nav_open: ["connection", "routing", "monitoring", "health", "app"].iter().map(|s| s.to_string()).collect(),
+            dns_resolvers: crate::dnsintel::defaults(),
+            dns_auto_direct: false,
+            dns_private: false,
+            lan_share: false,
+            lan_port: 10809,
+            lan_auth: true,
+            lan_user: "routex".into(),
+            lan_password: String::new(),
+            nav_open: ["connection", "routing", "monitoring", "network", "health", "app"].iter().map(|s| s.to_string()).collect(),
             nav_pins: Vec::new(),
         }
     }
@@ -698,6 +720,9 @@ pub struct UsageProfile {
     pub auto_switch_server: bool,
     #[serde(default)]
     pub auto_reconnect: bool,
+    /// Keep non-Iranian names away from the direct resolver.
+    #[serde(default)]
+    pub dns_private: bool,
     /// Rule packs enabled in this profile (`None`: profiles made before packs existed).
     #[serde(default)]
     pub enabled_packs: Option<Vec<String>>,
@@ -773,6 +798,9 @@ pub struct Persisted {
     pub rule_packs: Vec<RulePack>,
     #[serde(default)]
     pub pack_sources: Vec<PackSource>,
+    /// Networks this PC has been on (ISP intelligence).
+    #[serde(default)]
+    pub networks: Vec<crate::netid::NetworkProfile>,
 }
 
 impl Persisted {

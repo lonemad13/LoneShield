@@ -127,6 +127,12 @@ pub struct Tunnel {
     api: Mutex<Option<(u16, String)>>,
     /// How the running session's configuration was generated (servers, groups, rule origins).
     pub trace: Mutex<Option<crate::singbox_config::Trace>>,
+    /// Open connections (refreshed every second) and recently closed ones.
+    pub conns: Mutex<Vec<ConnInfo>>,
+    pub closed: Mutex<std::collections::VecDeque<ConnInfo>>,
+    /// LAN sharing: the port opened in the firewall (0: closed), and devices seen this session.
+    pub lan_open: std::sync::atomic::AtomicU16,
+    pub lan_seen: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Tunnel {
@@ -139,6 +145,10 @@ impl Tunnel {
             secrets: Mutex::new(Vec::new()),
             api: Mutex::new(None),
             trace: Mutex::new(None),
+            conns: Mutex::new(Vec::new()),
+            closed: Mutex::new(std::collections::VecDeque::new()),
+            lan_open: std::sync::atomic::AtomicU16::new(0),
+            lan_seen: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -207,6 +217,14 @@ fn emit_logs(app: &AppHandle) {
 }
 
 fn log_system(app: &AppHandle, ctx: &AppCtx, message: impl Into<String>, status: &str) {
+    let message = message.into();
+    // Everything the tunnel reports about itself also goes on the network timeline.
+    let level = match status {
+        "error" if message.starts_with("Routing:") => crate::timeline::Level::Warning,
+        "error" => crate::timeline::Level::Error,
+        _ => crate::timeline::Level::Info,
+    };
+    ctx.timeline.add(crate::timeline::Cat::Connection, level, message.clone(), None, None);
     ctx.logs.push(logs::system(message, status));
     emit_logs(app);
 }
@@ -362,7 +380,18 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     }
 
     if settings.direct_dns.trim() == crate::model::AUTO_DNS {
-        let (ip, source) = tokio::task::spawn_blocking(resolve_direct_dns).await.unwrap_or_else(|_| (crate::model::FALLBACK_DIRECT_DNS.to_string(), "Iran's national resolver"));
+        // With automatic selection, the best recently tested Iranian resolver; otherwise (or if
+        // none was tested) the network's own DNS.
+        let tested = settings.dns_auto_direct.then(|| {
+            let health = ctx.dns_health.lock().unwrap().clone();
+            let current = ctx.dns_in_use.lock().unwrap().clone();
+            crate::dnsintel::choose(&settings.dns_resolvers, &health, true, current.as_deref())
+        }).flatten();
+        let (ip, source) = match tested {
+            Some(ip) => (ip, "the best tested Iranian resolver"),
+            None => tokio::task::spawn_blocking(resolve_direct_dns).await.unwrap_or_else(|_| (crate::model::FALLBACK_DIRECT_DNS.to_string(), "Iran's national resolver")),
+        };
+        *ctx.dns_in_use.lock().unwrap() = Some(ip.clone());
         log_system(&app, &ctx, format!("Iranian sites resolve through {ip} ({source})"), "info");
         settings.direct_dns = ip;
     }
@@ -474,6 +503,19 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     }
     crate::refresh_tray(&app);
     log_system(&app, &ctx, format!("Tunnel connected via \"{}\"", profile.name), "info");
+    if settings.lan_share {
+        let port = settings.lan_port;
+        match tokio::task::spawn_blocking(move || crate::system::allow_lan_port(port)).await.unwrap_or_else(|e| Err(e.to_string())) {
+            Ok(()) => {
+                ctx.tunnel.lan_open.store(port, std::sync::atomic::Ordering::SeqCst);
+                ctx.timeline.add(crate::timeline::Cat::Sharing, crate::timeline::Level::Info, format!("Sharing the connection on the local network, port {port}"), None, None);
+            }
+            Err(e) => {
+                ctx.timeline.add(crate::timeline::Cat::Sharing, crate::timeline::Level::Warning, "LAN sharing: the firewall could not be opened, so other devices may not reach RouteX", None, Some(e.clone()));
+                log_system(&app, &ctx, format!("LAN sharing: could not open the firewall: {e}"), "error");
+            }
+        }
+    }
 
     for w in &trace.warnings {
         log_system(&app, &ctx, format!("Routing: {w}"), "error");
@@ -534,6 +576,12 @@ async fn teardown(ctx: &Arc<AppCtx>, kill: bool) {
     ctx.tunnel.secrets.lock().unwrap().clear();
     *ctx.tunnel.api.lock().unwrap() = None;
     *ctx.tunnel.trace.lock().unwrap() = None;
+    ctx.tunnel.conns.lock().unwrap().clear();
+    ctx.tunnel.lan_seen.lock().unwrap().clear();
+    if ctx.tunnel.lan_open.swap(0, std::sync::atomic::Ordering::SeqCst) != 0 {
+        let _ = tokio::task::spawn_blocking(crate::system::remove_lan_rule).await;
+        ctx.timeline.add(crate::timeline::Cat::Sharing, crate::timeline::Level::Info, "Stopped sharing the connection on the local network", None, None);
+    }
     ctx.groups.clear();
     ctx.analytics.flush(true);
 }
@@ -554,6 +602,8 @@ pub async fn recover_stale_session(ctx: Arc<AppCtx>) {
         }
     }
     let removed = tokio::task::spawn_blocking(|| netwin::remove_tun_routes(TUN_NAME)).await.unwrap_or(Ok(0)).unwrap_or(0);
+    // A LAN sharing port left open by the crashed session.
+    let _ = tokio::task::spawn_blocking(crate::system::remove_lan_rule).await;
     if removed > 0 {
         notes.push("removed leftover TUN routes");
     }
@@ -675,7 +725,41 @@ struct ConnTrack {
     down: u64,
     log_id: u64,
     start_ms: u64,
+    info: ConnInfo,
 }
+
+/// One connection as sing-box reports it (Live Connection Inspector). `host` is the name sniffed
+/// from the connection (observed); `rule` is the rule sing-box itself says it applied.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnInfo {
+    pub id: String,
+    pub app: String,
+    pub process_path: String,
+    /// "tun/tun-in", "mixed/mixed-in", "mixed/lan-in"…
+    pub inbound: String,
+    pub source: String,
+    pub dest_ip: String,
+    pub dest_port: String,
+    /// Sniffed site name; empty when none was seen.
+    pub host: String,
+    pub network: String,
+    pub route: String,
+    pub rule: String,
+    pub rule_payload: String,
+    /// Outbound chain, target first.
+    pub chains: Vec<String>,
+    pub start: u64,
+    pub up: u64,
+    pub down: u64,
+    pub up_speed: u64,
+    pub down_speed: u64,
+    /// Set when it closed.
+    pub closed: Option<u64>,
+}
+
+/// Recently closed connections kept for the inspector.
+const CLOSED_KEEP: usize = 300;
 
 /// Polls the sing-box Clash API once per second: totals and speeds, the per-connection route
 /// split, and connection log entries. Also detects unexpected exit of the sing-box process.
@@ -806,12 +890,40 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                     duration_ms: None,
                     message: String::new(),
                 });
-                ConnTrack { route: route.into(), up: 0, down: 0, log_id, start_ms }
+                let m = |k: &str| meta.and_then(|m| m.get(k)).map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).unwrap_or_default();
+                let info = ConnInfo {
+                    id: id.clone(),
+                    app: app_name(meta),
+                    process_path: m("processPath"),
+                    inbound: m("type"),
+                    source: format!("{}:{}", m("sourceIP"), m("sourcePort")),
+                    dest_ip: m("destinationIP"),
+                    dest_port: m("destinationPort"),
+                    host: m("host"),
+                    network: m("network"),
+                    route: route.into(),
+                    rule: c.get("rule").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    rule_payload: c.get("rulePayload").and_then(|x| x.as_str()).unwrap_or("").to_string(),
+                    chains: c.get("chains").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                    start: start_ms,
+                    ..Default::default()
+                };
+                if info.inbound.ends_with(crate::singbox_config::LAN_TAG) {
+                    let device = info.source.rsplit_once(':').map(|(ip, _)| ip.to_string()).unwrap_or_default();
+                    if !device.is_empty() && ctx.tunnel.lan_seen.lock().unwrap().insert(device.clone()) {
+                        ctx.timeline.add(crate::timeline::Cat::Sharing, crate::timeline::Level::Info, format!("Device {device} started using the shared connection"), Some(device), None);
+                    }
+                }
+                ConnTrack { route: route.into(), up: 0, down: 0, log_id, start_ms, info }
             });
             let du = up.saturating_sub(track.up);
             let dd = down.saturating_sub(track.down);
             track.up = up;
             track.down = down;
+            track.info.up = up;
+            track.info.down = down;
+            track.info.up_speed = (du as f64 / elapsed) as u64;
+            track.info.down_speed = (dd as f64 / elapsed) as u64;
             if track.route == "DIRECT" {
                 direct.0 += du;
                 direct.1 += dd;
@@ -863,6 +975,15 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
         let closed: Vec<String> = tracks.keys().filter(|k| !seen.contains(*k)).cloned().collect();
         for id in closed {
             if let Some(t) = tracks.remove(&id) {
+                let mut info = t.info.clone();
+                info.closed = Some(now_ms());
+                info.up_speed = 0;
+                info.down_speed = 0;
+                {
+                    let mut g = ctx.tunnel.closed.lock().unwrap();
+                    g.push_front(info);
+                    g.truncate(CLOSED_KEEP);
+                }
                 let duration = now_ms().saturating_sub(t.start_ms);
                 ctx.logs.update(t.log_id, |e| {
                     e.status = "closed".into();
@@ -955,6 +1076,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
         // Per-app analytics: one call per second with what was measured above.
         let analytics_settings = ctx.data.lock().unwrap().settings.analytics.clone();
         for alert in ctx.analytics.add_second(&second, &analytics_settings, now_ms()) {
+            ctx.timeline.add(crate::timeline::Cat::Usage, crate::timeline::Level::Warning, alert.title.clone(), None, Some(alert.body.clone()));
             crate::notify::event(&ctx, crate::notify::Kind::Usage, alert.title, alert.body);
         }
         ctx.analytics.flush(false);
@@ -969,6 +1091,9 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
             s.proxy_upload = proxied.0;
             s.proxy_download = proxied.1;
             s.active_connections = tracks.len();
+        });
+        *ctx.tunnel.conns.lock().unwrap() = tracks.values().map(|t| t.info.clone()).collect();
+        ctx.tunnel.set_state(|s| {
             s.apps = app_list;
         });
         emit_status(&app, &ctx);
@@ -1084,7 +1209,7 @@ fn local_client_for(timeout: Duration) -> reqwest::Client {
 
 /// Runs `work` against a short-lived sing-box with only `profile`'s outbound, its Clash API and,
 /// with `inbound`, a local HTTP/SOCKS port. No TUN: no administrator rights, no route changes.
-async fn with_test_core<F, Fut, T>(profile: &Profile, bin: &Path, runtime: &Path, inbound: bool, work: F) -> Result<T, String>
+pub(crate) async fn with_test_core<F, Fut, T>(profile: &Profile, bin: &Path, runtime: &Path, inbound: bool, work: F) -> Result<T, String>
 where
     F: FnOnce(u16, String, Option<u16>) -> Fut,
     Fut: std::future::Future<Output = Result<T, String>>,
@@ -1101,6 +1226,41 @@ where
     let result = match start_test_core(&path, &dir, bin, port, &secret, profile).await {
         Ok(mut child) => {
             let r = work(port, secret.clone(), inbound_port).await;
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+            r
+        }
+        Err(e) => Err(e),
+    };
+    let _ = std::fs::remove_file(&path);
+    result
+}
+
+/// Like [`with_test_core`] for the direct path: a short-lived sing-box with only a direct
+/// outbound (bound to the physical adapter) and a local port, so a test leaves exactly as direct
+/// traffic does, whatever tunnel is running. `work` gets the local port, then the Clash API port
+/// and secret (for delay probes on the direct outbound).
+pub(crate) async fn with_direct_core<F, Fut, T>(bin: &Path, runtime: &Path, work: F) -> Result<T, String>
+where
+    F: FnOnce(u16, u16, String) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let dir = runtime.join("tests");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create test folder: {e}"))?;
+    let (port, inbound, secret) = (free_local_port()?, free_local_port()?, random_secret());
+    let path = dir.join(format!("direct-{port}.json"));
+    let config = serde_json::json!({
+        "log": { "level": "error" },
+        "inbounds": [{ "type": "mixed", "tag": "test-in", "listen": "127.0.0.1", "listen_port": inbound }],
+        "outbounds": [{ "type": "direct", "tag": crate::singbox_config::DIRECT_TAG }],
+        "route": { "auto_detect_interface": true, "final": crate::singbox_config::DIRECT_TAG },
+        "experimental": { "clash_api": { "external_controller": format!("127.0.0.1:{port}"), "secret": secret } }
+    });
+    std::fs::write(&path, serde_json::to_vec(&config).map_err(|e| e.to_string())?).map_err(|e| format!("Cannot write test config: {e}"))?;
+    let placeholder = Profile { id: "direct".into(), name: "Direct".into(), protocol: crate::model::Protocol::Trojan, server: "direct".into(), port: 1, uuid: None, flow: None, password: None, method: None, transport: Default::default(), tls: Default::default(), subscription_id: None, created_at: 0 };
+    let result = match start_test_core(&path, &dir, bin, port, &secret, &placeholder).await {
+        Ok(mut child) => {
+            let r = work(inbound, port, secret.clone()).await;
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
             r

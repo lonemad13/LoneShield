@@ -232,8 +232,11 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
     // the proxy. The filter's IPv4 answer (10.10.34.x) is private, so it never matches geoip-ir.
     // AAAA is never tried directly: the filter answers blocked names with
     // 2001:4188:2:600:10:10:34:x, which is Iranian address space and would be kept.
-    dns_rules.push(json!({ "query_type": ["A"], "action": "evaluate", "server": DNS_DIRECT }));
-    dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
+    // Private DNS: names not known to be Iranian never reach the direct (ISP) resolver.
+    if !s.dns_private {
+        dns_rules.push(json!({ "query_type": ["A"], "action": "evaluate", "server": DNS_DIRECT }));
+        dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
+    }
 
     let ipv6 = IPV6_SUPPORTED && s.ipv6;
     let dns = json!({
@@ -328,12 +331,7 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
     let config = json!({
         "log": { "level": s.log_level, "timestamp": true },
         "dns": dns,
-        "inbounds": [if s.mode.uses_tun() {
-            tun
-        } else {
-            // Proxy mode: SOCKS5 and HTTP on one local port, no system-wide capture.
-            json!({ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.proxy_port })
-        }],
+        "inbounds": inbounds(s, tun),
         "outbounds": outbounds,
         "route": route,
         "experimental": {
@@ -375,6 +373,28 @@ pub fn build_test_config(profile: &Profile, clash_port: u16, clash_secret: &str,
     }))
 }
 
+pub const LAN_TAG: &str = "lan-in";
+
+/// The TUN (or, in Proxy mode, the local port) and, with LAN sharing, a port other devices on
+/// the network use. Route rules do not look at the inbound, so shared traffic is split the same
+/// way.
+fn inbounds(s: &Settings, tun: Value) -> Vec<Value> {
+    let mut v = vec![if s.mode.uses_tun() {
+        tun
+    } else {
+        // Proxy mode: SOCKS5 and HTTP on one local port, no system-wide capture.
+        json!({ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.proxy_port })
+    }];
+    if s.lan_share {
+        let mut lan = json!({ "type": "mixed", "tag": LAN_TAG, "listen": "0.0.0.0", "listen_port": s.lan_port });
+        if s.lan_auth {
+            lan["users"] = json!([{ "username": s.lan_user, "password": s.lan_password }]);
+        }
+        v.push(lan);
+    }
+    v
+}
+
 pub fn validate_settings(s: &Settings) -> Result<(), String> {
     if s.direct_dns.trim() != crate::model::AUTO_DNS {
         s.direct_dns
@@ -389,6 +409,14 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     }
     if !(1280..=9000).contains(&s.mtu) {
         return Err("MTU must be between 1280 and 9000".into());
+    }
+    if s.lan_share {
+        if s.lan_port == 0 || (s.lan_port == s.proxy_port && !s.mode.uses_tun()) {
+            return Err("Choose a LAN sharing port other than the proxy port".into());
+        }
+        if s.lan_auth && (s.lan_user.trim().is_empty() || s.lan_password.len() < 6) {
+            return Err("LAN sharing needs a user name and a password of at least 6 characters".into());
+        }
     }
     Ok(())
 }
@@ -748,4 +776,21 @@ mod tests {
         assert!(!rules.iter().any(|r| r.get("process_name").is_some()));
         assert_eq!(rules[0]["action"], "sniff");
     }
+
+    #[test]
+    fn lan_sharing_adds_a_protected_port() {
+        let mut s = Settings { lan_share: true, lan_port: 10809, lan_auth: true, lan_user: "routex".into(), lan_password: "secret12".into(), ..Default::default() };
+        let v = inbounds(&s, json!({ "type": "tun", "tag": "tun-in" }));
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1]["listen"], "0.0.0.0");
+        assert_eq!(v[1]["users"][0]["password"], "secret12");
+        assert!(validate_settings(&s).is_ok());
+        s.lan_password = "abc".into();
+        assert!(validate_settings(&s).is_err(), "too short a password");
+        s.lan_auth = false;
+        assert!(inbounds(&s, json!({})).get(1).map(|i| i.get("users").is_none()).unwrap());
+        s.lan_share = false;
+        assert_eq!(inbounds(&s, json!({})).len(), 1);
+    }
+
 }

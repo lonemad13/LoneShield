@@ -3,6 +3,7 @@
 
 mod advanced;
 mod doctor_page;
+mod insight_pages;
 mod intel_page;
 mod kit;
 mod map;
@@ -10,6 +11,7 @@ mod nav;
 mod pages;
 mod profiles_page;
 mod quick;
+mod sharing_page;
 mod splash;
 mod tray;
 
@@ -78,6 +80,7 @@ pub enum Page {
     Servers,
     Groups,
     Intelligence,
+    Sharing,
     Map,
     Rules,
     Packs,
@@ -86,6 +89,13 @@ pub enum Page {
     Analytics,
     Doctor,
     Diagnostics,
+    Health,
+    Networks,
+    Dns,
+    Benchmark,
+    Compat,
+    Inspector,
+    Timeline,
     Settings,
     Backup,
 }
@@ -115,6 +125,10 @@ pub enum Done {
     /// A pack to show before installing, and where it came from.
     PackLoaded(crate::model::RulePack, Option<String>),
     BackupOpened(std::path::PathBuf, crate::backup::Header, serde_json::Value),
+    Whoami(Result<Vec<std::net::IpAddr>, String>),
+    DnsCache(usize),
+    Bench(crate::bench::Result_),
+    Compat(crate::compat::Report),
 }
 
 pub struct OpResult {
@@ -312,6 +326,7 @@ pub struct RouteX {
     pub(crate) recording: Option<usize>,
     pub(crate) nav_search: String,
     pub(crate) adv: advanced::AdvState,
+    pub(crate) ins: insight_pages::InsState,
     /// What the tray menu showed last (state, server, latency).
     tray_signature: (String, Option<String>, Option<u64>),
     /// For animations (the map's moving traffic).
@@ -411,6 +426,7 @@ impl RouteX {
             recording: None,
             nav_search: String::new(),
             adv: advanced::AdvState { sim_resolve: true, sim_port: 443, ..Default::default() },
+            ins: insight_pages::InsState::default(),
             tray_signature: Default::default(),
             started_at: std::time::Instant::now(),
         }
@@ -618,6 +634,21 @@ impl RouteX {
                     let cats: Vec<crate::backup::Category> = crate::backup::summary(&payload).into_iter().map(|(c, _)| c).collect();
                     self.adv.restore = advanced::Restore::Preview { path, header, payload, cats, replace: false };
                 }
+                Ok(Done::Whoami(r)) => self.ins.whoami = Some(r),
+                Ok(Done::DnsCache(n)) => self.ins.dns_cache = Some(n),
+                Ok(Done::Bench(r)) => {
+                    self.ins.bench_cancel = None;
+                    if let Some(e) = &r.error {
+                        self.toast_err(format!("Benchmark failed: {e}"));
+                    } else {
+                        self.toast_ok(format!("Benchmark of {} finished", r.server_name));
+                    }
+                    self.ins.bench_last = Some(r);
+                }
+                Ok(Done::Compat(r)) => {
+                    self.toast_ok(format!("{}: {}", r.profile, r.verdict.label()));
+                    self.ins.compat_report = Some(r);
+                }
                 Ok(Done::StartupUpdate(info)) => {
                     let since = match self.splash {
                         Splash::Checking(t) => Some(t),
@@ -684,8 +715,9 @@ impl RouteX {
                 tokio::time::timeout(std::time::Duration::from_secs(10), commands::disconnect(&ctx, app)).await
             });
         }
-        // Statistics written since the last periodic save.
+        // Statistics and timeline events written since the last periodic save.
         self.ctx.analytics.flush(true);
+        self.ctx.timeline.flush();
         // Removes the tray icon now; `exit` skips destructors.
         self.tray = None;
         std::process::exit(0);
@@ -860,9 +892,123 @@ fn load_demo(app: &mut RouteX) {
             app.ctx.analytics.add_second(&m, &settings, t);
         }
     }
+    load_demo_insight(app, now);
     app.public_ip = Some((connected_at, "203.0.113.24".into()));
     app.singbox_version = Some("sing-box version 1.14.8".into());
     app.expanded_app = Some("chrome.exe".into());
+}
+
+/// Sample data for the network insight pages. Written straight into memory: nothing reaches the
+/// history files (no `record`, `add` or error-level timeline events, which would save).
+fn load_demo_insight(app: &mut RouteX, now: u64) {
+    use crate::health::{HealthPoint, HealthReport, HealthStatus, Probe, RegionResult};
+    let probe = |host: &str, dns, tcp, tls, ttfb| Probe { host: host.into(), dns_ms: Some(dns), tcp_ms: Some(tcp), tls_ms: Some(tls), ttfb_ms: Some(ttfb), status: Some(200), bytes: 40_000, ..Default::default() };
+    let mut slow = probe("www.apple.com", 31, 0, 0, 0);
+    slow.tcp_ms = Some(212);
+    slow.tls_ms = None;
+    slow.ttfb_ms = None;
+    slow.status = None;
+    slow.failed_at = Some(crate::health::Stage::Tls);
+    slow.error = Some("connection reset by peer".into());
+    let domestic = RegionResult { probes: vec![probe("www.aparat.com", 12, 18, 41, 88), probe("www.digikala.com", 14, 21, 44, 120), probe("snapp.ir", 11, 19, 38, 95)], stability: Some((0, 6, Some(64), Some(9))) };
+    let mut intl = RegionResult { probes: vec![probe("www.gstatic.com", 28, 182, 371, 190), probe("www.cloudflare.com", 30, 176, 360, 201), slow], stability: Some((1, 6, Some(560), Some(48))) };
+    intl.probes[1].rate = Some(1_150_000);
+    let (conditions, status, diagnosis) = crate::health::classify(Some(true), Some(true), &domestic, &intl);
+    let net_key = "a1b2c3d4e5f60718".to_string();
+    *app.ctx.health.last.lock().unwrap() = Some(HealthReport { ts: now - 90_000, full: true, path: "through RouteX".into(), adapter_up: Some(true), gateway: Some(("192.168.1.1".into(), true)), domestic, international: intl, conditions, status, diagnosis, net: Some(net_key.clone()) });
+    {
+        let mut pts = app.ctx.health.points.lock().unwrap();
+        for i in 0..72u64 {
+            let st = match i {
+                20..=22 => HealthStatus::Unstable,
+                41 => HealthStatus::Critical,
+                55..=57 => HealthStatus::Degraded,
+                _ if i % 5 == 0 => HealthStatus::Good,
+                _ => HealthStatus::Excellent,
+            };
+            let ok = if st == HealthStatus::Critical { 3 } else if st >= HealthStatus::Good { 6 } else { 5 };
+            pts.push_back(HealthPoint { ts: now - (72 - i) * 600_000, status: st, domestic_ms: Some(20 + i % 7), international_ms: Some(170 + (i * 13) % 60), dns_ms: Some(25), ok, total: 6, net: Some(net_key.clone()) });
+        }
+    }
+    let id = crate::netid::Identity { key: net_key.clone(), name: "HomeNet".into(), adapter: "Wi-Fi".into(), description: "Intel(R) Wi-Fi 6 AX201".into(), media: "Native 802.11".into(), link_speed: "866.7 Mbps".into(), category: "Private".into(), gateway: "192.168.1.1".into(), ipv6: false, ip: "192.168.1.34".into() };
+    *app.ctx.network.lock().unwrap() = Some(id.clone());
+    {
+        let mut d = app.ctx.data.lock().unwrap();
+        let mut home = crate::netid::NetworkProfile { key: net_key.clone(), name: "HomeNet".into(), kind: crate::netid::NetKind::Home, isp: Some("Mobin Net".into()), asn: Some("AS50810".into()), isp_from_lookup: true, first_seen: now - 40 * 86_400_000, last_seen: now, usage_profile: None, identity: id };
+        home.usage_profile = d.usage_profiles.first().map(|p| p.id.clone());
+        let mut phone = home.clone();
+        phone.key = "ffee001122334455".into();
+        phone.name = "My phone".into();
+        phone.kind = crate::netid::NetKind::Mobile;
+        phone.isp = Some("MCI".into());
+        phone.usage_profile = None;
+        phone.last_seen = now - 3 * 86_400_000;
+        phone.identity.gateway = "172.20.10.1".into();
+        d.networks = vec![home, phone];
+    }
+    {
+        let h = |id: &str, ms: u64, filtered: bool, ir: bool| crate::dnsintel::Health { id: id.into(), ts: now - 300_000, asked: 4, answered: 4, median_ms: Some(ms), filtered, iranian_ok: Some(ir), ipv6: Some(!ir), answers: vec![("www.google.com".into(), vec![if filtered { "10.10.34.35".into() } else { "142.250.185.68".into() }])], error: None, path: if ir { "direct".into() } else { "through Germany 1".into() } };
+        *app.ctx.dns_health.lock().unwrap() = vec![h("tci", 18, true, true), h("shecan", 24, false, true), h("electro", 31, true, true), h("cf", 96, false, false), h("google", 88, false, false), crate::dnsintel::Health { id: "quad9".into(), ts: now - 300_000, asked: 4, answered: 0, error: Some("port 853 did not answer".into()), ..Default::default() }];
+        *app.ctx.dns_in_use.lock().unwrap() = Some("178.22.122.100".into());
+    }
+    {
+        let servers: Vec<(String, String)> = app.ctx.data.lock().unwrap().profiles.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+        let mut list = Vec::new();
+        for (k, (sid, name)) in servers.iter().take(3).enumerate() {
+            let mut r = crate::bench::Result_ { id: format!("b{k}"), ts: now - (k as u64 + 1) * 3_600_000, server_id: Some(sid.clone()), server_name: name.clone(), mode: Some(crate::bench::Mode::Full), net: Some(net_key.clone()), connect_ms: Some(190 + k as u64 * 40), tls_ms: Some(205), ttfb_ms: Some(240), latency_ms: Some(182 + k as u64 * 35), jitter_ms: Some(12 + k as u64 * 20), loss: Some(0.0), initial_down: Some(3_100_000), sustained_down: Some(if k == 1 { 420_000 } else { 2_300_000 }), upload: Some(610_000), attempts: 15, successes: 15 - k as u32, ..Default::default() };
+            r.notes = crate::bench::notes(&r);
+            list.push(r);
+        }
+        *app.ctx.bench.list.lock().unwrap() = list;
+    }
+    {
+        use crate::tunnel::ConnInfo;
+        let c = |app_: &str, host: &str, ip: &str, route: &str, rule: &str, payload: &str, chain: &str, down: u64, speed: u64| ConnInfo { id: host.into(), app: app_.into(), process_path: format!("C:\\Program Files\\{app_}"), inbound: "tun/tun-in".into(), source: "172.19.0.1:52144".into(), dest_ip: ip.into(), dest_port: "443".into(), host: host.into(), network: "tcp".into(), route: route.into(), rule: rule.into(), rule_payload: payload.into(), chains: vec![chain.into()], start: now - 42_000, up: down / 30, down, up_speed: speed / 25, down_speed: speed, closed: None };
+        *app.ctx.tunnel.conns.lock().unwrap() = vec![
+            c("chrome.exe", "www.youtube.com", "142.250.185.110", "PROXY", "final", "", "proxy", 212_000_000, 1_400_000),
+            c("chrome.exe", "www.digikala.com", "185.147.178.11", "DIRECT", "rule_set", "geosite-ir", "direct", 96_000_000, 220_000),
+            c("telegram.exe", "", "149.154.167.51", "PROXY", "process_name", "telegram.exe", "proxy", 18_000_000, 64_000),
+            c("steam.exe", "store.steampowered.com", "23.45.12.9", "DIRECT", "process_name", "steam.exe", "direct", 7_400_000, 0),
+            c("chrome.exe", "www.aparat.com", "185.143.233.120", "DIRECT", "rule_set", "geoip-ir", "direct", 61_000_000, 0),
+        ];
+    }
+    {
+        use crate::timeline::{Cat, Level};
+        let tl = &app.ctx.timeline;
+        tl.add(Cat::Network, Level::Info, "Joined HomeNet (Wi-Fi)", Some("Mobin Net".into()), None);
+        tl.add(Cat::Connection, Level::Info, "Tunnel connected via \"Germany 1\"", None, None);
+        tl.add(Cat::Dns, Level::Info, "Tested 6 DNS resolvers: 5 answered", None, None);
+        tl.add(Cat::Dns, Level::Warning, "DNS resolver Quad9 does not answer", None, Some("port 853 did not answer".into()));
+        tl.add(Cat::Health, Level::Warning, "Internet health changed to Unstable: 3 of 6 international test requests failed", None, Some("through RouteX".into()));
+        tl.add(Cat::Server, Level::Warning, "Group Gaming switched to Netherlands: Germany 1 failed 3 checks", None, None);
+        tl.add(Cat::Health, Level::Info, "Internet health changed to Excellent: Domestic and international sites load normally.", None, None);
+        tl.add(Cat::Benchmark, Level::Info, "Full benchmark of Germany 1: latency 182 ms, download 18.4 Mbit/s", Some("Germany 1".into()), None);
+    }
+    let discord = crate::compat::builtin().remove(1);
+    let tr = |i: usize, route: &str, ok: bool, ms: u64, fail: Option<&str>| crate::compat::TargetResult { target: discord.targets[i].clone(), route: route.into(), rule: "Final rule: through the proxy".into(), dns_ms: Some(30), ok, ms: ok.then_some(ms), failed: fail.map(str::to_string), reproducible: (!ok).then_some(true), verified: true };
+    app.ins.compat_profile = "discord".into();
+    app.ins.compat_program = "discord.exe".into();
+    app.ins.compat_report = Some(crate::compat::Report {
+        ts: now - 120_000,
+        profile: discord.name.clone(),
+        program: "discord.exe".into(),
+        results: vec![tr(0, "Germany 1", true, 412, None), tr(1, "Germany 1", true, 455, None), tr(2, "Germany 1", false, 0, Some("UDP: no reply (the server or its protocol may not carry UDP)"))],
+        seen_tcp: 14,
+        seen_udp: 0,
+        empty_closed: 1,
+        verdict: crate::compat::Verdict::PartiallyCompatible,
+        explanation: vec!["UDP to stun.l.google.com:19302 (voice (UDP)) via Germany 1: UDP: no reply; failed again on a second try".into(), "UDP through this server failed while TCP may work: the server or its protocol may not relay UDP. Voice, video calls and many games need it. Try another server, or send this program Direct if it is not blocked.".into()],
+        untested: vec!["IPv6 (RouteX's tunnel carries IPv4 only)".into()],
+    });
+    app.ins.whoami = Some(Ok(vec!["78.39.20.13".parse().unwrap()]));
+    {
+        let mut d = app.ctx.data.lock().unwrap();
+        d.settings.lan_share = true;
+        d.settings.lan_password = "k7m3qx9pzt".into();
+    }
+    app.ctx.tunnel.lan_open.store(10809, std::sync::atomic::Ordering::SeqCst);
+    let phone = crate::tunnel::ConnInfo { id: "lan1".into(), inbound: "mixed/lan-in".into(), source: "192.168.1.52:40122".into(), dest_ip: "142.250.185.110".into(), dest_port: "443".into(), host: "www.instagram.com".into(), network: "tcp".into(), route: "PROXY".into(), rule: "final".into(), chains: vec!["proxy".into()], start: now - 300_000, up: 2_100_000, down: 84_000_000, down_speed: 310_000, ..Default::default() };
+    app.ctx.tunnel.conns.lock().unwrap().push(phone);
 }
 
 /// Development aid: renders every page with CPUI's `Offscreen` target and writes PNG files, so
@@ -887,6 +1033,14 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
         (Page::Logs, "logs"),
         (Page::Doctor, "doctor"),
         (Page::Diagnostics, "diagnostics"),
+        (Page::Health, "health"),
+        (Page::Networks, "networks"),
+        (Page::Dns, "dns"),
+        (Page::Benchmark, "benchmark"),
+        (Page::Compat, "compat"),
+        (Page::Inspector, "inspector"),
+        (Page::Timeline, "timeline"),
+        (Page::Sharing, "sharing"),
         (Page::Settings, "settings"),
     ];
     // Preview only: a few entries so the log layout can be checked without a live tunnel.
@@ -1030,6 +1184,7 @@ impl App for RouteX {
                 Page::Servers => self.servers(ui, &snap),
                 Page::Groups => self.groups_page(ui, &snap),
                 Page::Intelligence => self.intel_page(ui, &snap),
+                Page::Sharing => self.sharing_page(ui, &snap),
                 Page::Map => self.map_page(ui, &snap),
                 Page::Rules => self.rules(ui, &snap),
                 Page::Packs => self.packs_page(ui, &snap),
@@ -1038,6 +1193,13 @@ impl App for RouteX {
                 Page::Analytics => self.analytics_page(ui, &snap),
                 Page::Doctor => self.doctor_page(ui, &snap),
                 Page::Diagnostics => self.diagnostics_page(ui, &snap),
+                Page::Health => self.health_page(ui, &snap),
+                Page::Networks => self.networks_page(ui, &snap),
+                Page::Dns => self.dns_page(ui, &snap),
+                Page::Benchmark => self.bench_page(ui, &snap),
+                Page::Compat => self.compat_page(ui, &snap),
+                Page::Inspector => self.inspector_page(ui, &snap),
+                Page::Timeline => self.timeline_page(ui, &snap),
                 Page::Settings => self.settings_page(ui, &snap),
                 Page::Backup => self.backup_page(ui, &snap),
             });

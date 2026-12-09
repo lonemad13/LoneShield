@@ -5,17 +5,23 @@
 
 mod analytics;
 mod backup;
+mod bench;
 mod commands;
+mod compat;
 mod ctx;
 mod datasets;
 mod diagnostics;
+mod dnsintel;
 mod doctor;
 mod features;
 mod groups;
+mod health;
 mod hotkeys;
+mod insight;
 mod intel;
 mod logs;
 mod model;
+mod netid;
 mod netwin;
 mod notify;
 mod packs;
@@ -28,6 +34,7 @@ mod single;
 mod singbox_config;
 mod store;
 mod system;
+mod timeline;
 mod tunnel;
 mod ui;
 mod watch;
@@ -71,6 +78,70 @@ fn main() {
         notify::init(Some(icon));
     }
 
+    // Development only: an application compatibility check (`--compat discord`).
+    if let Some(i) = std::env::args().position(|a| a == "--compat") {
+        if std::env::var("ROUTEX_DATA_DIR").map(|d| !d.is_empty()).unwrap_or(false) {
+            let id = std::env::args().nth(i + 1).unwrap_or_default();
+            if let Some(p) = compat::builtin().into_iter().find(|p| p.id == id) {
+                match runtime.block_on(compat::check(&ctx, &p, &p.programs[0])) {
+                    Ok(r) => {
+                        println!("{} ({}): {}", r.profile, r.program, r.verdict.label());
+                        for t in &r.results {
+                            println!("  {:?} {}:{} via {} -> ok {} {:?} {}", t.target.kind, t.target.host, t.target.port, t.route, t.ok, t.ms, t.failed.clone().unwrap_or_default());
+                        }
+                        for e in &r.explanation {
+                            println!("  * {e}");
+                        }
+                    }
+                    Err(e) => println!("error: {e}"),
+                }
+            }
+        }
+        return;
+    }
+    // Development only: a Quick benchmark of the active server and of the plain connection.
+    if std::env::args().any(|a| a == "--bench") && std::env::var("ROUTEX_DATA_DIR").map(|d| !d.is_empty()).unwrap_or(false) {
+        let active = ctx.data.lock().unwrap().active_profile_id.clone();
+        for server in [active, None] {
+            let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let r = runtime.block_on(insight::benchmark(&ctx, server, bench::Plan::of(bench::Mode::Quick), cancel));
+            println!(
+                "{}: error {:?} latency {:?} jitter {:?} loss {:?} dns {:?} connect {:?} tls {:?} ttfb {:?} down {:?}/{:?} B/s ok {}/{}",
+                r.server_name, r.error, r.latency_ms, r.jitter_ms, r.loss, r.dns_ms, r.connect_ms, r.tls_ms, r.ttfb_ms, r.initial_down, r.sustained_down, r.successes, r.attempts
+            );
+            for n in &r.notes {
+                println!("  * {n}");
+            }
+        }
+        return;
+    }
+    // Development only: test the DNS resolvers and run the leak test.
+    if std::env::args().any(|a| a == "--dns") && std::env::var("ROUTEX_DATA_DIR").map(|d| !d.is_empty()).unwrap_or(false) {
+        let names: Vec<(String, String)> = ctx.data.lock().unwrap().settings.dns_resolvers.iter().map(|r| (r.id.clone(), format!("{} {} {:?}", r.name, r.address, r.proto))).collect();
+        let run = runtime.block_on(insight::test_resolvers(&ctx));
+        println!("skipped (tunnel up): {}", run.skipped);
+        let results = run.results;
+        for h in &results {
+            let name = names.iter().find(|(id, _)| id == &h.id).map(|(_, n)| n.as_str()).unwrap_or("?");
+            println!("{name:<40} answered {}/{} median {:?} filtered {} ir {:?} v6 {:?} {} {}", h.answered, h.asked, h.median_ms, h.filtered, h.iranian_ok, h.ipv6, h.path, h.error.clone().unwrap_or_default());
+        }
+        println!("inconsistent: {:?}", dnsintel::inconsistent(&results));
+        let s = ctx.data.lock().unwrap().settings.clone();
+        println!("best direct {:?} proxy {:?}", dnsintel::choose(&s.dns_resolvers, &results, true, None), dnsintel::choose(&s.dns_resolvers, &results, false, None));
+        println!("whoami {:?}", runtime.block_on(dnsintel::whoami()));
+        println!("windows cache {:?}", dnsintel::windows_cache_count());
+        return;
+    }
+    // Development only: run the Internet Reality Check from the command line.
+    if std::env::args().any(|a| a == "--health") && std::env::var("ROUTEX_DATA_DIR").map(|d| !d.is_empty()).unwrap_or(false) {
+        let r = runtime.block_on(health::check(true, false));
+        println!("status {:?}: {}", r.status, r.diagnosis);
+        for p in r.domestic.probes.iter().chain(&r.international.probes) {
+            println!("  {:<22} dns {:?} tcp {:?} tls {:?} ttfb {:?} status {:?} bytes {} rate {:?} failed {:?} {}", p.host, p.dns_ms, p.tcp_ms, p.tls_ms, p.ttfb_ms, p.status, p.bytes, p.rate, p.failed_at, p.error.clone().unwrap_or_default());
+        }
+        println!("  stability domestic {:?} international {:?} gateway {:?}", r.domestic.stability, r.international.stability, r.gateway);
+        return;
+    }
     // Development only (own data folder): evaluate routes from the command line, the same way
     // the Route simulator does. `routex --simulate "chrome.exe github.com" "aparat.com"`.
     if let Some(i) = std::env::args().position(|a| a == "--simulate") {
@@ -120,7 +191,10 @@ fn main() {
     let app = shim::AppHandle::new(bus.sink());
     {
         let _guard = runtime.enter();
-        ctx::start_background(ctx.clone(), app.clone());
+        // Rendering screenshots must not touch the network, the firewall or saved history.
+        if !rendering_only {
+            ctx::start_background(ctx.clone(), app.clone());
+        }
     }
 
     let args: Vec<String> = std::env::args().collect();
