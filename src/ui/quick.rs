@@ -14,6 +14,8 @@ pub struct Pending {
     pub show: bool,
     pub mini: bool,
     pub palette: bool,
+    /// Open (`true`) or close (`false`) the floating bubble.
+    pub bubble: Option<bool>,
 }
 
 pub fn mini_window() -> Window {
@@ -81,6 +83,11 @@ impl RouteX {
                 self.page = Page::Map;
             }
             QuickAction::MiniMode => self.pending.mini = true,
+            QuickAction::FloatingBubble => {
+                let on = !self.ctx.data.lock().unwrap().settings.bubble;
+                self.update_settings(|s| s.bubble = on);
+                self.pending.bubble = Some(on);
+            }
         }
         if let Some(w) = &self.waker {
             w.wake();
@@ -401,6 +408,21 @@ impl RouteX {
             if changed {
                 self.update_settings(|s| s.quick_actions = list.clone());
             }
+            card_title(ui, "Floating bubble", None);
+            hint(ui, "A small round button that stays on top of every window. Click it for a half-circle menu of the actions above with your connection's state; drag it anywhere, double-click to open RouteX, right-click to hide it.");
+            let mut on = snap.settings.bubble;
+            if ui.switch(&mut on, "Show the floating bubble").changed() {
+                self.update_settings(|s| s.bubble = on);
+                self.pending.bubble = Some(on);
+            }
+            ui.row().gap(10).items_center().children(|ui| {
+                let mut op = snap.settings.bubble_opacity;
+                hint(ui, "Opacity when the pointer is elsewhere");
+                if ui.number_input(&mut op, 15..=100).w(90).changed() && op != snap.settings.bubble_opacity {
+                    self.update_settings(|s| s.bubble_opacity = op);
+                }
+                hint(ui, "%");
+            });
             ui.row().gap(8).children(|ui| {
                 if ui.button("Open mini mode").icon(IconName::FloatingWindow).small().outline().clicked() {
                     self.pending.mini = true;

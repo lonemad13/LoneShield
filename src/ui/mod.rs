@@ -2,6 +2,7 @@
 //! reports back through a channel plus a `Waker` (CPUI guide, section 8).
 
 mod advanced;
+mod bubble;
 mod doctor_page;
 mod insight_pages;
 mod intel_page;
@@ -327,6 +328,7 @@ pub struct RouteX {
     pub(crate) nav_search: String,
     pub(crate) adv: advanced::AdvState,
     pub(crate) ins: insight_pages::InsState,
+    pub(crate) bubble: bubble::BubbleState,
     /// What the tray menu showed last (state, server, latency).
     tray_signature: (String, Option<String>, Option<u64>),
     /// For animations (the map's moving traffic).
@@ -427,6 +429,7 @@ impl RouteX {
             nav_search: String::new(),
             adv: advanced::AdvState { sim_resolve: true, sim_port: 443, ..Default::default() },
             ins: insight_pages::InsState::default(),
+            bubble: bubble::BubbleState::default(),
             tray_signature: Default::default(),
             started_at: std::time::Instant::now(),
         }
@@ -1101,6 +1104,13 @@ pub fn screenshots(mut app: RouteX, dir: &std::path::Path, demo: bool) -> Result
     app.page = Page::Settings;
     render_png_sized(&mut app, &dir.join("settings-full.png"), 2600.0)?;
 
+    // The floating bubble: closed, open, and open with the pointer on an action.
+    for (state, name, w, h) in [((false, None), "bubble-closed", 64.0, 64.0), ((true, None), "bubble-open", 180.0, 264.0), ((true, Some(2)), "bubble-hover", 180.0, 264.0)] {
+        app.bubble.preview = Some(state);
+        render_png_at(&mut app, &dir.join(format!("{name}.png")), w, h)?;
+    }
+    app.bubble.preview = None;
+
     // The start-up screen in its three states.
     let info = UpdateInfo {
         current: env!("CARGO_PKG_VERSION").into(),
@@ -1130,8 +1140,12 @@ fn render_png(app: &mut RouteX, file: &std::path::Path) -> Result<(), String> {
 }
 
 fn render_png_sized(app: &mut RouteX, file: &std::path::Path, height: f32) -> Result<(), String> {
+    render_png_at(app, file, 1120.0, height)
+}
+
+fn render_png_at(app: &mut RouteX, file: &std::path::Path, width: f32, height: f32) -> Result<(), String> {
     use cpui::{Context, Offscreen};
-    let mut target = Offscreen::new(1120.0, height, 1.0).map_err(|e| format!("{e:?}"))?;
+    let mut target = Offscreen::new(width, height, 1.0).map_err(|e| format!("{e:?}"))?;
     let mut cx = Context::new(theme());
     // Several frames, spaced out, let layout settle and transitions finish.
     for _ in 0..8 {
@@ -1160,6 +1174,10 @@ impl App for RouteX {
             };
         }
         let snap = snapshot(&self.ctx, &mut self.slow);
+        if ui.window() == bubble::window() || self.bubble.preview.is_some() {
+            self.bubble_ui(ui, &snap);
+            return;
+        }
         if ui.window() == quick::mini_window() {
             if snap.tunnel.state == "connected" {
                 ui.request_repaint_after(std::time::Duration::from_secs(1));
@@ -1251,6 +1269,10 @@ impl App for RouteX {
         }
         if !self.started {
             self.started = true;
+            let dev = std::env::var("ROUTEX_DATA_DIR").map(|d| !d.trim().is_empty()).unwrap_or(false);
+            if self.ctx.data.lock().unwrap().settings.bubble || (dev && std::env::var("ROUTEX_DEV_BUBBLE").as_deref() == Ok("1")) {
+                self.pending.bubble = Some(true);
+            }
             // Development and benchmarks only: a build with its own data folder can connect at
             // start without a click. Never honoured for the installed app's data.
             if std::env::var("ROUTEX_DATA_DIR").map(|d| !d.trim().is_empty()).unwrap_or(false) && std::env::var("ROUTEX_DEV_CONNECT").as_deref() == Ok("1") {
@@ -1305,6 +1327,15 @@ impl App for RouteX {
         }
         if std::mem::take(&mut self.pending.show) {
             app.open_window(Window::MAIN, window_options());
+        }
+        if let Some(on) = self.pending.bubble.take() {
+            if on {
+                let pos = self.ctx.data.lock().unwrap().settings.bubble_pos;
+                self.bubble = bubble::BubbleState::default();
+                app.open_window(bubble::window(), bubble::options(pos));
+            } else {
+                app.close_window(bubble::window());
+            }
         }
         if std::mem::take(&mut self.pending.mini) {
             app.open_window(quick::mini_window(), quick::mini_options());
