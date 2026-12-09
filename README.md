@@ -2,8 +2,6 @@
 
 [English](#english) · [فارسی](#فارسی)
 
-<p align="center"><img src="assets/loneshield-social-preview.jpg" alt="LoneShield — Your Freedom · Our Shield" width="100%"></p>
-
 ---
 
 ## English
@@ -24,6 +22,12 @@ The interface is native Rust drawn with [CPUI](https://cpui.io), rendered on the
 | ![Servers and subscriptions with relay delay](docs/screenshots/servers.png) | ![Evaluation order and custom rules](docs/screenshots/rules.png) |
 | **Connection logs** | **Settings** |
 | ![Connection logs with route, duration and status](docs/screenshots/logs.png) | ![Kill switch, DNS and sing-box settings](docs/screenshots/settings.png) |
+| **Internet health** | **Smart DNS** |
+| ![Reality Check: Iranian and international sites, stage by stage](docs/screenshots/health.png) | ![DNS resolvers with speed, filtered answers and roles](docs/screenshots/dns.png) |
+| **Benchmark** | **Live connections** |
+| ![Benchmark: latency, sustained download, upload and handshakes](docs/screenshots/benchmark.png) | ![Every connection with its program, rule and route](docs/screenshots/inspector.png) |
+| **Timeline** | **LAN sharing** |
+| ![One history of connects, drops, networks, DNS and health](docs/screenshots/timeline.png) | ![Share the connection with a phone through a QR code](docs/screenshots/sharing.png) |
 
 *Screenshots use sample data; the servers and addresses shown are not real.*
 
@@ -49,12 +53,25 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 - DNS: Iranian domains use a direct resolver, others a resolver reached through the proxy.
 - Kill switch (opt-in): blocks traffic outside the tunnel while connected; firewall defaults are restored on disconnect and after a crash.
 - Start with Windows (elevated, minimised to the tray), tray menu with connect/disconnect and server switching.
-- Choose English or Persian in Settings. Persian localizes the interface and framework controls, right-aligns Persian text and moves navigation to the right.
-- Automatic failover: after repeated connection checks fail, LoneShield tests saved servers and reconnects through the fastest working one.
 - Iranian rule-sets from [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat), validated before use, with the previous set kept as a fallback and a daily update.
 - Stored credentials encrypted with Windows DPAPI. Crash recovery removes leftover routes and processes.
 - Update check against GitHub Releases, with **Update now** (downloads, installs in place and restarts) and an optional automatic update at start-up while disconnected.
 - One LoneShield at a time: opening it again brings the running window forward. Installers update the existing install in place.
+- **LoneShield Doctor**: scans the network, DNS, core, server, tunnel adapter and routing, explains each problem in plain words with its impact and severity, and repairs what it safely can (after asking first when a repair interrupts the connection). Every repair is verified by running the checks again; problems and repairs are kept in a history. A background monitor records drops and an unresponsive server, and can reconnect once by itself.
+- **Profiles**: General, Gaming, Development, Privacy and Custom, plus your own. Each keeps its own server, mode, rules, DNS and connection behaviour; switch, rename, duplicate, import/export (without credentials) and set a default.
+- **Intelligence**: scores servers from real measurements (latency, jitter, loss, uptime, speed tests) for the scenario you are in, so a steady server beats a fast but unstable one for gaming. Recommendations, insights backed by numbers, 24-hour history, and an opt-in automatic switch when the server stops answering.
+- **Live Network Map**: programs → route (direct, proxy server, local) → destinations, live, with search, filters, zoom, pan and details for every node; site names can be shortened for privacy.
+- **Quick Actions**: global keyboard shortcuts with conflict detection, a Quick Actions palette, a mini always-on-top window, a richer tray menu (status, profiles, recent servers, recommended server) and Windows notifications you can choose.
+- **Floating bubble**: a small round button that floats above every window, shows the connection's state and ping, and fades while you work. Click it for a half-circle menu of your Quick Actions with the state in the middle; drag it anywhere, double-click to open LoneShield, right-click to hide it. Turn it on in Settings.
+- **Network Diagnostics**: one-click scan of connectivity, DNS, proxy, TUN, routing and IPv4/IPv6 with pass/warning/fail results, timings, plain explanations and technical details; export a report without credentials, server addresses or subscription data.
+- **Internet health (Reality Check)**: whether the internet really works, layer by layer (name lookup, connection, TLS handshake, first byte, transfer) for Iranian and international sites, plus stability. Results are classified (offline, local only, domestic only, DNS or TLS failure, unstable, slow) with the reasons; a light check runs every 10 minutes.
+- **Networks**: recognises each network this PC joins (Wi-Fi, Ethernet, phone hotspot), its kind and, when you ask, its provider; shows how well each network has worked and switches to the profile you chose for it.
+- **Smart DNS**: tests your resolvers the way LoneShield uses them (proxy resolvers through your server, Iranian ones directly), shows speed, reliability and whether answers are correct or the filter's, picks the best Iranian resolver if you want, and offers Private DNS, a leak test and the Windows DNS cache.
+- **Benchmark**: what using a server is really like: set-up and TLS time, first byte, a download that starts fast and then slows down, upload, jitter and failures, compared with the last run on the same network. Quick, full, stability and custom tests; the plain connection is measured outside any running tunnel.
+- **App compatibility**: checks whether a program (Discord, Steam, browsers, calls, games, or your own targets) can work through your setup, testing TCP, TLS and UDP along the route its traffic would take.
+- **Live connections**: every connection the core reports, with its program, the site it sniffed, the rule that matched and the route; open any of them in the route simulator.
+- **Timeline**: one history of connects and drops, network changes, internet health, DNS, server switches, benchmarks, scans, repairs and data alerts, with filters, events that happened together, and an export that can leave addresses out.
+- **LAN sharing**: lets a phone, console or another PC on the same network use LoneShield with the same Direct / Proxy split, through a password-protected port (QR code for v2rayNG, NekoBox or Hiddify). The port is opened in Windows Firewall for the local network only, and only while connected.
 
 ### Requirements
 
@@ -74,12 +91,12 @@ Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools wit
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
-makensis /DVERSION=1.1.0 installer\loneshield.nsi  # dist\LoneShield_1.1.0_x64-setup.exe
+makensis /DVERSION=1.2.0 installer\loneshield.nsi  # dist\LoneShield_1.2.0_x64-setup.exe
 ```
 
-`cargo test` needs an elevated terminal, because the binary carries the administrator manifest.
-`loneshield.exe --screenshots <folder>` renders every page to PNG files with CPUI's offscreen renderer; add `--demo` to render sample data instead of your own (this is how the README images are made).
-Set `LONESHIELD_DATA_DIR` to run a development build with its own data folder (`ROUTEX_DATA_DIR` remains supported for compatibility).
+`cargo test` needs an elevated terminal, because the binary carries the administrator manifest; in a normal terminal, set `__COMPAT_LAYER=RunAsInvoker` for the run.
+`loneshield --screenshots <folder>` renders every page to PNG files with CPUI's offscreen renderer; add `--demo` to render sample data instead of your own (this is how the README images are made).
+Set `ROUTEX_DATA_DIR` to run a development build with its own data folder. With it, `--health`, `--bench`, `--dns` and `--compat <app>` run the Reality Check, a quick benchmark, the DNS tests or a compatibility check from the command line.
 
 ### CI and releases
 
@@ -110,6 +127,12 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 | ![سرورها و اشتراک‌ها با تأخیر رله](docs/screenshots/servers.png) | ![ترتیب بررسی و قوانین سفارشی](docs/screenshots/rules.png) |
 | **گزارش اتصال‌ها** | **تنظیمات** |
 | ![گزارش اتصال‌ها با مسیر، مدت و وضعیت](docs/screenshots/logs.png) | ![کیل‌سوئیچ، DNS و تنظیمات sing-box](docs/screenshots/settings.png) |
+| **سلامت اینترنت** | **DNS هوشمند** |
+| ![بررسی واقعی اینترنت: سایت‌های ایرانی و خارجی، مرحله به مرحله](docs/screenshots/health.png) | ![resolverهای DNS با سرعت، پاسخ‌های فیلترشده و نقش‌ها](docs/screenshots/dns.png) |
+| **بنچمارک** | **اتصال‌های زنده** |
+| ![بنچمارک: تأخیر، دانلود پایدار، آپلود و دست‌دهی‌ها](docs/screenshots/benchmark.png) | ![هر اتصال با برنامه، قانون و مسیرش](docs/screenshots/inspector.png) |
+| **تایم‌لاین** | **اشتراک در شبکه محلی** |
+| ![تاریخچه یکجای اتصال، قطعی، شبکه‌ها، DNS و سلامت](docs/screenshots/timeline.png) | ![اشتراک اتصال با گوشی از طریق QR code](docs/screenshots/sharing.png) |
 
 *تصاویر با داده نمونه ساخته شده‌اند؛ سرورها و آدرس‌های نشان‌داده‌شده واقعی نیستند.*
 
@@ -135,12 +158,25 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 - DNS: دامنه‌های ایرانی با resolver مستقیم و بقیه با resolver از طریق پروکسی.
 - کیل‌سوئیچ (اختیاری): وقتی متصلید، ترافیک خارج از تونل بلاک می‌شود؛ تنظیمات فایروال هنگام قطع اتصال و بعد از کرش برگردانده می‌شود.
 - اجرا با ویندوز (با دسترسی ادمین و کوچک‌شده در تری)، و منوی تری برای اتصال، قطع و تغییر سرور.
-- انتخاب زبان English یا فارسی از تنظیمات؛ رابط فارسی با متن راست‌چین و نوار کناری در سمت راست نمایش داده می‌شود.
-- تعویض خودکار سرور: پس از چند بررسی ناموفق، سرورهای ذخیره‌شده را می‌سنجد و با سریع‌ترین سرور سالم دوباره وصل می‌شود.
 - قوانین ایرانی از [MetaCubeX/meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat) که قبل از استفاده اعتبارسنجی می‌شوند، با نسخه پشتیبان و بروزرسانی روزانه.
 - اطلاعات ورود سرورها با DPAPI ویندوز رمزنگاری می‌شوند. بعد از کرش، مسیرها و پروسه‌های باقیمانده پاک می‌شوند.
 - بررسی نسخه جدید از Releases گیت‌هاب، با دکمه **Update now** (دانلود، نصب روی همان نسخه و اجرای دوباره) و آپدیت خودکار اختیاری هنگام اجرا وقتی متصل نیستید.
 - فقط یک LoneShield اجرا می‌شود: اگر دوباره بازش کنید، همان پنجره قبلی جلو می‌آید. نصب‌کننده نسخه جدید را روی نسخه قبلی نصب می‌کند.
+- **LoneShield Doctor**: شبکه، DNS، هسته، سرور، آداپتور تونل و مسیریابی را بررسی می‌کند، هر مشکل را به زبان ساده با اثر و شدتش توضیح می‌دهد و آنچه را بی‌خطر است خودش درست می‌کند (اگر اتصال قطع شود، اول می‌پرسد). نتیجه هر تعمیر با بررسی دوباره تأیید و در تاریخچه ثبت می‌شود.
+- **پروفایل‌ها**: عمومی، گیمینگ، توسعه، حریم خصوصی و سفارشی؛ هرکدام سرور، حالت، قوانین، DNS و رفتار اتصال خودش را دارد.
+- **هوشمندی**: امتیاز سرورها از اندازه‌گیری واقعی (تأخیر، جیتر، از دست رفتن درخواست، پایداری، تست سرعت) بر اساس کاربری، پیشنهاد سرور، بینش‌های مستند و تاریخچه ۲۴ ساعته.
+- **نقشه زنده شبکه**: برنامه‌ها ← مسیر (مستقیم، سرور پروکسی، محلی) ← مقصدها، به‌صورت زنده با جستجو، فیلتر، زوم و جزئیات.
+- **اقدامات سریع**: میانبرهای سراسری کیبورد با تشخیص تداخل، پنل اقدامات سریع، پنجره کوچک همیشه‌رو، منوی کامل‌تر تری و اعلان‌های ویندوز.
+- **دکمه شناور**: یک دکمه گرد کوچک که همیشه روی همه پنجره‌ها می‌ماند، وضعیت اتصال و پینگ را نشان می‌دهد و وقتی کار می‌کنید کم‌رنگ می‌شود. با کلیک یک منوی نیم‌دایره از اقدامات سریع با وضعیت در وسط باز می‌شود؛ با کشیدن جابه‌جا می‌شود، با دابل‌کلیک LoneShield باز می‌شود و با کلیک راست مخفی می‌شود. از تنظیمات روشنش کنید.
+- **عیب‌یابی شبکه**: بررسی یک‌کلیکی اتصال، DNS، پروکسی، TUN، مسیریابی و IPv4/IPv6 با نتیجه، زمان و توضیح، و خروجی گزارش بدون اطلاعات محرمانه.
+- **سلامت اینترنت (بررسی واقعی)**: اینکه اینترنت واقعاً کار می‌کند یا نه، لایه به لایه (پیدا کردن نام، اتصال، دست‌دهی TLS، اولین بایت، انتقال داده) برای سایت‌های ایرانی و خارجی، به‌اضافه پایداری. نتیجه با دلیل دسته‌بندی می‌شود (قطع، فقط شبکه محلی، فقط داخلی، خطای DNS یا TLS، ناپایدار، کند) و هر ۱۰ دقیقه یک بررسی سبک انجام می‌شود.
+- **شبکه‌ها**: هر شبکه‌ای که این کامپیوتر به آن وصل می‌شود (وای‌فای، اترنت، هات‌اسپات گوشی)، نوعش و در صورت درخواست شما سرویس‌دهنده‌اش را می‌شناسد؛ نشان می‌دهد هر شبکه چقدر خوب کار کرده و به پروفایلی که برایش انتخاب کرده‌اید سوئیچ می‌کند.
+- **DNS هوشمند**: resolverها را همان‌طور که LoneShield استفاده‌شان می‌کند تست می‌کند (resolverهای پروکسی از طریق سرور شما، ایرانی‌ها مستقیم)، سرعت، پایداری و درست بودن یا فیلتر بودن پاسخ‌ها را نشان می‌دهد، در صورت تمایل بهترین resolver ایرانی را انتخاب می‌کند و DNS خصوصی، تست نشت و کش DNS ویندوز را هم دارد.
+- **بنچمارک**: تجربه واقعی استفاده از یک سرور: زمان راه‌اندازی و TLS، اولین بایت، دانلودی که سریع شروع می‌شود و بعد کند می‌شود، آپلود، جیتر و خطاها، در مقایسه با دفعه قبل روی همان شبکه. تست سریع، کامل، پایداری و سفارشی؛ اتصال بدون پروکسی بیرون از هر تونل در حال اجرا اندازه گرفته می‌شود.
+- **سازگاری برنامه‌ها**: بررسی می‌کند یک برنامه (دیسکورد، استیم، مرورگرها، تماس‌ها، بازی‌ها یا مقصدهای دلخواه شما) با تنظیمات فعلی کار می‌کند یا نه، با تست TCP، TLS و UDP در همان مسیری که ترافیکش می‌رود.
+- **اتصال‌های زنده**: هر اتصالی که هسته گزارش می‌دهد، با برنامه، سایتی که تشخیص داده، قانونی که اعمال شده و مسیر؛ هرکدام را می‌توانید در شبیه‌ساز مسیر باز کنید.
+- **تایم‌لاین**: تاریخچه یکجای اتصال و قطعی‌ها، تغییر شبکه، سلامت اینترنت، DNS، تغییر سرور، بنچمارک‌ها، اسکن‌ها، تعمیرها و هشدارهای مصرف، با فیلتر، رویدادهایی که هم‌زمان رخ داده‌اند و خروجی‌ای که می‌تواند آدرس‌ها را حذف کند.
+- **اشتراک در شبکه محلی**: گوشی، کنسول یا کامپیوتر دیگری در همان شبکه می‌تواند با همان تقسیم مستقیم/پروکسی از LoneShield استفاده کند، از طریق یک پورت با رمز (با QR code برای v2rayNG، NekoBox یا Hiddify). پورت فقط برای شبکه محلی و فقط هنگام اتصال در فایروال ویندوز باز می‌شود.
 
 ### پیش‌نیازها
 
@@ -160,12 +196,12 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
-makensis /DVERSION=1.1.0 installer\loneshield.nsi  # dist\LoneShield_1.1.0_x64-setup.exe
+makensis /DVERSION=1.2.0 installer\loneshield.nsi  # dist\LoneShield_1.2.0_x64-setup.exe
 ```
 
-اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد.
-دستور `loneshield.exe --screenshots <folder>` همه صفحه‌ها را با رندر offscreen خود CPUI به فایل PNG تبدیل می‌کند؛ با افزودن `--demo` به جای داده شما از داده نمونه استفاده می‌شود (تصاویر README همین‌طور ساخته شده‌اند).
-با متغیر `LONESHIELD_DATA_DIR` می‌توانید نسخه توسعه را با پوشه داده جداگانه اجرا کنید (`ROUTEX_DATA_DIR` هم برای سازگاری پشتیبانی می‌شود).
+اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد؛ در ترمینال معمولی، متغیر `__COMPAT_LAYER=RunAsInvoker` را برای اجرا تنظیم کنید.
+دستور `loneshield --screenshots <folder>` همه صفحه‌ها را با رندر offscreen خود CPUI به فایل PNG تبدیل می‌کند؛ با افزودن `--demo` به جای داده شما از داده نمونه استفاده می‌شود (تصاویر README همین‌طور ساخته شده‌اند).
+با متغیر `ROUTEX_DATA_DIR` می‌توانید نسخه توسعه را با پوشه داده جداگانه اجرا کنید. با آن، دستورهای `--health`، `--bench`، `--dns` و `--compat <app>` بررسی سلامت اینترنت، بنچمارک سریع، تست DNS یا بررسی سازگاری را از خط فرمان اجرا می‌کنند.
 
 ### CI و ریلیز
 

@@ -27,7 +27,22 @@ and reads its state back through the sing-box Clash-compatible API.
 | `logs.rs` | Bounded ring buffer of log entries with filter by route; emits `log` events. |
 | `commands.rs` | Operation surface used by the interface (thin layer over the modules above). |
 | `ctx.rs`, `shim.rs` | Shared context and background jobs; `shim` routes backend events to the interface and wakes it. |
-| `ui/` | CPUI interface: `mod.rs` (state, async operations, window and tray lifecycle), `pages.rs` (pages), `tray.rs` (tray icon via `tray-icon`). |
+| `profiles.rs` | LoneShield Profiles: built-in presets, sync of the active profile on every save, apply + verify, export/import without credentials. |
+| `intel.rs` | Intelligence: probe rounds, speed samples and session events per server (`intelligence.json`), scenario-weighted scores, recommendations, insights, hourly history. |
+| `diagnostics.rs` | Network Diagnostics: read-only checks (PowerShell network facts, raw DNS, TCP/HTTPS probes, relay probes, rule conflicts, live route classification) and the redacted text report. |
+| `doctor.rs` | Doctor: maps scan results and state to issues with impact, severity and repairs; history (`doctor.json`). |
+| `features.rs` | Operations for profiles, server switching, analysis, scans and verified repairs. |
+| `watch.rs` | One watchdog task: drops and unresponsive servers → Doctor history, notifications, opt-in auto-reconnect / auto-switch. |
+| `health.rs` | Internet Reality Check: staged HTTPS probes (DNS, TCP, TLS, first byte, transfer) to Iranian and international sites, stability series, classification into a status with reasons; history (`health.json`). |
+| `netid.rs` | Network identity: a local key per network (name, router MAC, adapter), kind guess, change notifications from Windows, opt-in ISP lookup. Known networks live in `Persisted.networks`. |
+| `dnsintel.rs` | Smart DNS: resolver list, tests over UDP / DoT / DoH (speed, reliability, filtered answers, Iranian names, IPv6), consistency, best-resolver choice, leak test, Windows cache; results in `dnshealth.json`. |
+| `bench.rs` | Real Connection Benchmark through a short-lived core per server: set-up, TLS, first byte, initial vs sustained download, upload, jitter, loss, stability series; history (`benchmarks.json`). |
+| `compat.rs` | App compatibility: routes each test target with the simulator's evaluator, then tests TCP / TLS / UDP (STUN over SOCKS5 UDP) on exactly that path. |
+| `timeline.rs` | Network timeline: bounded, batched event history from every module (`timeline.json`), filters, co-occurrence clusters, redacted export. |
+| LAN sharing | `singbox_config::inbounds` adds a password-protected `lan-in` port; `system::allow_lan_port` opens it in the firewall for the local subnet while connected; `ui/sharing_page.rs` shows the address, a QR code and the devices using it. |
+| `insight.rs` | Glue for the above: network watcher (auto profile per network), the 10-minute light health check, resolver tests, benchmarks and ISP lookup, each recorded on the timeline. |
+| `hotkeys.rs`, `notify.rs` | Global shortcuts (`RegisterHotKey` on a message thread) and Windows toasts under the `LoneShield.Desktop` AppUserModelID. |
+| `ui/` | CPUI interface: `mod.rs` (state, async operations, window and tray lifecycle), `pages.rs` (pages), `insight_pages.rs` (Internet health, Networks, Smart DNS, Benchmark, App compatibility, Live connections, Timeline), `sharing_page.rs` (LAN sharing), `tray.rs` (tray icon via `tray-icon`). |
 
 Interface: CPUI immediate-mode UI. The app owns its state; slow work runs on a Tokio runtime and
 reports back through a channel and a CPUI `Waker`. Pages: Dashboard, Servers (with subscriptions),
@@ -36,7 +51,7 @@ Rules, Connection logs, Settings. Every control calls a real backend operation.
 ## 3. Networking flow
 
 ```
-App ──(TUN adapter "RouteX" [legacy name], 172.19.0.1/30, fdfe:dcba:9876::1/126)
+App ──(TUN adapter "LoneShield" [legacy name], 172.19.0.1/30, fdfe:dcba:9876::1/126)
  │
  ├─ sing-box inbound tun-in (auto_route, strict_route, stack=mixed)
  │     │
@@ -125,9 +140,9 @@ order is the evaluation order and is shown in the UI. The final outbound is alwa
 ## 8. Windows integration
 - **Administrator:** TUN needs admin. The app manifest requests `requireAdministrator`, so Windows
   prompts UAC at launch. `netwin` also reports elevation status in the UI.
-- **Routes:** sing-box `auto_route` adds routes that point at the `RouteX`-named adapter and removes
+- **Routes:** sing-box `auto_route` adds routes that point at the `LoneShield`-named adapter and removes
   them on clean exit. After an unclean exit LoneShield removes only routes whose interface is the
-  `RouteX`-named adapter, and only after confirming no sing-box process from this session is alive.
+  `LoneShield`-named adapter, and only after confirming no sing-box process from this session is alive.
 - **Recovery:** `session.json` records the sing-box PID and start time while connected. On startup,
   a leftover session causes the orphaned process to be killed and the adapter routes to be removed.
 - **Not modified:** the physical adapters, default routes, the system DNS settings and the

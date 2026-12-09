@@ -1,6 +1,6 @@
 # LoneShield 1.0.0
 
-LoneShield's first release under its own name, based on RouteX 0.3.4.
+LoneShield's first release under its own name, based on LoneShield 0.3.4.
 
 ## Highlights
 
@@ -14,13 +14,13 @@ LoneShield's first release under its own name, based on RouteX 0.3.4.
 
 ## Install
 
-Download `LoneShield_1.0.0_x64-setup.exe`, run it, and accept the Windows administrator prompt. TUN mode requires elevation. Existing LoneShield/RouteX installation data is retained during upgrade.
+Download `LoneShield_1.0.0_x64-setup.exe`, run it, and accept the Windows administrator prompt. TUN mode requires elevation. Existing LoneShield/LoneShield installation data is retained during upgrade.
 
 ---
 
 # LoneShield 1.0.0 (فارسی)
 
-اولین انتشار مستقل LoneShield بر پایهٔ RouteX 0.3.4.
+اولین انتشار مستقل LoneShield بر پایهٔ LoneShield 0.3.4.
 
 ## امکانات
 
@@ -33,4 +33,4 @@ Download `LoneShield_1.0.0_x64-setup.exe`, run it, and accept the Windows admini
 
 ## نصب
 
-فایل `LoneShield_1.0.0_x64-setup.exe` را اجرا کنید و درخواست دسترسی Administrator ویندوز را بپذیرید؛ حالت TUN به این دسترسی نیاز دارد. هنگام ارتقا، اطلاعات نصب قبلی LoneShield/RouteX حفظ می‌شود.
+فایل `LoneShield_1.0.0_x64-setup.exe` را اجرا کنید و درخواست دسترسی Administrator ویندوز را بپذیرید؛ حالت TUN به این دسترسی نیاز دارد. هنگام ارتقا، اطلاعات نصب قبلی LoneShield/LoneShield حفظ می‌شود.

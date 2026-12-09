@@ -8,8 +8,25 @@ use crate::netwin::hidden_command;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-// Keep the firewall rule prefix so upgrades can still remove rules created by RouteX.
-pub const KS_PREFIX: &str = "RouteX-KS";
+pub const KS_PREFIX: &str = "LoneShield-KS";
+/// Firewall rule letting devices on the local network reach the LAN sharing port.
+pub const LAN_RULE: &str = "LoneShield-LAN";
+
+/// Opens `port` (TCP and UDP) to devices on the local subnet only, on every network profile
+/// (Windows often calls a home network "Public").
+pub fn allow_lan_port(port: u16) -> Result<(), String> {
+    run_ps(&format!(
+        "$ErrorActionPreference = 'Stop'; \
+         Get-NetFirewallRule -DisplayName '{LAN_RULE}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         New-NetFirewallRule -DisplayName '{LAN_RULE}-tcp' -Direction Inbound -Protocol TCP -LocalPort {port} -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null; \
+         New-NetFirewallRule -DisplayName '{LAN_RULE}-udp' -Direction Inbound -Protocol UDP -LocalPort {port} -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null"
+    ))
+    .map(|_| ())
+}
+
+pub fn remove_lan_rule() {
+    let _ = run_ps(&format!("Get-NetFirewallRule -DisplayName '{LAN_RULE}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule"));
+}
 pub const AUTOSTART_TASK: &str = "LoneShield-Autostart";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -74,10 +91,10 @@ fn read_firewall_defaults() -> Result<Vec<SavedProfile>, String> {
 /// Blocks outbound traffic except: the TUN adapter (so every program can reach the tunnel), the
 /// sing-box process (so it can reach the proxy server over the physical NIC), and LoneShield itself.
 /// The original defaults are written to `state_file` first; on any failure they are restored.
-pub fn enable_kill_switch(state_file: &Path, singbox: &Path, routex_exe: &Path, tun: &str) -> Result<(), String> {
+pub fn enable_kill_switch(state_file: &Path, singbox: &Path, loneshield_exe: &Path, tun: &str) -> Result<(), String> {
     let saved = read_firewall_defaults()?;
     let singbox_plain = plain_path(singbox);
-    let routex_plain = plain_path(routex_exe);
+    let loneshield_plain = plain_path(loneshield_exe);
     let file = KillSwitchFile { profiles: saved };
     let body = serde_json::to_vec_pretty(&file).map_err(|e| e.to_string())?;
     std::fs::write(state_file, body).map_err(|e| format!("Cannot save kill-switch state: {e}"))?;
@@ -87,15 +104,15 @@ pub fn enable_kill_switch(state_file: &Path, singbox: &Path, routex_exe: &Path, 
          Get-NetFirewallRule -DisplayName '{KS_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
          New-NetFirewallRule -DisplayName '{KS_PREFIX}-tun' -Direction Outbound -InterfaceAlias {tun} -Action Allow -Profile Any | Out-Null; \
          New-NetFirewallRule -DisplayName '{KS_PREFIX}-singbox' -Direction Outbound -Program {sb} -Action Allow -Profile Any | Out-Null; \
-         New-NetFirewallRule -DisplayName '{KS_PREFIX}-routex' -Direction Outbound -Program {rx} -Action Allow -Profile Any | Out-Null; \
+         New-NetFirewallRule -DisplayName '{KS_PREFIX}-loneshield' -Direction Outbound -Program {rx} -Action Allow -Profile Any | Out-Null; \
          Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Block",
         tun = ps_quote(tun),
         sb = ps_quote(&singbox_plain),
-        rx = ps_quote(&routex_plain),
+        rx = ps_quote(&loneshield_plain),
     );
     if let Err(e) = run_ps(&script) {
         let _ = disable_kill_switch(state_file);
-        return Err(format!("{e} (sing-box: {singbox_plain}, LoneShield: {routex_plain})"));
+        return Err(format!("{e} (sing-box: {singbox_plain}, LoneShield: {loneshield_plain})"));
     }
     Ok(())
 }
@@ -173,9 +190,47 @@ pub fn running_programs() -> Vec<String> {
         .lines()
         .map(|l| l.trim().to_ascii_lowercase())
         .filter(|l| !l.is_empty() && l.ends_with(".exe"))
-        .filter(|l| !matches!(l.as_str(), "loneshield.exe" | "routex.exe" | "explorer.exe" | "applicationframehost.exe" | "textinputhost.exe" | "searchhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe"))
+        .filter(|l| !matches!(l.as_str(), "loneshield.exe" | "explorer.exe" | "applicationframehost.exe" | "textinputhost.exe" | "searchhost.exe" | "shellexperiencehost.exe" | "startmenuexperiencehost.exe"))
         .collect();
     names.sort();
     names.dedup();
     names
+}
+
+/// Prefix of LoneShield's QoS policies (upload limits).
+pub const QOS_PREFIX: &str = "LoneShield-BW-";
+
+/// Applies upload limits as Windows QoS policies in the active store (not kept across a
+/// reboot; LoneShield applies them again at start). Removes LoneShield policies no longer wanted, then
+/// reads back which policies Windows holds. Returns (program, limit in kbit/s) of each one in
+/// effect. Windows can only throttle what a program sends: there is no download limit.
+pub fn apply_bandwidth_limits(limits: &[crate::model::BandwidthLimit]) -> Result<Vec<(String, u64)>, String> {
+    let mut script = format!("$ErrorActionPreference = 'Stop'; Get-NetQosPolicy -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '{QOS_PREFIX}*' }} | Remove-NetQosPolicy -PolicyStore ActiveStore -Confirm:$false; ");
+    for l in limits.iter().filter(|l| l.enabled && l.upload_kbps > 0) {
+        let exe = crate::model::program_name(&l.program)?;
+        script.push_str(&format!(
+            "New-NetQosPolicy -Name {} -AppPathNameMatchCondition {} -ThrottleRateActionBitsPerSecond {} -PolicyStore ActiveStore | Out-Null; ",
+            ps_quote(&format!("{QOS_PREFIX}{exe}")),
+            ps_quote(&exe),
+            l.upload_kbps as u64 * 1000
+        ));
+    }
+    run_ps(&script)?;
+    read_bandwidth_limits()
+}
+
+/// LoneShield QoS policies Windows holds now: (program, kbit/s).
+pub fn read_bandwidth_limits() -> Result<Vec<(String, u64)>, String> {
+    let json = run_ps(&format!(
+        "@(Get-NetQosPolicy -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Where-Object {{ $_.Name -like '{QOS_PREFIX}*' }} | ForEach-Object {{ [pscustomobject]@{{ App = [string]$_.AppPathName; Bps = [uint64]$_.ThrottleRateAction }} }}) | ConvertTo-Json -Compress"
+    ))?;
+    if json.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let v: serde_json::Value = serde_json::from_str(&json).map_err(|_| "Unexpected QoS policy output".to_string())?;
+    let items = if v.is_array() { v.as_array().cloned().unwrap_or_default() } else { vec![v] };
+    Ok(items
+        .iter()
+        .filter_map(|i| Some((i.get("App")?.as_str()?.to_ascii_lowercase(), i.get("Bps")?.as_u64()? / 1000)))
+        .collect())
 }

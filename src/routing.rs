@@ -95,7 +95,7 @@ mod tests {
     use crate::model::RouteAction;
 
     fn r(kind: RuleKind, value: &str) -> CustomRule {
-        CustomRule { id: String::new(), kind, value: value.into(), action: RouteAction::Direct, enabled: true, program: None }
+        CustomRule { id: String::new(), kind, value: value.into(), action: RouteAction::Direct, enabled: true, program: None, via: None }
     }
 
     #[test]

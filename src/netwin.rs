@@ -1,5 +1,5 @@
 //! Windows integration. LoneShield changes only what belongs to its own TUN adapter
-//! (the legacy Windows adapter name is "RouteX").
+//! (the legacy Windows adapter name is "LoneShield").
 //! Physical adapters, default routes, system DNS and firewall settings are never modified.
 
 use std::os::windows::process::CommandExt;

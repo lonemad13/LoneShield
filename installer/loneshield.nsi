@@ -1,6 +1,6 @@
 ; LoneShield installer (NSIS, Modern UI 2).
 ; Build from the repository root:
-;   makensis /DVERSION=1.1.0 installer\loneshield.nsi
+;   makensis /DVERSION=1.2.0 installer\loneshield.nsi
 ; Expects target\release\loneshield.exe and dist\bin\ (sing-box files).
 ;
 ; Upgrades in place: the folder of an earlier LoneShield (or SmartRoute) install is reused, and the
@@ -10,7 +10,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.1.0"
+  !define VERSION "1.2.0"
 !endif
 !define APPNAME "LoneShield"
 !define UNINSTROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"
@@ -53,25 +53,25 @@ VIAddVersionKey "LegalCopyright" "LoneShield contributors"
 !insertmacro MUI_LANGUAGE "English"
 
 ; Reads the folder of an earlier install into $0 ("" when there is none). Older builds stored it
-; quoted, in the 64-bit or the 32-bit registry view, under LoneShield, RouteX or SmartRoute.
+; quoted, in the 64-bit or the 32-bit registry view, under LoneShield, LoneShield or SmartRoute.
 !macro FindPreviousInstall
   StrCpy $0 ""
   ReadRegStr $0 HKLM "Software\LoneShield" "InstallDir"
   StrCmp $0 "" 0 found
-  ReadRegStr $0 HKLM "Software\RouteX" "InstallDir"
+  ReadRegStr $0 HKLM "Software\LoneShield" "InstallDir"
   StrCmp $0 "" 0 found
   ReadRegStr $0 HKLM "${UNINSTKEY}" "InstallLocation"
   StrCmp $0 "" 0 found
-  ReadRegStr $0 HKLM "${UNINSTROOT}\RouteX" "InstallLocation"
+  ReadRegStr $0 HKLM "${UNINSTROOT}\LoneShield" "InstallLocation"
   StrCmp $0 "" 0 found
   ReadRegStr $0 HKLM "${UNINSTROOT}\SmartRoute" "InstallLocation"
   StrCmp $0 "" 0 found
   SetRegView 32
   ReadRegStr $0 HKLM "Software\LoneShield" "InstallDir"
   StrCmp $0 "" 0 found
-  ReadRegStr $0 HKLM "Software\RouteX" "InstallDir"
+  ReadRegStr $0 HKLM "Software\LoneShield" "InstallDir"
   StrCmp $0 "" 0 found
-  ReadRegStr $0 HKLM "${UNINSTROOT}\RouteX" "InstallLocation"
+  ReadRegStr $0 HKLM "${UNINSTROOT}\LoneShield" "InstallLocation"
   StrCmp $0 "" 0 found
   ReadRegStr $0 HKLM "${UNINSTROOT}\SmartRoute" "InstallLocation"
   found:
@@ -97,23 +97,23 @@ Function un.onInit
   SetShellVarContext all
 FunctionEnd
 
-; Removes entries and shortcuts left by earlier LoneShield, RouteX and SmartRoute builds.
+; Removes entries and shortcuts left by earlier LoneShield, LoneShield and SmartRoute builds.
 !macro RemoveLegacy
   DeleteRegKey HKLM "${UNINSTROOT}\SmartRoute"
-  DeleteRegKey HKLM "${UNINSTROOT}\RouteX"
+  DeleteRegKey HKLM "${UNINSTROOT}\LoneShield"
   DeleteRegKey HKCU "${UNINSTROOT}\SmartRoute"
-  DeleteRegKey HKCU "${UNINSTROOT}\RouteX"
+  DeleteRegKey HKCU "${UNINSTROOT}\LoneShield"
   DeleteRegKey HKCU "${UNINSTKEY}"
   DeleteRegKey HKLM "Software\SmartRoute"
-  DeleteRegKey HKLM "Software\RouteX"
+  DeleteRegKey HKLM "Software\LoneShield"
   DeleteRegKey HKCU "Software\SmartRoute"
-  DeleteRegKey HKCU "Software\RouteX"
+  DeleteRegKey HKCU "Software\LoneShield"
   SetRegView 32
   DeleteRegKey HKLM "${UNINSTKEY}"
   DeleteRegKey HKLM "${UNINSTROOT}\SmartRoute"
-  DeleteRegKey HKLM "${UNINSTROOT}\RouteX"
+  DeleteRegKey HKLM "${UNINSTROOT}\LoneShield"
   DeleteRegKey HKLM "Software\LoneShield"
-  DeleteRegKey HKLM "Software\RouteX"
+  DeleteRegKey HKLM "Software\LoneShield"
   SetRegView 64
 
   SetShellVarContext current
@@ -122,10 +122,10 @@ FunctionEnd
   RMDir "$SMPROGRAMS\LoneShield"
   Delete "$SMPROGRAMS\LoneShield.lnk"
   Delete "$SMPROGRAMS\SmartRoute.lnk"
-  Delete "$SMPROGRAMS\RouteX\RouteX.lnk"
-  Delete "$SMPROGRAMS\RouteX\Uninstall RouteX.lnk"
-  RMDir "$SMPROGRAMS\RouteX"
-  Delete "$SMPROGRAMS\RouteX.lnk"
+  Delete "$SMPROGRAMS\LoneShield\LoneShield.lnk"
+  Delete "$SMPROGRAMS\LoneShield\Uninstall LoneShield.lnk"
+  RMDir "$SMPROGRAMS\LoneShield"
+  Delete "$SMPROGRAMS\LoneShield.lnk"
   Delete "$DESKTOP\LoneShield.lnk"
   Delete "$DESKTOP\SmartRoute.lnk"
   SetShellVarContext all
@@ -133,10 +133,10 @@ FunctionEnd
   Delete "$SMPROGRAMS\LoneShield\Uninstall LoneShield.lnk"
   RMDir "$SMPROGRAMS\LoneShield"
   Delete "$SMPROGRAMS\SmartRoute.lnk"
-  Delete "$SMPROGRAMS\RouteX\RouteX.lnk"
-  Delete "$SMPROGRAMS\RouteX\Uninstall RouteX.lnk"
-  RMDir "$SMPROGRAMS\RouteX"
-  Delete "$SMPROGRAMS\RouteX.lnk"
+  Delete "$SMPROGRAMS\LoneShield\LoneShield.lnk"
+  Delete "$SMPROGRAMS\LoneShield\Uninstall LoneShield.lnk"
+  RMDir "$SMPROGRAMS\LoneShield"
+  Delete "$SMPROGRAMS\LoneShield.lnk"
   Delete "$DESKTOP\SmartRoute.lnk"
 
   ; Files only the Tauri builds used.
@@ -147,13 +147,13 @@ FunctionEnd
 Section "LoneShield" SecMain
   ; A running copy holds its executable open; it restores network state on the next launch.
   nsExec::Exec 'taskkill /IM loneshield.exe /F'
-  nsExec::Exec 'taskkill /IM routex.exe /F'
+  nsExec::Exec 'taskkill /IM loneshield.exe /F'
   Sleep 800
 
   !insertmacro RemoveLegacy
 
   SetOutPath "$INSTDIR"
-  Delete "$INSTDIR\routex.exe"
+  Delete "$INSTDIR\loneshield.exe"
   File "..\target\release\loneshield.exe"
   SetOutPath "$INSTDIR\bin"
   File /r "..\dist\bin\*.*"
@@ -177,12 +177,12 @@ SectionEnd
 
 Section "Uninstall"
   nsExec::Exec 'taskkill /IM loneshield.exe /F'
-  nsExec::Exec 'taskkill /IM routex.exe /F'
+  nsExec::Exec 'taskkill /IM loneshield.exe /F'
   nsExec::Exec 'schtasks /Delete /TN LoneShield-Autostart /F'
-  nsExec::Exec 'schtasks /Delete /TN RouteX-Autostart /F'
+  nsExec::Exec 'schtasks /Delete /TN LoneShield-Autostart /F'
   Sleep 800
   Delete "$INSTDIR\loneshield.exe"
-  Delete "$INSTDIR\routex.exe"
+  Delete "$INSTDIR\loneshield.exe"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\bin"
   RMDir "$INSTDIR"

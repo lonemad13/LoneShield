@@ -1,18 +1,29 @@
 //! CPUI front end. The app owns its state (CPUI rule 1); slow work runs on the Tokio runtime and
 //! reports back through a channel plus a `Waker` (CPUI guide, section 8).
 
+mod advanced;
+mod bubble;
+mod doctor_page;
+mod insight_pages;
+mod intel_page;
+mod kit;
+mod map;
+mod nav;
 mod pages;
 mod i18n;
+mod profiles_page;
+mod quick;
+mod sharing_page;
 mod splash;
 mod tray;
 
 use crate::commands::{self, LatencyResult, UpdateInfo};
 use crate::ctx::AppCtx;
 use crate::datasets::DatasetStatus;
-use crate::model::{CustomRule, DayTraffic, Profile, RouteAction, RuleKind, Settings, Subscription};
+use crate::model::{CustomRule, DayTraffic, Profile, RouteAction, RuleKind, Settings, Subscription, UsageProfile};
 use crate::shim::{AppHandle, Sink};
 use crate::tunnel::TunnelStatus;
-use cpui::{App, AppControl, BaseColor, Bitmap, Color, Options, Theme, Ui, Waker, Window};
+use cpui::{App, AppControl, Bitmap, Options, Theme, Ui, Waker, Window};
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -42,7 +53,9 @@ impl Bus {
                     let text = serde_json::from_str::<String>(&payload).unwrap_or(payload);
                     bus.messages.lock().unwrap().push(text);
                 }
-                "tray" | "tunnel-status" | "profiles-changed" => {
+                // The tunnel reports its status every second while connected; the tray is
+                // rebuilt only when what it shows changed (see `update`), not on every report.
+                "tray" | "profiles-changed" => {
                     bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
                 }
                 _ => {}
@@ -65,10 +78,28 @@ impl Bus {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Dashboard,
+    Profiles,
     Servers,
+    Groups,
+    Intelligence,
+    Sharing,
+    Map,
     Rules,
+    Packs,
+    Simulator,
     Logs,
+    Analytics,
+    Doctor,
+    Diagnostics,
+    Health,
+    Networks,
+    Dns,
+    Benchmark,
+    Compat,
+    Inspector,
+    Timeline,
     Settings,
+    Backup,
 }
 
 /// Result of a background operation, delivered to `update`.
@@ -84,6 +115,22 @@ pub enum Done {
     Programs(Vec<String>),
     /// Result of the update check made while the splash screen shows.
     StartupUpdate(Option<UpdateInfo>),
+    ProfileApplied(crate::features::ApplyReport),
+    Scan(crate::diagnostics::Report),
+    DoctorScan(crate::diagnostics::Report, Vec<crate::doctor::Issue>),
+    /// Issue key, what happened, whether the problem is gone.
+    Fixed(String, String, bool),
+    ReportText(String),
+    Sim(crate::features::SimResult),
+    Batch(Vec<(String, Result<crate::features::SimResult, String>)>),
+    Inspect(Vec<crate::features::Finding>),
+    /// A pack to show before installing, and where it came from.
+    PackLoaded(crate::model::RulePack, Option<String>),
+    BackupOpened(std::path::PathBuf, crate::backup::Header, serde_json::Value),
+    Whoami(Result<Vec<std::net::IpAddr>, String>),
+    DnsCache(usize),
+    Bench(crate::bench::Result_),
+    Compat(crate::compat::Report),
 }
 
 pub struct OpResult {
@@ -104,15 +151,60 @@ pub struct Snap {
     pub kill_switch_active: bool,
     pub traffic: Vec<DayTraffic>,
     pub elevated: bool,
+    pub usage_profiles: Vec<UsageProfile>,
+    pub active_usage: Option<String>,
+    pub default_usage: Option<String>,
+    pub recent_servers: Vec<String>,
+    pub groups: Vec<crate::model::ServerGroup>,
+    pub packs: Vec<crate::model::RulePack>,
+    pub sources: Vec<crate::model::PackSource>,
 }
 
 impl Snap {
     pub fn running(&self) -> bool {
         self.tunnel.state == "connected" || self.tunnel.state == "starting"
     }
+
+    pub fn active_usage_profile(&self) -> Option<&UsageProfile> {
+        self.active_usage.as_ref().and_then(|id| self.usage_profiles.iter().find(|p| &p.id == id))
+    }
+
+    pub fn server_name(&self, id: &str) -> String {
+        self.profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).unwrap_or_else(|| "A removed server".into())
+    }
 }
 
-fn snapshot(ctx: &AppCtx) -> Snap {
+/// The parts of a snapshot that read files: refreshed every few seconds or after a change,
+/// not on every frame (a frame runs on each pointer move).
+#[derive(Clone)]
+pub(crate) struct SlowState {
+    at: std::time::Instant,
+    singbox_path_setting: String,
+    dataset: DatasetStatus,
+    singbox: Option<String>,
+    kill_switch_active: bool,
+}
+
+const SLOW_TTL: std::time::Duration = std::time::Duration::from_secs(3);
+
+fn slow_state(ctx: &AppCtx, settings: &Settings, cache: &mut Option<SlowState>) -> SlowState {
+    if let Some(c) = cache.as_ref() {
+        if c.at.elapsed() < SLOW_TTL && c.singbox_path_setting == settings.singbox_path {
+            return c.clone();
+        }
+    }
+    let fresh = SlowState {
+        at: std::time::Instant::now(),
+        singbox_path_setting: settings.singbox_path.clone(),
+        dataset: ctx.datasets.status(),
+        singbox: crate::tunnel::find_singbox(ctx, settings).map(|p| p.to_string_lossy().into_owned()),
+        kill_switch_active: ctx.dirs.runtime.join("killswitch.json").exists(),
+    };
+    *cache = Some(fresh.clone());
+    fresh
+}
+
+fn snapshot(ctx: &AppCtx, cache: &mut Option<SlowState>) -> Snap {
     let d = ctx.data.lock().unwrap();
     let settings = d.settings.clone();
     let snap = Snap {
@@ -123,16 +215,21 @@ fn snapshot(ctx: &AppCtx) -> Snap {
         traffic: d.traffic_history.clone(),
         settings: settings.clone(),
         tunnel: ctx.tunnel.snapshot(),
-        dataset: ctx.datasets.status(),
+        dataset: DatasetStatus::default(),
         singbox: None,
-        kill_switch_active: ctx.dirs.runtime.join("killswitch.json").exists(),
+        kill_switch_active: false,
         elevated: ctx.elevated,
+        usage_profiles: d.usage_profiles.clone(),
+        active_usage: d.active_usage_profile.clone(),
+        default_usage: d.default_usage_profile.clone(),
+        recent_servers: d.recent_servers.clone(),
+        groups: d.server_groups.clone(),
+        packs: d.rule_packs.clone(),
+        sources: d.pack_sources.clone(),
     };
     drop(d);
-    Snap {
-        singbox: crate::tunnel::find_singbox(ctx, &settings).map(|p| p.to_string_lossy().into_owned()),
-        ..snap
-    }
+    let slow = slow_state(ctx, &settings, cache);
+    Snap { dataset: slow.dataset, singbox: slow.singbox, kill_switch_active: slow.kill_switch_active, ..snap }
 }
 
 /// The start-up screen: checks for an update, offers it, or shows the download and install.
@@ -185,6 +282,8 @@ pub struct LoneShield {
     pub(crate) new_rule_kind: RuleKind,
     pub(crate) new_rule_value: String,
     pub(crate) new_rule_action: RouteAction,
+    /// Server for a new Proxy rule (`None`: the active server).
+    pub(crate) new_rule_via: Option<crate::model::Via>,
     pub(crate) rules_import: String,
     pub(crate) settings_draft: Option<Settings>,
     pub(crate) log_route: Option<&'static str>,
@@ -199,13 +298,46 @@ pub struct LoneShield {
     pub(crate) splash_started: bool,
     pub(crate) download: Arc<commands::DownloadProgress>,
     pub(crate) logo: Option<Bitmap>,
+    pub(crate) slow: Option<SlowState>,
+    /// Log entries shown on the Logs page, with the filter and time they were read.
+    pub(crate) logs_cache: Option<(std::time::Instant, Option<&'static str>, Option<&'static str>, Arc<Vec<crate::logs::LogEntry>>)>,
+
+    // Profiles
+    pub(crate) new_profile_name: String,
+    pub(crate) new_profile_kind: crate::model::ProfileKind,
+    pub(crate) pending_profile_switch: Option<String>,
+    pub(crate) pending_profile_delete: Option<UsageProfile>,
+    pub(crate) profile_edit: Option<(String, String, String)>,
+    pub(crate) profile_import: String,
+    // Intelligence
+    pub(crate) scenario: Option<crate::intel::Scenario>,
+    pub(crate) history_server: Option<String>,
+    // Doctor and diagnostics
+    pub(crate) doctor: Option<(crate::diagnostics::Report, Vec<crate::doctor::Issue>)>,
+    pub(crate) pending_fix: Option<(crate::doctor::Issue, crate::doctor::FixOption)>,
+    pub(crate) fix_results: HashMap<String, (String, bool)>,
+    pub(crate) report_text: Option<String>,
+    /// Report text waiting for the save dialog's answer.
+    pub(crate) pending_report: Option<String>,
+    // Live Network Map
+    pub(crate) map: map::MapState,
+    // Quick Actions
+    pub(crate) pending: quick::Pending,
+    pub(crate) palette_search: String,
+    pub(crate) hotkeys: Option<Arc<crate::hotkeys::Hotkeys>>,
+    pub(crate) recording: Option<usize>,
+    pub(crate) nav_search: String,
+    pub(crate) adv: advanced::AdvState,
+    pub(crate) ins: insight_pages::InsState,
+    pub(crate) bubble: bubble::BubbleState,
+    /// What the tray menu showed last (state, server, latency).
+    tray_signature: (String, Option<String>, Option<u64>),
+    /// For animations (the map's moving traffic).
+    pub(crate) started_at: std::time::Instant,
 }
 
 pub fn theme() -> Theme {
-    Theme::dark()
-        .with_base_color(BaseColor::Slate)
-        .with_accent(Color::hex(0xb73dff))
-        .with_radius(8.0)
+    kit::theme()
 }
 
 /// Options shared by every window (theme, fonts). The window itself opens from `update`.
@@ -260,6 +392,7 @@ impl LoneShield {
             new_rule_kind: RuleKind::DomainSuffix,
             new_rule_value: String::new(),
             new_rule_action: RouteAction::Direct,
+            new_rule_via: None,
             rules_import: String::new(),
             settings_draft: None,
             log_route: None,
@@ -274,6 +407,32 @@ impl LoneShield {
             splash_started: false,
             download: Arc::new(commands::DownloadProgress::default()),
             logo: Bitmap::from_png(include_bytes!("../../assets/window.png")).ok(),
+            slow: None,
+            logs_cache: None,
+            new_profile_name: String::new(),
+            new_profile_kind: crate::model::ProfileKind::Custom,
+            pending_profile_switch: None,
+            pending_profile_delete: None,
+            profile_edit: None,
+            profile_import: String::new(),
+            scenario: None,
+            history_server: None,
+            doctor: None,
+            pending_fix: None,
+            fix_results: HashMap::new(),
+            report_text: None,
+            pending_report: None,
+            map: map::MapState::default(),
+            pending: quick::Pending::default(),
+            palette_search: String::new(),
+            hotkeys: None,
+            recording: None,
+            nav_search: String::new(),
+            adv: advanced::AdvState { sim_resolve: true, sim_port: 443, ..Default::default() },
+            ins: insight_pages::InsState::default(),
+            bubble: bubble::BubbleState::default(),
+            tray_signature: Default::default(),
+            started_at: std::time::Instant::now(),
         }
     }
 
@@ -326,6 +485,7 @@ impl LoneShield {
         let ctx = self.ctx.clone();
         let app = self.app.clone();
         let ok = self.run(async move { commands::save_settings(&ctx, app, s).await }).is_some();
+        self.slow = None;
         if ok {
             self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
         }
@@ -394,6 +554,8 @@ impl LoneShield {
     fn drain_results(&mut self) {
         while let Ok(r) = self.results_rx.try_recv() {
             self.busy.remove(&r.key);
+            // Files may have changed (rule-set, sing-box, firewall state).
+            self.slow = None;
             if r.key == "install" && r.outcome.is_err() && matches!(self.splash, Splash::Installing(_)) {
                 // The update failed: go on to the app and say why.
                 self.splash = Splash::Hidden;
@@ -424,6 +586,73 @@ impl LoneShield {
                 Ok(Done::Update(info)) => self.update_info = Some(info),
                 Ok(Done::SingBox(v)) => self.singbox_version = Some(v),
                 Ok(Done::Programs(p)) => self.programs = p,
+                Ok(Done::ProfileApplied(r)) => {
+                    let mut text = format!("Profile \"{}\" is active{}", r.name, if r.reconnected { "; reconnected" } else { "" });
+                    if let Some(n) = &r.note {
+                        text.push_str(&format!(". {n}"));
+                    }
+                    if r.problems.is_empty() {
+                        self.toast_ok(text);
+                    } else {
+                        self.toast_err(format!("{text}, but these settings were not applied: {}", r.problems.join(", ")));
+                    }
+                    self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                Ok(Done::Scan(report)) => {
+                    self.toast_ok(format!(
+                        "Scan finished: {} passed, {} warnings, {} failed",
+                        report.count(crate::diagnostics::Status::Passed),
+                        report.count(crate::diagnostics::Status::Warning),
+                        report.count(crate::diagnostics::Status::Failed)
+                    ));
+                }
+                Ok(Done::DoctorScan(report, issues)) => {
+                    if issues.is_empty() {
+                        self.toast_ok("LoneShield Doctor found no problems");
+                    }
+                    self.doctor = Some((report, issues));
+                }
+                Ok(Done::Fixed(key, text, gone)) => {
+                    self.fix_results.insert(key.clone(), (text.clone(), gone));
+                    if gone {
+                        self.toast_ok(format!("Fixed: {text}"));
+                    } else {
+                        self.toast_ok(format!("{text}. The problem is still detected; see the details."));
+                    }
+                    if gone {
+                        if let Some((_, issues)) = self.doctor.as_mut() {
+                            issues.retain(|i| i.key != key);
+                        }
+                    }
+                }
+                Ok(Done::ReportText(t)) => self.report_text = Some(t),
+                Ok(Done::Sim(r)) => self.adv.sim_result = Some(r),
+                Ok(Done::Batch(b)) => self.adv.batch_results = b,
+                Ok(Done::Inspect(f)) => self.adv.findings = Some(f),
+                Ok(Done::PackLoaded(p, src)) => {
+                    let pv = crate::packs::preview(&self.ctx.data.lock().unwrap(), &p);
+                    self.adv.pack_preview = Some((p, pv, src));
+                    self.adv.open_pack_preview = true;
+                }
+                Ok(Done::BackupOpened(path, header, payload)) => {
+                    let cats: Vec<crate::backup::Category> = crate::backup::summary(&payload).into_iter().map(|(c, _)| c).collect();
+                    self.adv.restore = advanced::Restore::Preview { path, header, payload, cats, replace: false };
+                }
+                Ok(Done::Whoami(r)) => self.ins.whoami = Some(r),
+                Ok(Done::DnsCache(n)) => self.ins.dns_cache = Some(n),
+                Ok(Done::Bench(r)) => {
+                    self.ins.bench_cancel = None;
+                    if let Some(e) = &r.error {
+                        self.toast_err(format!("Benchmark failed: {e}"));
+                    } else {
+                        self.toast_ok(format!("Benchmark of {} finished", r.server_name));
+                    }
+                    self.ins.bench_last = Some(r);
+                }
+                Ok(Done::Compat(r)) => {
+                    self.toast_ok(format!("{}: {}", r.profile, r.verdict.label()));
+                    self.ins.compat_report = Some(r);
+                }
                 Ok(Done::StartupUpdate(info)) => {
                     let since = match self.splash {
                         Splash::Checking(t) => Some(t),
@@ -479,12 +708,30 @@ impl LoneShield {
         }
     }
 
-    fn quit_now(&mut self) {
+    /// Restores the network and ends the process. Exits for certain: waiting for the event loop
+    /// and the runtime to wind down could hang on background work (update checks, monitors).
+    fn quit_now(&mut self) -> ! {
         let state = self.ctx.tunnel.snapshot().state;
-        if state == "connected" || state == "starting" || state == "error" {
+        if state != "disconnected" {
             let ctx = self.ctx.clone();
             let app = self.app.clone();
-            let _ = self.rt.block_on(async move { commands::disconnect(&ctx, app).await });
+            let _ = self.rt.block_on(async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), commands::disconnect(&ctx, app)).await
+            });
+        }
+        // Statistics and timeline events written since the last periodic save.
+        self.ctx.analytics.flush(true);
+        self.ctx.timeline.flush();
+        // Removes the tray icon now; `exit` skips destructors.
+        self.tray = None;
+        std::process::exit(0);
+    }
+
+    /// Asks `update` to quit (from a page; only `update` may end the app).
+    pub(crate) fn request_quit(&mut self) {
+        let _ = self.tray_tx.send(tray::TrayMsg::Quit);
+        if let Some(w) = &self.waker {
+            w.wake();
         }
     }
 }
@@ -539,10 +786,10 @@ fn load_demo(app: &mut LoneShield) {
             last_error: None,
         }];
         d.rules = vec![
-            CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true, program: None },
-            CustomRule { id: "r2".into(), kind: RuleKind::ProcessName, value: "telegram.exe".into(), action: RouteAction::Proxy, enabled: true, program: None },
-            CustomRule { id: "r3".into(), kind: RuleKind::Cidr, value: "10.20.0.0/16".into(), action: RouteAction::Direct, enabled: false, program: None },
-            CustomRule { id: "r4".into(), kind: RuleKind::DomainSuffix, value: "youtube.com".into(), action: RouteAction::Proxy, enabled: true, program: Some("chrome.exe".into()) },
+            CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true, program: None, via: None },
+            CustomRule { id: "r2".into(), kind: RuleKind::ProcessName, value: "telegram.exe".into(), action: RouteAction::Proxy, enabled: true, program: None, via: None },
+            CustomRule { id: "r3".into(), kind: RuleKind::Cidr, value: "10.20.0.0/16".into(), action: RouteAction::Direct, enabled: false, program: None, via: None },
+            CustomRule { id: "r4".into(), kind: RuleKind::DomainSuffix, value: "youtube.com".into(), action: RouteAction::Proxy, enabled: true, program: Some("chrome.exe".into()), via: None },
         ];
         d.traffic_history = traffic;
         d.settings.kill_switch = true;
@@ -590,19 +837,186 @@ fn load_demo(app: &mut LoneShield) {
                     host("fonts.gstatic.com", "PROXY", 4_800_000, 0),
                     host("185.143.233.120", "DIRECT", 2_100_000, 1),
                 ],
+                down_speed: 1_900_000,
+                up_speed: 60_000,
+                outbound: Some("proxy".into()),
             },
             AppUsage { name: "telegram.exe".into(), route: "PROXY".into(), up: 9_400_000, down: 188_000_000, direct: 0, proxy: 4, ..Default::default() },
             AppUsage { name: "spotify.exe".into(), route: "PROXY".into(), up: 1_100_000, down: 96_000_000, direct: 0, proxy: 2, ..Default::default() },
             AppUsage { name: "steam.exe".into(), route: "DIRECT".into(), up: 600_000, down: 74_000_000, direct: 2, proxy: 0, ..Default::default() },
         ];
     }
+    {
+        // Sample measurements for the Intelligence page (kept in memory; never saved).
+        let ids: Vec<String> = app.ctx.data.lock().unwrap().profiles.iter().map(|p| p.id.clone()).collect();
+        let samples: [&[u32]; 5] = [&[180, 185, 179, 190, 182], &[120, 260, 115, 310, 130], &[260, 270, 262, 268, 265], &[300, 0, 305, 0, 298], &[390, 400, 395, 410, 388]];
+        for (id, lat) in ids.iter().zip(samples) {
+            for _ in 0..3 {
+                app.ctx.intel.record_round(id, crate::intel::Source::Test, 5, lat.iter().copied().filter(|v| *v > 0).collect());
+            }
+        }
+        let mut d = app.ctx.data.lock().unwrap();
+        d.usage_profiles.clear();
+        crate::profiles::seed(&mut d);
+        d.server_groups = vec![crate::model::ServerGroup {
+            id: "demo-g".into(),
+            name: "Gaming".into(),
+            description: "Low-latency servers".into(),
+            members: ids.iter().take(3).cloned().collect(),
+            strategy: crate::model::GroupStrategy::Failover,
+            preferred: ids.first().cloned(),
+            enabled: true,
+            check_secs: 60,
+            fail_threshold: 3,
+            recover_threshold: 3,
+        }];
+        let mut packs = crate::packs::builtin();
+        for p in packs.iter_mut() {
+            p.installed_at = 1;
+        }
+        let mut ai = packs.remove(1);
+        ai.via = Some(crate::model::Via::Group("demo-g".into()));
+        d.rule_packs = vec![packs.remove(0), ai];
+        if let Some(r) = d.rules.get_mut(1) {
+            r.via = Some(crate::model::Via::Group("demo-g".into()));
+        }
+        drop(d);
+        // Sample traffic for the analytics page (this process only).
+        let now = now_ms();
+        let settings = crate::model::AnalyticsSettings::default();
+        for i in 0..3600u64 {
+            let t = now - 3_600_000 + i * 1000;
+            let mut m = std::collections::HashMap::new();
+            let wave = ((i as f64 / 300.0).sin() + 1.3) as u64;
+            m.insert("chrome.exe".to_string(), crate::analytics::Tick { down_proxy: 90_000 * wave, up_proxy: 6_000, down_direct: 40_000, up_direct: 3_000 });
+            m.insert("telegram.exe".to_string(), crate::analytics::Tick { down_proxy: 30_000, up_proxy: 4_000, ..Default::default() });
+            if i % 3 == 0 {
+                m.insert("steam.exe".to_string(), crate::analytics::Tick { down_direct: 120_000, up_direct: 2_000, ..Default::default() });
+            }
+            app.ctx.analytics.add_second(&m, &settings, t);
+        }
+    }
+    load_demo_insight(app, now);
     app.public_ip = Some((connected_at, "203.0.113.24".into()));
     app.singbox_version = Some("sing-box version 1.14.8".into());
     app.expanded_app = Some("chrome.exe".into());
 }
 
+/// Sample data for the network insight pages. Written straight into memory: nothing reaches the
+/// history files (no `record`, `add` or error-level timeline events, which would save).
+fn load_demo_insight(app: &mut LoneShield, now: u64) {
+    use crate::health::{HealthPoint, HealthReport, HealthStatus, Probe, RegionResult};
+    let probe = |host: &str, dns, tcp, tls, ttfb| Probe { host: host.into(), dns_ms: Some(dns), tcp_ms: Some(tcp), tls_ms: Some(tls), ttfb_ms: Some(ttfb), status: Some(200), bytes: 40_000, ..Default::default() };
+    let mut slow = probe("www.apple.com", 31, 0, 0, 0);
+    slow.tcp_ms = Some(212);
+    slow.tls_ms = None;
+    slow.ttfb_ms = None;
+    slow.status = None;
+    slow.failed_at = Some(crate::health::Stage::Tls);
+    slow.error = Some("connection reset by peer".into());
+    let domestic = RegionResult { probes: vec![probe("www.aparat.com", 12, 18, 41, 88), probe("www.digikala.com", 14, 21, 44, 120), probe("snapp.ir", 11, 19, 38, 95)], stability: Some((0, 6, Some(64), Some(9))) };
+    let mut intl = RegionResult { probes: vec![probe("www.gstatic.com", 28, 182, 371, 190), probe("www.cloudflare.com", 30, 176, 360, 201), slow], stability: Some((1, 6, Some(560), Some(48))) };
+    intl.probes[1].rate = Some(1_150_000);
+    let (conditions, status, diagnosis) = crate::health::classify(Some(true), Some(true), &domestic, &intl);
+    let net_key = "a1b2c3d4e5f60718".to_string();
+    *app.ctx.health.last.lock().unwrap() = Some(HealthReport { ts: now - 90_000, full: true, path: "through LoneShield".into(), adapter_up: Some(true), gateway: Some(("192.168.1.1".into(), true)), domestic, international: intl, conditions, status, diagnosis, net: Some(net_key.clone()) });
+    {
+        let mut pts = app.ctx.health.points.lock().unwrap();
+        for i in 0..72u64 {
+            let st = match i {
+                20..=22 => HealthStatus::Unstable,
+                41 => HealthStatus::Critical,
+                55..=57 => HealthStatus::Degraded,
+                _ if i % 5 == 0 => HealthStatus::Good,
+                _ => HealthStatus::Excellent,
+            };
+            let ok = if st == HealthStatus::Critical { 3 } else if st >= HealthStatus::Good { 6 } else { 5 };
+            pts.push_back(HealthPoint { ts: now - (72 - i) * 600_000, status: st, domestic_ms: Some(20 + i % 7), international_ms: Some(170 + (i * 13) % 60), dns_ms: Some(25), ok, total: 6, net: Some(net_key.clone()) });
+        }
+    }
+    let id = crate::netid::Identity { key: net_key.clone(), name: "HomeNet".into(), adapter: "Wi-Fi".into(), description: "Intel(R) Wi-Fi 6 AX201".into(), media: "Native 802.11".into(), link_speed: "866.7 Mbps".into(), category: "Private".into(), gateway: "192.168.1.1".into(), ipv6: false, ip: "192.168.1.34".into() };
+    *app.ctx.network.lock().unwrap() = Some(id.clone());
+    {
+        let mut d = app.ctx.data.lock().unwrap();
+        let mut home = crate::netid::NetworkProfile { key: net_key.clone(), name: "HomeNet".into(), kind: crate::netid::NetKind::Home, isp: Some("Mobin Net".into()), asn: Some("AS50810".into()), isp_from_lookup: true, first_seen: now - 40 * 86_400_000, last_seen: now, usage_profile: None, identity: id };
+        home.usage_profile = d.usage_profiles.first().map(|p| p.id.clone());
+        let mut phone = home.clone();
+        phone.key = "ffee001122334455".into();
+        phone.name = "My phone".into();
+        phone.kind = crate::netid::NetKind::Mobile;
+        phone.isp = Some("MCI".into());
+        phone.usage_profile = None;
+        phone.last_seen = now - 3 * 86_400_000;
+        phone.identity.gateway = "172.20.10.1".into();
+        d.networks = vec![home, phone];
+    }
+    {
+        let h = |id: &str, ms: u64, filtered: bool, ir: bool| crate::dnsintel::Health { id: id.into(), ts: now - 300_000, asked: 4, answered: 4, median_ms: Some(ms), filtered, iranian_ok: Some(ir), ipv6: Some(!ir), answers: vec![("www.google.com".into(), vec![if filtered { "10.10.34.35".into() } else { "142.250.185.68".into() }])], error: None, path: if ir { "direct".into() } else { "through Germany 1".into() } };
+        *app.ctx.dns_health.lock().unwrap() = vec![h("tci", 18, true, true), h("shecan", 24, false, true), h("electro", 31, true, true), h("cf", 96, false, false), h("google", 88, false, false), crate::dnsintel::Health { id: "quad9".into(), ts: now - 300_000, asked: 4, answered: 0, error: Some("port 853 did not answer".into()), ..Default::default() }];
+        *app.ctx.dns_in_use.lock().unwrap() = Some("178.22.122.100".into());
+    }
+    {
+        let servers: Vec<(String, String)> = app.ctx.data.lock().unwrap().profiles.iter().map(|p| (p.id.clone(), p.name.clone())).collect();
+        let mut list = Vec::new();
+        for (k, (sid, name)) in servers.iter().take(3).enumerate() {
+            let mut r = crate::bench::Result_ { id: format!("b{k}"), ts: now - (k as u64 + 1) * 3_600_000, server_id: Some(sid.clone()), server_name: name.clone(), mode: Some(crate::bench::Mode::Full), net: Some(net_key.clone()), connect_ms: Some(190 + k as u64 * 40), tls_ms: Some(205), ttfb_ms: Some(240), latency_ms: Some(182 + k as u64 * 35), jitter_ms: Some(12 + k as u64 * 20), loss: Some(0.0), initial_down: Some(3_100_000), sustained_down: Some(if k == 1 { 420_000 } else { 2_300_000 }), upload: Some(610_000), attempts: 15, successes: 15 - k as u32, ..Default::default() };
+            r.notes = crate::bench::notes(&r);
+            list.push(r);
+        }
+        *app.ctx.bench.list.lock().unwrap() = list;
+    }
+    {
+        use crate::tunnel::ConnInfo;
+        let c = |app_: &str, host: &str, ip: &str, route: &str, rule: &str, payload: &str, chain: &str, down: u64, speed: u64| ConnInfo { id: host.into(), app: app_.into(), process_path: format!("C:\\Program Files\\{app_}"), inbound: "tun/tun-in".into(), source: "172.19.0.1:52144".into(), dest_ip: ip.into(), dest_port: "443".into(), host: host.into(), network: "tcp".into(), route: route.into(), rule: rule.into(), rule_payload: payload.into(), chains: vec![chain.into()], start: now - 42_000, up: down / 30, down, up_speed: speed / 25, down_speed: speed, closed: None };
+        *app.ctx.tunnel.conns.lock().unwrap() = vec![
+            c("chrome.exe", "www.youtube.com", "142.250.185.110", "PROXY", "final", "", "proxy", 212_000_000, 1_400_000),
+            c("chrome.exe", "www.digikala.com", "185.147.178.11", "DIRECT", "rule_set", "geosite-ir", "direct", 96_000_000, 220_000),
+            c("telegram.exe", "", "149.154.167.51", "PROXY", "process_name", "telegram.exe", "proxy", 18_000_000, 64_000),
+            c("steam.exe", "store.steampowered.com", "23.45.12.9", "DIRECT", "process_name", "steam.exe", "direct", 7_400_000, 0),
+            c("chrome.exe", "www.aparat.com", "185.143.233.120", "DIRECT", "rule_set", "geoip-ir", "direct", 61_000_000, 0),
+        ];
+    }
+    {
+        use crate::timeline::{Cat, Level};
+        let tl = &app.ctx.timeline;
+        tl.add(Cat::Network, Level::Info, "Joined HomeNet (Wi-Fi)", Some("Mobin Net".into()), None);
+        tl.add(Cat::Connection, Level::Info, "Tunnel connected via \"Germany 1\"", None, None);
+        tl.add(Cat::Dns, Level::Info, "Tested 6 DNS resolvers: 5 answered", None, None);
+        tl.add(Cat::Dns, Level::Warning, "DNS resolver Quad9 does not answer", None, Some("port 853 did not answer".into()));
+        tl.add(Cat::Health, Level::Warning, "Internet health changed to Unstable: 3 of 6 international test requests failed", None, Some("through LoneShield".into()));
+        tl.add(Cat::Server, Level::Warning, "Group Gaming switched to Netherlands: Germany 1 failed 3 checks", None, None);
+        tl.add(Cat::Health, Level::Info, "Internet health changed to Excellent: Domestic and international sites load normally.", None, None);
+        tl.add(Cat::Benchmark, Level::Info, "Full benchmark of Germany 1: latency 182 ms, download 18.4 Mbit/s", Some("Germany 1".into()), None);
+    }
+    let discord = crate::compat::builtin().remove(1);
+    let tr = |i: usize, route: &str, ok: bool, ms: u64, fail: Option<&str>| crate::compat::TargetResult { target: discord.targets[i].clone(), route: route.into(), rule: "Final rule: through the proxy".into(), dns_ms: Some(30), ok, ms: ok.then_some(ms), failed: fail.map(str::to_string), reproducible: (!ok).then_some(true), verified: true };
+    app.ins.compat_profile = "discord".into();
+    app.ins.compat_program = "discord.exe".into();
+    app.ins.compat_report = Some(crate::compat::Report {
+        ts: now - 120_000,
+        profile: discord.name.clone(),
+        program: "discord.exe".into(),
+        results: vec![tr(0, "Germany 1", true, 412, None), tr(1, "Germany 1", true, 455, None), tr(2, "Germany 1", false, 0, Some("UDP: no reply (the server or its protocol may not carry UDP)"))],
+        seen_tcp: 14,
+        seen_udp: 0,
+        empty_closed: 1,
+        verdict: crate::compat::Verdict::PartiallyCompatible,
+        explanation: vec!["UDP to stun.l.google.com:19302 (voice (UDP)) via Germany 1: UDP: no reply; failed again on a second try".into(), "UDP through this server failed while TCP may work: the server or its protocol may not relay UDP. Voice, video calls and many games need it. Try another server, or send this program Direct if it is not blocked.".into()],
+        untested: vec!["IPv6 (LoneShield's tunnel carries IPv4 only)".into()],
+    });
+    app.ins.whoami = Some(Ok(vec!["78.39.20.13".parse().unwrap()]));
+    {
+        let mut d = app.ctx.data.lock().unwrap();
+        d.settings.lan_share = true;
+        d.settings.lan_password = "k7m3qx9pzt".into();
+    }
+    app.ctx.tunnel.lan_open.store(10809, std::sync::atomic::Ordering::SeqCst);
+    let phone = crate::tunnel::ConnInfo { id: "lan1".into(), inbound: "mixed/lan-in".into(), source: "192.168.1.52:40122".into(), dest_ip: "142.250.185.110".into(), dest_port: "443".into(), host: "www.instagram.com".into(), network: "tcp".into(), route: "PROXY".into(), rule: "final".into(), chains: vec!["proxy".into()], start: now - 300_000, up: 2_100_000, down: 84_000_000, down_speed: 310_000, ..Default::default() };
+    app.ctx.tunnel.conns.lock().unwrap().push(phone);
+}
+
 /// Development aid: renders every page with CPUI's `Offscreen` target and writes PNG files, so
-/// the design can be checked without a window (`loneshield.exe --screenshots <dir>`).
+/// the design can be checked without a window (`loneshield --screenshots <dir>`).
 pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     if demo {
@@ -610,9 +1024,27 @@ pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Re
     }
     let pages = [
         (Page::Dashboard, "dashboard"),
+        (Page::Profiles, "profiles"),
         (Page::Servers, "servers"),
+        (Page::Groups, "groups"),
+        (Page::Packs, "packs"),
+        (Page::Simulator, "simulator"),
+        (Page::Analytics, "analytics"),
+        (Page::Backup, "backup"),
+        (Page::Intelligence, "intelligence"),
+        (Page::Map, "map"),
         (Page::Rules, "rules"),
         (Page::Logs, "logs"),
+        (Page::Doctor, "doctor"),
+        (Page::Diagnostics, "diagnostics"),
+        (Page::Health, "health"),
+        (Page::Networks, "networks"),
+        (Page::Dns, "dns"),
+        (Page::Benchmark, "benchmark"),
+        (Page::Compat, "compat"),
+        (Page::Inspector, "inspector"),
+        (Page::Timeline, "timeline"),
+        (Page::Sharing, "sharing"),
         (Page::Settings, "settings"),
     ];
     // Preview only: a few entries so the log layout can be checked without a live tunnel.
@@ -637,6 +1069,30 @@ pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Re
             message: message.to_string(),
         });
     }
+    // Preview only: a scan result, so the Doctor and Diagnostics layouts can be checked.
+    {
+        use crate::diagnostics::{Category, CheckResult, Report, Status};
+        let c = |id: &'static str, category, name: &'static str, status, result: &str, expl: &str, detail: &str, ms| CheckResult { id, category, name, status, result: result.into(), explanation: expl.into(), detail: detail.into(), duration_ms: ms };
+        let report = Report {
+            started_at: now - 24_000,
+            finished_at: now,
+            tunnel_state: "connected".into(),
+            mode: crate::model::Mode::Vpn,
+            checks: vec![
+                c("net.adapter", Category::Connectivity, "Network adapter", Status::Passed, "1 connected", "Your network adapter is connected.", "Wi-Fi (Intel Wi-Fi 6)", None),
+                c("net.internet", Category::Connectivity, "External connectivity", Status::Passed, "Reached in 41 ms (through LoneShield)", "The internet is reachable.", "", Some(41)),
+                c("dns.system", Category::Dns, "DNS resolution", Status::Passed, "Resolved in 38 ms", "Website names are found quickly.", "", Some(38)),
+                c("dns.proxy", Category::Dns, "DNS through the proxy", Status::Failed, "Answered with the filter's address", "Blocked sites resolve to the filter (10.10.34.x) instead of their real address, so they will not open.", "www.youtube.com → 10.10.34.35", Some(90)),
+                c("proxy.relay", Category::Proxy, "Connection through the server", Status::Warning, "1 of 3 requests lost", "The server works but drops some requests.", "3 requests: 182 ms, no answer, 190 ms", Some(182)),
+                c("tun.adapter", Category::Tun, "TUN interface", Status::Passed, "Up", "The LoneShield adapter is running.", "", None),
+                c("route.live", Category::Routing, "Direct / Proxy classification", Status::Passed, "Iranian direct, foreign through the proxy", "Traffic takes the route it should.", "", None),
+                c("ip.v6", Category::Ip, "IPv6 connectivity", Status::NotApplicable, "No IPv6 address", "Your network does not use IPv6.", "", None),
+            ],
+        };
+        let issues = crate::features::doctor_issues(&app.ctx, &report);
+        *app.ctx.last_report.lock().unwrap() = Some(report.clone());
+        app.doctor = Some((report, issues));
+    }
     for (page, name) in pages {
         app.page = page;
         app.splash = Splash::Hidden;
@@ -646,14 +1102,23 @@ pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Re
     // The whole dashboard, for the sections below the fold.
     app.page = Page::Dashboard;
     render_png_sized(&mut app, &dir.join("dashboard-full.png"), 1700.0)?;
+    app.page = Page::Settings;
+    render_png_sized(&mut app, &dir.join("settings-full.png"), 2600.0)?;
+
+    // The floating bubble: closed, open, and open with the pointer on an action.
+    for (state, name, w, h) in [((false, None), "bubble-closed", 64.0, 64.0), ((true, None), "bubble-open", 180.0, 264.0), ((true, Some(2)), "bubble-hover", 180.0, 264.0)] {
+        app.bubble.preview = Some(state);
+        render_png_at(&mut app, &dir.join(format!("{name}.png")), w, h)?;
+    }
+    app.bubble.preview = None;
 
     // The start-up screen in its three states.
     let info = UpdateInfo {
         current: env!("CARGO_PKG_VERSION").into(),
-        latest: "1.0.1".into(),
+        latest: "1.2.0".into(),
         url: "https://github.com/lonemad13/LoneShield/releases".into(),
         update_available: true,
-        installer_url: Some("https://github.com/lonemad13/LoneShield/releases/download/v1.0.1/LoneShield_1.0.1_x64-setup.exe".into()),
+        installer_url: Some("https://github.com/lonemad13/LoneShield/releases/download/v1.2.0/LoneShield_1.2.0_x64-setup.exe".into()),
     };
     let states = [
         (Splash::Checking(std::time::Instant::now()), "splash-checking"),
@@ -676,8 +1141,12 @@ fn render_png(app: &mut LoneShield, file: &std::path::Path) -> Result<(), String
 }
 
 fn render_png_sized(app: &mut LoneShield, file: &std::path::Path, height: f32) -> Result<(), String> {
+    render_png_at(app, file, 1120.0, height)
+}
+
+fn render_png_at(app: &mut LoneShield, file: &std::path::Path, width: f32, height: f32) -> Result<(), String> {
     use cpui::{Context, Offscreen};
-    let mut target = Offscreen::new(1120.0, height, 1.0).map_err(|e| format!("{e:?}"))?;
+    let mut target = Offscreen::new(width, height, 1.0).map_err(|e| format!("{e:?}"))?;
     let mut cx = Context::new(theme());
     // Several frames, spaced out, let layout settle and transitions finish.
     for _ in 0..8 {
@@ -699,45 +1168,65 @@ fn render_png_sized(app: &mut LoneShield, file: &std::path::Path, height: f32) -
 
 impl App for LoneShield {
     fn ui(&mut self, ui: &mut Ui<'_>) {
-        let language = self.ctx.data.lock().unwrap().settings.language.clone();
-        i18n::set_language(&language);
-        ui.set_locale(i18n::framework_locale(&language));
         for (text, kind) in std::mem::take(&mut self.toasts) {
             match kind {
-                ToastKind::Ok => ui.toast(i18n::tr_dynamic(&text)).success(),
-                ToastKind::Err => ui.toast(i18n::tr_dynamic(&text)).danger(),
+                ToastKind::Ok => ui.toast(text).success(),
+                ToastKind::Err => ui.toast(text).danger(),
             };
+        }
+        let snap = snapshot(&self.ctx, &mut self.slow);
+        if ui.window() == bubble::window() || self.bubble.preview.is_some() {
+            self.bubble_ui(ui, &snap);
+            return;
+        }
+        if ui.window() == quick::mini_window() {
+            if snap.tunnel.state == "connected" {
+                ui.request_repaint_after(std::time::Duration::from_secs(1));
+            }
+            self.mini_ui(ui, &snap);
+            return;
         }
         if self.splash_page(ui) {
             return;
         }
-        let snap = snapshot(&self.ctx);
         self.maybe_fetch_ip(&snap);
         if snap.tunnel.state == "connected" {
             // Live speeds and app usage change every second while connected.
             ui.request_repaint_after(std::time::Duration::from_secs(1));
         }
         ui.row().fill().items_stretch().children(|ui| {
-            if snap.settings.language == "fa" {
-                ui.column().fill().children(|ui| match self.page {
-                    Page::Dashboard => self.dashboard(ui, &snap),
-                    Page::Servers => self.servers(ui, &snap),
-                    Page::Rules => self.rules(ui, &snap),
-                    Page::Logs => self.logs_page(ui, &snap),
-                    Page::Settings => self.settings_page(ui, &snap),
-                });
-                self.sidebar(ui, &snap);
-            } else {
-                self.sidebar(ui, &snap);
-                ui.column().fill().children(|ui| match self.page {
-                    Page::Dashboard => self.dashboard(ui, &snap),
-                    Page::Servers => self.servers(ui, &snap),
-                    Page::Rules => self.rules(ui, &snap),
-                    Page::Logs => self.logs_page(ui, &snap),
-                    Page::Settings => self.settings_page(ui, &snap),
-                });
-            }
+            self.sidebar(ui, &snap);
+            nav::set_crumb(self.page);
+            ui.column().fill().children(|ui| match self.page {
+                Page::Dashboard => self.dashboard(ui, &snap),
+                Page::Profiles => self.profiles_page(ui, &snap),
+                Page::Servers => self.servers(ui, &snap),
+                Page::Groups => self.groups_page(ui, &snap),
+                Page::Intelligence => self.intel_page(ui, &snap),
+                Page::Sharing => self.sharing_page(ui, &snap),
+                Page::Map => self.map_page(ui, &snap),
+                Page::Rules => self.rules(ui, &snap),
+                Page::Packs => self.packs_page(ui, &snap),
+                Page::Simulator => self.simulator_page(ui, &snap),
+                Page::Logs => self.logs_page(ui, &snap),
+                Page::Analytics => self.analytics_page(ui, &snap),
+                Page::Doctor => self.doctor_page(ui, &snap),
+                Page::Diagnostics => self.diagnostics_page(ui, &snap),
+                Page::Health => self.health_page(ui, &snap),
+                Page::Networks => self.networks_page(ui, &snap),
+                Page::Dns => self.dns_page(ui, &snap),
+                Page::Benchmark => self.bench_page(ui, &snap),
+                Page::Compat => self.compat_page(ui, &snap),
+                Page::Inspector => self.inspector_page(ui, &snap),
+                Page::Timeline => self.timeline_page(ui, &snap),
+                Page::Settings => self.settings_page(ui, &snap),
+                Page::Backup => self.backup_page(ui, &snap),
+            });
         });
+        self.palette(ui, &snap);
+        if self.is_busy("scan") || self.is_busy("doctor") {
+            ui.request_repaint_after(std::time::Duration::from_millis(250));
+        }
         if !self.toasts.is_empty() {
             // A page action queued a message; show it on the next frame.
             ui.request_repaint();
@@ -750,8 +1239,6 @@ impl App for LoneShield {
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {
-        let language = self.ctx.data.lock().unwrap().settings.language.clone();
-        i18n::set_language(&language);
         if self.waker.is_none() {
             let w = app.waker();
             self.bus.set_waker(w.clone());
@@ -763,6 +1250,16 @@ impl App for LoneShield {
                 w.wake();
             });
         }
+        if self.hotkeys.is_none() {
+            if let Some(w) = self.waker.clone() {
+                let tx = self.tray_tx.clone();
+                let list = self.ctx.data.lock().unwrap().settings.hotkeys.clone();
+                self.hotkeys = Some(crate::hotkeys::Hotkeys::start(list, move |a| {
+                    let _ = tx.send(tray::TrayMsg::Quick(a));
+                    w.wake();
+                }));
+            }
+        }
         if self.tray.is_none() {
             if let Some(w) = self.waker.clone() {
                 match tray::Tray::build(w, self.tray_tx.clone()) {
@@ -773,6 +1270,15 @@ impl App for LoneShield {
         }
         if !self.started {
             self.started = true;
+            let dev = std::env::var("ROUTEX_DATA_DIR").map(|d| !d.trim().is_empty()).unwrap_or(false);
+            if self.ctx.data.lock().unwrap().settings.bubble || (dev && std::env::var("ROUTEX_DEV_BUBBLE").as_deref() == Ok("1")) {
+                self.pending.bubble = Some(true);
+            }
+            // Development and benchmarks only: a build with its own data folder can connect at
+            // start without a click. Never honoured for the installed app's data.
+            if std::env::var("ROUTEX_DATA_DIR").map(|d| !d.trim().is_empty()).unwrap_or(false) && std::env::var("ROUTEX_DEV_CONNECT").as_deref() == Ok("1") {
+                self.toggle_tunnel(false);
+            }
             if let Some(w) = self.startup_warning.take() {
                 self.toast_err(w);
             }
@@ -811,20 +1317,46 @@ impl App for LoneShield {
                         self.update_settings(|st| st.mode = mode);
                     }
                 }
+                tray::TrayMsg::Quick(a) => self.quick(a),
+                tray::TrayMsg::UsageProfile(id) => self.activate_profile(id),
+                tray::TrayMsg::Server(id) => self.switch_server(id),
                 tray::TrayMsg::Quit => {
-                    self.quit_now();
                     app.quit();
-                    return;
+                    self.quit_now();
                 }
             }
+        }
+        if std::mem::take(&mut self.pending.show) {
+            app.open_window(Window::MAIN, window_options());
+        }
+        if let Some(on) = self.pending.bubble.take() {
+            if on {
+                let pos = self.ctx.data.lock().unwrap().settings.bubble_pos;
+                self.bubble = bubble::BubbleState::default();
+                app.open_window(bubble::window(), bubble::options(pos));
+            } else {
+                app.close_window(bubble::window());
+            }
+        }
+        if std::mem::take(&mut self.pending.mini) {
+            app.open_window(quick::mini_window(), quick::mini_options());
+        }
+        if let Some(err) = crate::notify::take_failure() {
+            self.ctx.logs.push(crate::logs::system(format!("Windows did not show a notification: {err}"), "error"));
         }
 
         self.drain_results();
 
+        let signature = self.ctx.tunnel.tray_signature();
+        if signature != self.tray_signature {
+            self.tray_signature = signature;
+            self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         if self.bus.tray_dirty.swap(false, std::sync::atomic::Ordering::SeqCst) {
             if let Some(t) = &self.tray {
-                let snap = snapshot(&self.ctx);
-                t.refresh(&snap);
+                self.slow = None;
+                let snap = snapshot(&self.ctx, &mut self.slow);
+                t.refresh(&snap, crate::features::recommended(&self.ctx));
             }
         }
         // Without a quit here, closing the window keeps the app running in the tray.
