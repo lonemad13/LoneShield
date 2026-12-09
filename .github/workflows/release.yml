@@ -46,6 +46,6 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: LoneShield v${{ steps.version.outputs.version }}
-          body_path: RELEASE_NOTES_1.3.1.md
+          body_path: RELEASE_NOTES_${{ steps.version.outputs.version }}.md
           files: dist/LoneShield_${{ steps.version.outputs.version }}_x64-setup.exe
           fail_on_unmatched_files: true
