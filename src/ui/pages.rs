@@ -2283,7 +2283,7 @@ fn subscription_usage_card(ui: &mut Ui<'_>, snap: &Snap) {
             });
             if sub.expire.is_some_and(|expire| expire <= crate::model::now_ms() / 1000) {
                 tag(ui, super::i18n::tr("Expired"), RED);
-            } else if sub.total.is_some_and(|total| total > 0 && total.saturating_sub(used) as f64 / total as f64 < 0.1) {
+            } else if sub.total.is_some_and(|total| total > 0 && (total.saturating_sub(used) as f64 / total as f64) < 0.1) {
                 tag(ui, super::i18n::tr("Running low"), AMBER);
             } else {
                 tag(ui, super::i18n::tr("Active"), GREEN);
