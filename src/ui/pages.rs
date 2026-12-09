@@ -5,7 +5,7 @@ use super::kit::{self, card_title, dot, hint, icon_tile, inset, panel, route_tag
 use super::kit::{AMBER, BORDER_SOFT, DIRECT, GREEN, GREEN_TEXT, MIXED, PROXY, RED, SURFACE, TEXT_FAINT, TEXT_MUTED};
 use super::{Done, LoneShield, Snap};
 use crate::commands;
-use crate::model::{CustomRule, DnsProxyType, InterfaceMode, Mode, RouteAction, RuleKind, RulePriority, Settings};
+use crate::model::{CustomRule, DnsProxyType, InterfaceMode, Mode, RouteAction, RoutingMode, RuleKind, RulePriority, Settings, SubscriptionInterval};
 use cpui::{Color, IconName, Rect, Sizing, TableColumn, Ui};
 use std::sync::Arc;
 
@@ -74,6 +74,7 @@ pub(crate) fn state_look(state: &str) -> (Color, &'static str) {
     match state {
         "connected" => (GREEN, super::i18n::tr("Connected")),
         "starting" => (AMBER, super::i18n::tr("Connecting")),
+        "reconnecting" => (AMBER, super::i18n::tr("Reconnecting…")),
         "stopping" => (AMBER, super::i18n::tr("Stopping")),
         "error" => (RED, super::i18n::tr("Error")),
         _ => (TEXT_FAINT, super::i18n::tr("Disconnected")),
@@ -189,10 +190,10 @@ impl LoneShield {
         let running = snap.running();
         let t = &snap.tunnel;
         let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
-        let can_connect = active.is_some()
+        let can_connect = (active.is_some() || snap.settings.routing_mode == RoutingMode::Direct)
             && (snap.elevated || !snap.settings.mode.uses_tun())
             && snap.singbox.is_some()
-            && snap.dataset.in_use.is_some();
+            && (snap.settings.routing_mode != RoutingMode::Smart || snap.dataset.in_use.is_some());
 
         kit::page(ui, 28.0, |ui| {
             kit::header(ui, "Your connection", "A clear view of your privacy and connection status.", |_| {});
@@ -207,7 +208,7 @@ impl LoneShield {
                     });
                     ui.column().w_fill().gap(4).children(|ui| {
                         ui.text(state).text_size(21).font_extrabold().text_color(color);
-                        ui.text(active.map(|p| p.name.as_str()).unwrap_or("No server selected"))
+                        ui.text(active.map(|p| p.name.as_str()).unwrap_or(if snap.settings.routing_mode == RoutingMode::Direct { super::i18n::tr("Direct connection") } else { super::i18n::tr("No server selected") }))
                             .text_color(TEXT_MUTED).truncate();
                     });
                     let label = if running { "Disconnect" } else { "Connect" };
@@ -240,7 +241,7 @@ impl LoneShield {
                         ui.row().w_fill().justify_between().items_center().pt(12).children(|ui| {
                             hint(ui, "Import a server or subscription to get started.");
                             if ui.button(super::i18n::tr("Add server")).primary().small().clicked() {
-                                self.page = super::Page::Servers;
+                                self.page = super::Page::Add;
                             }
                         });
                     }
@@ -249,12 +250,12 @@ impl LoneShield {
                             "Run LoneShield as administrator to start a system tunnel."
                         } else if snap.singbox.is_none() {
                             "The sing-box core is missing. Check its location in Settings."
-                        } else if snap.dataset.in_use.is_none() {
+                        } else if snap.settings.routing_mode == RoutingMode::Smart && snap.dataset.in_use.is_none() {
                             "Iranian routing data is needed before you can connect."
                         } else {
                             "Choose a server to connect."
                         });
-                        if snap.dataset.in_use.is_none()
+                        if snap.settings.routing_mode == RoutingMode::Smart && snap.dataset.in_use.is_none()
                             && ui.button(super::i18n::tr("Download routing data")).outline().small().loading(self.is_busy("datasets")).clicked()
                         {
                             let ctx = self.ctx.clone();
@@ -273,6 +274,9 @@ impl LoneShield {
                     });
                 }
             });
+
+            self.failover_card(ui, snap);
+            subscription_usage_card(ui, snap);
 
             panel(ui).children(|ui| {
                 card_title(ui, "Smart routing", Some("Automatic"));
@@ -312,10 +316,10 @@ impl LoneShield {
         let running = snap.running();
         let t = &snap.tunnel;
         let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
-        let can_connect = active.is_some()
+        let can_connect = (active.is_some() || snap.settings.routing_mode == RoutingMode::Direct)
             && (snap.elevated || !snap.settings.mode.uses_tun())
             && snap.singbox.is_some()
-            && snap.dataset.in_use.is_some();
+            && (snap.settings.routing_mode != RoutingMode::Smart || snap.dataset.in_use.is_some());
 
         kit::page(ui, 22.0, |ui| {
             kit::header(ui, "Dashboard", "Your connection, live traffic and what is using the tunnel.", |_| {});
@@ -327,8 +331,8 @@ impl LoneShield {
                 let checks = [
                     (snap.elevated || !snap.settings.mode.uses_tun(), "Running as administrator", "Run LoneShield as administrator; VPN and Gaming modes need it"),
                     (snap.singbox.is_some(), "sing-box core found", "sing-box.exe was not found; set its path in Settings"),
-                    (snap.dataset.in_use.is_some(), "Iranian rule-set installed", "Iranian rule-set not installed yet; use Update now in Rules"),
-                    (active.is_some(), "Server chosen", "Choose a server below"),
+                    (snap.settings.routing_mode != RoutingMode::Smart || snap.dataset.in_use.is_some(), "Iranian rule-set installed", "Iranian rule-set not installed yet; use Update now in Rules"),
+                    (active.is_some() || snap.settings.routing_mode == RoutingMode::Direct, "Server chosen", "Choose a server below"),
                 ];
                 if checks.iter().any(|c| !c.0) {
                     ui.row().w_fill().gap(12).px(12).py(10).bg(AMBER.alpha(0.08)).border(1, AMBER.alpha(0.3)).rounded(12).children(|ui| {
@@ -352,6 +356,8 @@ impl LoneShield {
             }
 
             self.connection_card(ui, snap, running, can_connect);
+            self.failover_card(ui, snap);
+            subscription_usage_card(ui, snap);
             self.add_game_dialog(ui, snap);
 
             // Live numbers
@@ -420,7 +426,7 @@ impl LoneShield {
         let mode = snap.settings.mode;
         let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
         let (color, _) = state_look(&t.state);
-        let accent = if t.state == "disconnected" || t.state.is_empty() { kit::BORDER_STRONG } else { color };
+        let accent = if t.state == "disconnected" || t.state.is_empty() { kit::BORDER } else { color };
         let fill = if running { SURFACE.mix(accent, 0.055) } else { SURFACE.mix(kit::BRAND, 0.035) };
         ui.column().w_fill().bg(fill).border(1, accent.alpha(0.48)).rounded(12).children(|ui| {
             ui.column().w_fill().px(16).pt(16).pb(16).gap(12).children(|ui| {
@@ -431,27 +437,41 @@ impl LoneShield {
                         });
                     });
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text(match t.state.as_str() {
+                        ui.text(super::i18n::tr(match t.state.as_str() {
                             "connected" => "Connected",
                             "starting" => "Connecting…",
+                            "reconnecting" => "Reconnecting…",
                             "stopping" => "Disconnecting…",
                             "error" => "Connection failed",
                             _ => "Not connected",
-                        })
+                        }))
                         .text_size(20)
                         .font_extrabold();
-                        match active {
-                            Some(p) => {
+                        if t.state == "connected" {
+                            hint(ui, format_args!("{} · {}", super::i18n::tr("Protection is on"), mode_label(t.mode.unwrap_or(mode))));
+                            if let Some(notice) = &t.notice {
+                                ui.text(super::i18n::tr_dynamic(notice)).text_sm().text_color(GREEN);
+                            }
+                        } else if t.state == "starting" {
+                            hint(ui, format_args!("{} {} {}", super::i18n::tr("Step"), t.progress_step.max(1), super::i18n::tr("of 4")));
+                        } else if t.state == "reconnecting" {
+                            hint(ui, super::i18n::tr("The previous connection is not responding. Picking the best server."));
+                        } else if t.state == "disconnected" || t.state.is_empty() {
+                            hint(ui, super::i18n::tr("Your traffic is not protected."));
+                        }
+                        match (snap.settings.routing_mode, active) {
+                            (RoutingMode::Direct, _) => hint(ui, super::i18n::tr("Direct mode does not use a proxy server.")),
+                            (_, Some(p)) => {
                                 ui.row().gap(6).items_center().children(|ui| {
                                     ui.text(&p.name).text_color(TEXT_MUTED).truncate();
                                     ui.text(super::i18n::tr("·")).text_color(TEXT_FAINT);
                                     ui.text(format_args!("{}:{}", p.server, p.port)).mono().text_sm().text_color(TEXT_MUTED).truncate();
                                 });
                             }
-                            None => hint(ui, "Choose a server below, then connect."),
+                            (_, None) => hint(ui, super::i18n::tr("Choose a server below, then connect.")),
                         }
                     });
-                    let label = if running { "Disconnect" } else { "Connect" };
+                    let label = if t.state == "starting" { "Cancel" } else if t.state == "error" { "Try again" } else if running { "Disconnect" } else { "Connect" };
                     let button = ui.button(label).icon(IconName::Power).large();
                     let button = if running { button.danger() } else { button.primary() };
                     let clicked = button
@@ -461,9 +481,68 @@ impl LoneShield {
                     if clicked {
                         self.toggle_tunnel(running);
                     }
+                    if t.state == "connected" {
+                        if snap.settings.routing_mode != RoutingMode::Direct {
+                            if let Some(id) = t.profile_id.clone() {
+                            if ui.button(super::i18n::tr("Reconnect")).icon(IconName::Refresh).outline().clicked() {
+                                self.switch_server(id);
+                            }
+                            }
+                            if ui.button(super::i18n::tr("Change server")).icon(IconName::Server).outline().clicked() {
+                                self.page = super::Page::Servers;
+                            }
+                        }
+                    } else if !running && snap.settings.routing_mode != RoutingMode::Direct && ui.button(super::i18n::tr("Change server")).icon(IconName::Server).outline().clicked() {
+                        self.page = super::Page::Servers;
+                    }
+                    });
                 });
 
                 divider(ui);
+
+                if t.state == "starting" || t.state == "error" {
+                    let steps = ["Start sing-box core", "Create TUN adapter", "Apply routing rules", "Verify server connection"];
+                    ui.column().w_fill().gap(6).children(|ui| {
+                        for (i, label) in steps.iter().enumerate() {
+                            let step = i as u8 + 1;
+                            let failed = t.failed_step == Some(step);
+                            let done = t.state == "error" && step < t.failed_step.unwrap_or(0) || t.state == "starting" && step < t.progress_step;
+                            ui.row().gap(8).items_center().children(|ui| {
+                                ui.icon(if failed { IconName::Warning } else if done { IconName::Check } else if t.state == "starting" && step == t.progress_step { IconName::Refresh } else { IconName::Circle })
+                                    .size(14).text_color(if failed { RED } else if done { GREEN } else if t.state == "starting" && step == t.progress_step { kit::PRIMARY_HOVER } else { TEXT_FAINT });
+                                ui.text(super::i18n::tr(label)).text_sm().text_color(if failed { RED } else if done || t.state == "starting" && step == t.progress_step { kit::TEXT } else { TEXT_MUTED });
+                            });
+                        }
+                        if let Some(error) = &t.error {
+                            ui.text(super::i18n::tr_dynamic(error)).text_sm().text_color(RED);
+                        }
+                    });
+                    divider(ui);
+                }
+
+                if t.state == "reconnecting" {
+                    let winner = t.profile_id.as_deref();
+                    let mut candidates: Vec<_> = snap.profiles.iter().filter(|p| !snap.removed_profiles.contains(&p.id)).collect();
+                    candidates.sort_by_key(|p| {
+                        if winner == Some(p.id.as_str()) { (0u8, 0u64) }
+                        else { (1u8, self.latency.get(&p.id).and_then(|v| v.as_ref().ok()).copied().unwrap_or(u64::MAX)) }
+                    });
+                    panel(ui).children(|ui| {
+                        hint(ui, super::i18n::tr("Candidate servers"));
+                        for p in candidates.iter().take(3) {
+                            let selected = winner == Some(p.id.as_str());
+                            ui.row().w_fill().gap(10).p(8).items_center().bg(if selected { kit::SURFACE_2 } else { kit::SURFACE }).border(1, if selected { kit::PRIMARY } else { kit::BORDER }).rounded(8).children(|ui| {
+                                ui.text(&p.name).w_fill().truncate();
+                                match self.latency.get(&p.id) {
+                                    Some(Ok(ms)) => { ui.text(format_args!("{ms} ms")).mono().text_sm().text_color(delay_color(*ms)); }
+                                    Some(Err(_)) => { ui.text(super::i18n::tr("No response")).text_sm().text_color(RED); }
+                                    None => { ui.text(super::i18n::tr("Testing…")).text_sm().text_color(TEXT_MUTED); }
+                                }
+                                if selected { tag(ui, super::i18n::tr("Recommended"), kit::PRIMARY); }
+                            });
+                        }
+                    });
+                }
 
                 ui.row().w_fill().gap(14).items_center().children(|ui| {
                     let mut chosen = mode;
@@ -488,6 +567,9 @@ impl LoneShield {
                     .w_fill();
                 });
 
+                if snap.settings.routing_mode == RoutingMode::Direct {
+                    inset(ui).children(|ui| hint(ui, super::i18n::tr("Direct mode does not use a proxy server.")));
+                } else {
                 ui.row().w_fill().gap(12).items_center().children(|ui| {
                     let mut options: Vec<(String, String)> = vec![(String::new(), "Choose a server".into())];
                     options.extend(snap.profiles.iter().map(|p| (p.id.clone(), format!("{}  ·  {}  ·  {}:{}", p.name, p.protocol.as_str(), p.server, p.port))));
@@ -503,6 +585,7 @@ impl LoneShield {
                         hint(ui, "Disconnect to change the server or the mode");
                     }
                 });
+                }
 
                 match mode {
                     Mode::Proxy => {
@@ -529,6 +612,21 @@ impl LoneShield {
                     }
                     Mode::Gaming => self.games_panel(ui, snap, running),
                     Mode::Vpn => {}
+                }
+            });
+        });
+    }
+
+    fn failover_card(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        panel(ui).children(|ui| {
+            ui.row().w_fill().gap(12).items_center().children(|ui| {
+                ui.column().w_fill().gap(3).children(|ui| {
+                    ui.text(super::i18n::tr("Automatic failover")).font_semibold();
+                    hint(ui, super::i18n::tr("Switch to a reachable server after the chosen number of failed checks."));
+                });
+                let mut enabled = snap.settings.auto_failover;
+                if ui.switch(&mut enabled, super::i18n::tr(if enabled { "On" } else { "Off" })).changed() {
+                    self.update_settings(|s| s.auto_failover = enabled);
                 }
             });
         });
@@ -866,27 +964,176 @@ impl LoneShield {
 
     // ---------------------------------------------------------------- servers
 
+    pub(crate) fn add_page(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        let text = self.add_input.trim().to_string();
+        let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+        let url = lines.len() == 1 && url::Url::parse(lines[0]).ok().is_some_and(|url| matches!(url.scheme(), "http" | "https"));
+        let report = if !url && !text.is_empty() { Some(crate::parse::parse_import_text(&text, None)) } else { None };
+        let existing = |candidate: &crate::model::Profile| snap.profiles.iter().any(|p| {
+            p.protocol == candidate.protocol && p.server.eq_ignore_ascii_case(&candidate.server) && p.port == candidate.port
+                && p.uuid == candidate.uuid && p.password == candidate.password && p.method == candidate.method
+        });
+        let candidates: Vec<_> = report.as_ref().map(|r| r.profiles.iter().filter(|p| !existing(p)).collect()).unwrap_or_default();
+        let duplicates = report.as_ref().map(|r| r.profiles.len().saturating_sub(candidates.len())).unwrap_or(0);
+        let running_key = if self.is_busy("add-sub") { Some("add-sub") } else if self.is_busy("add-servers") { Some("add-servers") } else { None };
+        let mut add_subscription = false;
+        let mut add_servers = false;
+        let mut go_back = false;
+
+        kit::page(ui, 20.0, |ui| {
+            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                if ui.button(super::i18n::tr("Back to servers")).icon(IconName::ChevronLeft).ghost().clicked() { go_back = true; }
+            });
+            kit::header(ui, "Add connection", "Add a subscription or one or more server links.", |_| {});
+            if let Some(message) = &self.add_success {
+                panel(ui).children(|ui| {
+                    ui.alert(super::i18n::tr_dynamic(message)).success().title(super::i18n::tr("Added successfully"));
+                    ui.row().gap(8).children(|ui| {
+                        if ui.button(super::i18n::tr("Go to servers")).primary().clicked() { go_back = true; }
+                        if ui.button(super::i18n::tr("Add another")).outline().clicked() { self.add_success = None; self.add_input.clear(); self.add_sub_name.clear(); self.add_auto_update = true; }
+                    });
+                });
+            } else {
+                panel(ui).children(|ui| {
+                    card_title(ui, "Subscription URL or server link", None);
+                    ui.text_input(&mut self.add_input).multiline(6).placeholder(super::i18n::tr("Paste a subscription URL or VLESS, VMess, Trojan or Shadowsocks link.")).w_fill();
+                    if text.is_empty() {
+                        hint(ui, super::i18n::tr("Paste a subscription URL or server links to preview before adding."));
+                    } else if url {
+                        let host = url::Url::parse(lines[0]).ok().and_then(|u| u.host_str().map(str::to_string)).unwrap_or_default();
+                        tag(ui, super::i18n::tr("Subscription"), kit::PRIMARY_HOVER);
+                        ui.text(host).mono().text_sm().text_color(TEXT_MUTED);
+                        ui.text_input(&mut self.add_sub_name).placeholder(subscription_default_name(snap)).w_fill();
+                        ui.switch(&mut self.add_auto_update, super::i18n::tr("Auto-update subscriptions"));
+                        hint(ui, format_args!("{} · {}", super::i18n::tr("Leave the name empty to use a language-aware default."), subscription_interval_label(snap.settings.subscription_refresh_interval)));
+                        if snap.subscriptions.iter().any(|s| s.url.trim().eq_ignore_ascii_case(lines[0])) {
+                            ui.text(super::i18n::tr("This subscription has already been added.")).text_sm().text_color(RED);
+                        }
+                    } else if let Some(report) = &report {
+                        if candidates.is_empty() {
+                            if duplicates > 0 { ui.text(super::i18n::tr("All links already added.")).text_sm().text_color(AMBER); }
+                            else { ui.text(super::i18n::tr("This link isn't recognized. Add VLESS, VMess, Trojan, or Shadowsocks links.")).text_sm().text_color(AMBER); }
+                        } else {
+                            ui.text(format_args!("{} · {}", candidates.len(), super::i18n::tr("servers detected; added to Manual servers"))).font_semibold();
+                            for p in candidates.iter().take(3) {
+                                ui.row().w_fill().gap(8).items_center().children(|ui| {
+                                    tag_neutral(ui, p.protocol.as_str());
+                                    ui.text(&p.name).w_fill().truncate();
+                                    ui.text(format_args!("{}:{}", p.server, p.port)).mono().text_sm().text_color(TEXT_MUTED);
+                                });
+                            }
+                            if candidates.len() > 3 { hint(ui, format_args!("+ {} {}", candidates.len() - 3, super::i18n::tr("More"))); }
+                            if duplicates > 0 { hint(ui, format_args!("{} {}", duplicates, super::i18n::tr("duplicates will be skipped"))); }
+                            if !report.errors.is_empty() { hint(ui, super::i18n::tr("Some lines couldn't be parsed and will be skipped.")); }
+                        }
+                    } else {
+                        ui.text(super::i18n::tr("This link isn't recognized.")).text_sm().text_color(AMBER);
+                    }
+                    ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                        if let Some(key) = running_key {
+                            if ui.button(super::i18n::tr("Cancel")).ghost().clicked() { self.cancel(key); }
+                        } else if ui.button(super::i18n::tr("Cancel")).ghost().clicked() { go_back = true; }
+                        if url && !snap.subscriptions.iter().any(|s| s.url.trim().eq_ignore_ascii_case(lines[0])) {
+                            if ui.button(super::i18n::tr("Add subscription")).primary().loading(self.is_busy("add-sub")).disabled(self.is_busy("add-sub")).clicked() { add_subscription = true; }
+                        } else if !url && !candidates.is_empty() {
+                            if ui.button(super::i18n::tr("Add servers")).primary().loading(self.is_busy("add-servers")).disabled(self.is_busy("add-servers")).clicked() { add_servers = true; }
+                        }
+                    });
+                });
+            }
+        });
+
+        if go_back {
+            if let Some(key) = running_key { self.cancel(key); }
+            self.page = super::Page::Servers;
+        }
+        if add_subscription {
+            let ctx = self.ctx.clone();
+            let (name, url, auto_update) = (self.add_sub_name.clone(), text.clone(), self.add_auto_update);
+            self.spawn("add-sub", async move {
+                let result = commands::add_subscription(&ctx, name, url, auto_update).await?;
+                if result.added > 0 { Ok(Done::Added(format!("Subscription added with {} servers", result.added))) }
+                else { Err(result.errors.first().cloned().unwrap_or_else(|| "No supported server in the subscription".into())) }
+            });
+        }
+        if add_servers {
+            let ctx = self.ctx.clone();
+            self.spawn("add-servers", async move {
+                let (summary, skipped) = commands::import_new_profiles(&ctx, text).await?;
+                Ok(Done::Added(format!("Added {} servers · skipped {} duplicates", summary.added, skipped)))
+            });
+        }
+    }
+
     pub(crate) fn servers(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
         let running = snap.running();
+        let removed_active = snap.tunnel.profile_id.as_ref().is_some_and(|id| snap.removed_profiles.contains(id));
+        let show_removed_warning = removed_active && !self.removed_warning_dismissed;
         kit::page(ui, 20.0, |ui| {
             let mut open_import = false;
             let mut test_all = false;
             let mut best = false;
+            let mut update_all = false;
+            let mut move_removed = false;
+            let mut defer_removed = false;
             let busy_tests = self.is_busy("tests");
+            let busy_updates = self.busy.iter().any(|key| key == "sub-all" || key.starts_with("sub:"));
             kit::header(ui, "Servers", "Your proxy configurations. Relay delay measures a real request through each one.", |ui| {
-                if ui.button(super::i18n::tr("Import")).icon(IconName::Plus).outline().clicked() {
+                ui.text_input(&mut self.server_search).placeholder(super::i18n::tr("Search servers")).w(170);
+                let add = ui.button(super::i18n::tr("Add")).icon(IconName::Plus);
+                let add = if show_removed_warning { add.outline() } else { add.primary() };
+                if add.clicked() {
                     open_import = true;
+                }
+                if ui.button(super::i18n::tr(if busy_updates { "Updating…" } else { "Update all" })).icon(IconName::Refresh).outline().loading(busy_updates).disabled(busy_updates || snap.subscriptions.is_empty()).clicked() {
+                    update_all = true;
                 }
                 if ui.button(super::i18n::tr("Test all")).icon(IconName::Timer).outline().loading(busy_tests).disabled(snap.profiles.is_empty()).clicked() {
                     test_all = true;
                 }
-                if ui.button(super::i18n::tr("Use fastest")).icon(IconName::Zap).primary().disabled(running || snap.profiles.is_empty() || busy_tests).clicked() {
+                if ui.button(super::i18n::tr("Use fastest")).icon(IconName::Zap).outline().disabled(running || snap.profiles.is_empty() || busy_tests).clicked() {
                     best = true;
                 }
             });
-            if open_import {
-                ui.open_dialog("import");
+            let query = self.server_search.trim().to_ascii_lowercase();
+            let profiles: Vec<_> = snap.profiles.iter().filter(|p| {
+                query.is_empty()
+                    || p.name.to_ascii_lowercase().contains(&query)
+                    || p.server.to_ascii_lowercase().contains(&query)
+                    || p.protocol.as_str().to_ascii_lowercase().contains(&query)
+            }).collect();
+            if !removed_active { self.removed_warning_dismissed = false; }
+            if show_removed_warning {
+                panel(ui).children(|ui| {
+                    ui.row().w_fill().gap(10).items_center().children(|ui| {
+                        ui.icon(IconName::Warning).text_color(AMBER);
+                        ui.column().w_fill().gap(3).children(|ui| {
+                            ui.text(super::i18n::tr("The active server was removed from its subscription.")).font_semibold();
+                            hint(ui, super::i18n::tr("Your current connection will keep running until you switch or disconnect."));
+                        });
+                        if ui.button(super::i18n::tr("Move to fastest server")).icon(IconName::Zap).primary().clicked() { move_removed = true; }
+                        if ui.button(super::i18n::tr("Later")).ghost().small().clicked() { defer_removed = true; }
+                    });
+                });
             }
+            if open_import {
+                self.page = super::Page::Add;
+            }
+            if update_all {
+                let ctx = self.ctx.clone();
+                self.spawn("sub-all", async move {
+                    let (ok, failed) = commands::refresh_all_subscriptions(&ctx).await?;
+                    Ok(Done::Toast(format!("Subscription update finished: {ok} updated, {failed} failed")))
+                });
+            }
+            if move_removed {
+                if let Some((id, _, _)) = crate::features::recommended(&self.ctx) {
+                    self.switch_server(id);
+                } else {
+                    self.toast_err("No tested replacement server is available yet.");
+                }
+            }
+            if defer_removed { self.removed_warning_dismissed = true; }
             if test_all {
                 let ctx = self.ctx.clone();
                 self.spawn("tests", async move { commands::test_all_profiles(&ctx).await.map(Done::Latencies) });
@@ -897,13 +1144,20 @@ impl LoneShield {
             }
 
             panel(ui).children(|ui| {
-                card_title(ui, "All servers", Some(&format!("{} servers", snap.profiles.len())));
-                if snap.profiles.is_empty() {
+                let count = format!("{} of {} servers", profiles.len(), snap.profiles.len());
+                let count = super::i18n::tr_dynamic(&count);
+                card_title(ui, "All servers", Some(&count));
+                if profiles.is_empty() {
+                    if !query.is_empty() {
+                        ui.empty(super::i18n::tr("No matching servers")).icon(IconName::Search);
+                        return;
+                    }
                     ui.empty(super::i18n::tr("No servers yet")).icon(IconName::Server).description(super::i18n::tr("Import share links, a V2Ray JSON file or a subscription."));
                     return;
                 }
                 let columns = [
                     TableColumn::new(super::i18n::tr("Name")).w_fill(),
+                    TableColumn::new(super::i18n::tr("Source")).w(104),
                     TableColumn::new(super::i18n::tr("Protocol")).w(108),
                     TableColumn::new(super::i18n::tr("Address")).w(180),
                     TableColumn::new(super::i18n::tr("Relay delay")).w(96),
@@ -915,9 +1169,9 @@ impl LoneShield {
                 let mut delete = None;
                 let latency = &self.latency;
                 let busy = &self.busy;
-                let height = kit::table_height(ui, snap.profiles.len());
-                ui.table(&columns, snap.profiles.len()).h(height).show(|row, i| {
-                    let p = &snap.profiles[i];
+                let height = kit::table_height(ui, profiles.len());
+                ui.table(&columns, profiles.len()).h(height).show(|row, i| {
+                    let p = profiles[i];
                     let is_active = snap.active.as_deref() == Some(p.id.as_str());
                     row.cell(|ui| {
                         ui.row().w_fill().gap(8).items_center().children(|ui| {
@@ -925,10 +1179,12 @@ impl LoneShield {
                             let name = ui.text(&p.name).truncate().w_fill().tooltip(source);
                             if is_active {
                                 drop(name.font_semibold());
-                                tag(ui, "Active", GREEN);
+                                tag(ui, super::i18n::tr("Active"), GREEN);
+                                if snap.removed_profiles.contains(&p.id) { tag(ui, super::i18n::tr("Removed"), AMBER); }
                             }
                         });
                     });
+                    row.cell(|ui| tag_neutral(ui, super::i18n::tr(if p.subscription_id.is_some() { "Subscription" } else { "Manual" })));
                     row.cell(|ui| tag_neutral(ui, p.protocol.as_str()));
                     row.text(format_args!("{}:{}", p.server, p.port)).mono().text_sm().text_color(TEXT_MUTED).truncate();
                     row.cell(|ui| match latency.get(&p.id) {
@@ -944,7 +1200,7 @@ impl LoneShield {
                     });
                     row.cell(|ui| {
                         ui.row().gap(4).items_center().children(|ui| {
-                            if ui.button(super::i18n::tr("Use")).small().outline().disabled(running || is_active).clicked() {
+                            if ui.button(super::i18n::tr("Use")).small().outline().disabled(is_active).clicked() {
                                 use_id = Some(p.id.clone());
                             }
                             if ui.button(super::i18n::tr("Test")).small().ghost().loading(busy.contains(&format!("test:{}", p.id))).clicked() {
@@ -966,7 +1222,11 @@ impl LoneShield {
                 });
                 if let Some(id) = use_id {
                     let ctx = self.ctx.clone();
-                    self.run(async move { commands::set_active_profile(&ctx, Some(id)).await });
+                    if running {
+                        self.switch_server(id);
+                    } else {
+                        self.run(async move { commands::set_active_profile(&ctx, Some(id)).await });
+                    }
                 }
                 if let Some(id) = test_id {
                     let ctx = self.ctx.clone();
@@ -1010,7 +1270,7 @@ impl LoneShield {
 
     fn subscriptions_card(&mut self, ui: &mut Ui<'_>, snap: &Snap, running: bool) {
         panel(ui).children(|ui| {
-            card_title(ui, "Subscriptions", Some("Refreshed every 6 hours"));
+            card_title(ui, "Subscriptions", Some(&format!("Refresh interval: {}", subscription_interval_label(snap.settings.subscription_refresh_interval))));
             let adding = self.is_busy("sub-add");
             let mut add = false;
             ui.row().w_fill().gap(8).children(|ui| {
@@ -1032,7 +1292,7 @@ impl LoneShield {
                 self.sub_name.clear();
                 self.sub_url.clear();
                 self.spawn("sub-add", async move {
-                    let r = commands::add_subscription(&ctx, name, url).await?;
+                    let r = commands::add_subscription(&ctx, name, url, true).await?;
                     if r.added > 0 {
                         Ok(Done::Toast(format!("Subscription added with {} servers", r.added)))
                     } else {
@@ -1053,11 +1313,26 @@ impl LoneShield {
             ];
             let mut refresh = None;
             let mut remove = None;
+            let mut rename_save: Option<(String, String)> = None;
+            let mut rename_cancel = false;
             let busy = &self.busy;
             let height = kit::table_height(ui, snap.subscriptions.len());
             ui.table(&columns, snap.subscriptions.len()).h(height).show(|row, i| {
                 let s = &snap.subscriptions[i];
-                row.text(&s.name).font_semibold();
+                let display_name = subscription_display_name(snap, s);
+                row.cell(|ui| {
+                    if self.subscription_rename_id.as_deref() == Some(s.id.as_str()) {
+                        ui.row().w_fill().gap(4).items_center().children(|ui| {
+                            ui.text_input(&mut self.subscription_rename_name).w_fill();
+                            if ui.button(super::i18n::tr("Save")).icon(IconName::Check).small().ghost().clicked() {
+                                rename_save = Some((s.id.clone(), self.subscription_rename_name.clone()));
+                            }
+                            if ui.button(super::i18n::tr("Cancel")).icon(IconName::Close).small().ghost().clicked() { rename_cancel = true; }
+                        });
+                    } else {
+                        ui.text(&display_name).font_semibold();
+                    }
+                });
                 row.text(s.profile_count).mono().text_sm();
                 row.text(format_time(s.last_updated)).mono().text_sm().text_color(TEXT_MUTED);
                 row.cell(|ui| match &s.last_error {
@@ -1069,7 +1344,11 @@ impl LoneShield {
                 });
                 row.cell(|ui| {
                     ui.row().gap(4).children(|ui| {
-                        if ui.button(super::i18n::tr("Refresh")).small().outline().loading(busy.contains(&format!("sub:{}", s.id))).disabled(running).clicked() {
+                        if self.subscription_rename_id.as_deref() != Some(s.id.as_str()) && ui.button(super::i18n::tr("Rename")).icon(IconName::Edit).small().ghost().disabled(running).clicked() {
+                            self.subscription_rename_id = Some(s.id.clone());
+                            self.subscription_rename_name = s.name.clone();
+                        }
+                        if ui.button(super::i18n::tr(if s.last_error.is_some() { "Try again" } else { "Refresh" })).small().outline().loading(busy.contains(&format!("sub:{}", s.id))).disabled(running).clicked() {
                             refresh = Some(s.id.clone());
                         }
                         if ui.button(super::i18n::tr("Remove")).small().ghost().disabled(running).clicked() {
@@ -1078,13 +1357,31 @@ impl LoneShield {
                     });
                 });
             });
+            if rename_cancel {
+                self.subscription_rename_id = None;
+                self.subscription_rename_name.clear();
+            }
+            if let Some((id, name)) = rename_save {
+                let ctx = self.ctx.clone();
+                if self.run(async move { commands::rename_subscription(&ctx, id, name).await }).is_some() {
+                    self.subscription_rename_id = None;
+                    self.subscription_rename_name.clear();
+                    self.toast_ok("Subscription renamed");
+                }
+            }
             if let Some(id) = refresh {
                 let ctx = self.ctx.clone();
                 let key = format!("sub:{id}");
                 self.spawn(&key, async move {
                     let r = commands::refresh_subscription(&ctx, id).await?;
-                    if r.added > 0 {
-                        Ok(Done::Toast(format!("Subscription updated: {} servers", r.added)))
+                    if r.errors.is_empty() {
+                        let result = if r.added == 0 && r.removed == 0 { "No changes".to_string() } else { format!("Subscription updated: {} new · {} removed", r.added, r.removed) };
+                        let result = if let Some(name) = r.active_switched_to {
+                            format!("{result} · Active server switched to {name}")
+                        } else if r.active_removed {
+                            format!("{result} · Active server was removed; choose a replacement")
+                        } else { result };
+                        Ok(Done::Toast(result))
                     } else {
                         Err(r.errors.first().cloned().unwrap_or_else(|| "Refresh failed; existing servers kept".into()))
                     }
@@ -1227,17 +1524,43 @@ impl LoneShield {
             kit::header(ui, "Rules", "Decide what goes direct and what goes through the proxy.", |_| {});
 
             panel(ui).children(|ui| {
+                card_title(ui, "How traffic is routed", Some("Applies on the next connect"));
+                for (mode, title, description) in [
+                    (RoutingMode::Smart, "Smart (recommended)", "Iranian sites and services open directly at normal speed. The rest of the internet goes through your server."),
+                    (RoutingMode::ViaServer, "All traffic via server", "Every site, including Iranian ones, goes through your server. Iranian sites may load slower or reject foreign IPs."),
+                    (RoutingMode::Direct, "No server (direct)", "No traffic goes through the server and your internet works as usual. Useful for troubleshooting."),
+                ] {
+                    let selected = snap.settings.routing_mode == mode;
+                    ui.row().w_fill().gap(10).p(10).items_center().bg(if selected { kit::SURFACE_2 } else { kit::SURFACE }).border(1, if selected { kit::PRIMARY } else { kit::BORDER }).rounded(8).children(|ui| {
+                        if ui.button(super::i18n::tr(title)).icon(if selected { IconName::Check } else { IconName::Circle }).small().outline().clicked() {
+                            self.update_settings(|s| s.routing_mode = mode);
+                        }
+                        ui.column().w_fill().gap(3).children(|ui| {
+                            ui.text(super::i18n::tr(title)).font_semibold();
+                            hint(ui, super::i18n::tr(description));
+                        });
+                    });
+                }
+                hint(ui, match snap.settings.routing_mode {
+                    RoutingMode::Smart => super::i18n::tr("Private and local traffic goes direct, Iranian domains and IP ranges go direct, custom rules apply in your selected order, and other traffic goes through the server."),
+                    RoutingMode::ViaServer => super::i18n::tr("Local network destinations stay direct; all other traffic uses the selected server."),
+                    RoutingMode::Direct => super::i18n::tr("All destinations go direct; the selected server is not used."),
+                });
+            });
+
+            panel(ui).children(|ui| {
                 card_title(ui, "Evaluation order", Some("First match wins"));
                 let after = snap.settings.rule_priority == RulePriority::AfterIran;
                 let steps: [(&str, Option<&str>); 5] = [
                     ("Private and local network addresses", Some("DIRECT")),
-                    (if after { "Iranian domains" } else { "Your rules" }, if after { Some("DIRECT") } else { None }),
-                    (if after { "Iranian IP ranges (IPv4 and IPv6)" } else { "Iranian domains" }, Some("DIRECT")),
-                    (if after { "Your rules" } else { "Iranian IP ranges (IPv4 and IPv6)" }, if after { None } else { Some("DIRECT") }),
-                    ("Everything else", Some("PROXY")),
+                    (if snap.settings.routing_mode == RoutingMode::Smart { if after { "Iranian domains" } else { "Your rules" } } else { "Custom rules" }, if snap.settings.routing_mode == RoutingMode::Smart && after { Some("DIRECT") } else { None }),
+                    (if snap.settings.routing_mode == RoutingMode::Smart { if after { "Iranian IP ranges (IPv4 and IPv6)" } else { "Iranian domains" } } else { "Everything else" }, if snap.settings.routing_mode == RoutingMode::Smart { Some("DIRECT") } else { Some(if snap.settings.routing_mode == RoutingMode::Direct { "DIRECT" } else { "PROXY" }) }),
+                    (if snap.settings.routing_mode == RoutingMode::Smart { if after { "Your rules" } else { "Iranian IP ranges (IPv4 and IPv6)" } } else { "" }, if snap.settings.routing_mode == RoutingMode::Smart && !after { Some("DIRECT") } else { None }),
+                    (if snap.settings.routing_mode == RoutingMode::Smart { "Everything else" } else { "" }, Some(if snap.settings.routing_mode == RoutingMode::Direct { "DIRECT" } else { "PROXY" })),
                 ];
                 ui.column().w_fill().gap(8).children(|ui| {
                     for (i, (line, route)) in steps.iter().enumerate() {
+                        if line.is_empty() { continue; }
                         ui.row().w_fill().gap(12).items_center().children(|ui| {
                             ui.row().w(24).h(24).rounded(12).bg(kit::MUTED).center().children(|ui| {
                                 ui.text(i + 1).text_sm().font_bold().text_color(TEXT_MUTED);
@@ -1274,6 +1597,8 @@ impl LoneShield {
                         }
                     });
                 });
+                hint(ui, super::i18n::tr("Direct routes go straight to the internet; Via server uses your selected server."));
+                let mut empty_rule_value = false;
                 ui.row().w_fill().gap(8).children(|ui| {
                     let kinds = [
                         (RuleKind::DomainSuffix, kind_label(RuleKind::DomainSuffix)),
@@ -1290,26 +1615,31 @@ impl LoneShield {
                         _ => "example.com",
                     };
                     ui.text_input(&mut self.new_rule_value).placeholder(placeholder).w_fill();
-                    let actions = [(RouteAction::Direct, super::i18n::tr("Direct")), (RouteAction::Proxy, super::i18n::tr("Proxy"))];
+                    let actions = [(RouteAction::Direct, super::i18n::tr("Direct")), (RouteAction::Proxy, super::i18n::tr("Via server"))];
                     ui.select(&mut self.new_rule_action, &actions).w(120);
                     if self.new_rule_action == RouteAction::Proxy {
                         let vias = super::advanced::via_options(snap);
                         ui.select(&mut self.new_rule_via, &vias).w(200).tooltip(super::i18n::tr("Which server carries it"));
                     }
-                    if ui.button(super::i18n::tr("Add")).icon(IconName::Plus).primary().disabled(self.new_rule_value.trim().is_empty()).clicked() {
-                        draft.push(CustomRule {
-                            id: String::new(),
-                            kind: self.new_rule_kind,
-                            value: self.new_rule_value.trim().to_string(),
-                            action: self.new_rule_action,
-                            enabled: true,
-                            program: None,
-                            via: self.new_rule_via.clone(),
-                        });
-                        self.new_rule_value.clear();
-                        dirty = true;
+                    if ui.button(super::i18n::tr("Add")).icon(IconName::Plus).outline().clicked() {
+                        if self.new_rule_value.trim().is_empty() {
+                            empty_rule_value = true;
+                        } else {
+                            draft.push(CustomRule {
+                                id: String::new(),
+                                kind: self.new_rule_kind,
+                                value: self.new_rule_value.trim().to_string(),
+                                action: self.new_rule_action,
+                                enabled: true,
+                                program: None,
+                                via: self.new_rule_via.clone(),
+                            });
+                            self.new_rule_value.clear();
+                            dirty = true;
+                        }
                     }
                 });
+                if empty_rule_value { ui.text(super::i18n::tr("Enter a value.")).text_sm().text_color(AMBER); }
                 if draft.is_empty() {
                     hint(ui, "No custom rules yet.");
                 } else {
@@ -1323,6 +1653,7 @@ impl LoneShield {
                     ];
                     let mut remove = None;
                     let mut toggled = None;
+                    let mut cycle_action = None;
                     let mut via_changed: Option<(usize, Option<crate::model::Via>)> = None;
                     let mut test: Option<(Option<String>, String)> = None;
                     let vias = super::advanced::via_options(snap);
@@ -1338,7 +1669,10 @@ impl LoneShield {
                                 }
                             });
                         });
-                        row.cell(|ui| route_tag(ui, if r.action == RouteAction::Direct { "DIRECT" } else { "PROXY" }));
+                        row.cell(|ui| {
+                            let label = if r.action == RouteAction::Direct { "Direct" } else { "Via server" };
+                            if ui.button(super::i18n::tr(label)).small().outline().clicked() { cycle_action = Some(i); }
+                        });
                         row.cell(|ui| {
                             if r.action == RouteAction::Direct {
                                 ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT);
@@ -1383,6 +1717,11 @@ impl LoneShield {
                     }
                     if let Some((i, on)) = toggled {
                         draft[i].enabled = on;
+                        dirty = true;
+                    }
+                    if let Some(i) = cycle_action {
+                        draft[i].action = if draft[i].action == RouteAction::Direct { RouteAction::Proxy } else { RouteAction::Direct };
+                        if draft[i].action == RouteAction::Direct { draft[i].via = None; }
                         dirty = true;
                     }
                     if let Some(i) = remove {
@@ -1633,6 +1972,14 @@ impl LoneShield {
                 } else {
                     "Advanced mode shows all routing, network, monitoring and diagnostic tools."
                 });
+                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                    ui.text(super::i18n::tr("Language")).font_semibold();
+                    ui.text(super::i18n::tr("Persian (FA) · English (EN)")).w_fill().text_color(TEXT_MUTED);
+                    let (code, tip) = if super::i18n::is_persian() { ("EN", "Switch to English") } else { ("FA", "Switch to Persian") };
+                    if ui.button(code).icon(IconName::Globe).small().outline().aria_label(super::i18n::tr(tip)).tooltip(super::i18n::tr(tip)).clicked() {
+                        super::i18n::request_language_toggle();
+                    }
+                });
                 field_w(ui, Some(230.0), "Connection mode", |ui| {
                     let modes = [
                     (Mode::Vpn, super::i18n::tr("VPN — whole device")),
@@ -1642,6 +1989,19 @@ impl LoneShield {
                     ui.select(&mut draft.mode, &modes).w_fill().disabled(running);
                 });
                 hint(ui, "VPN is the recommended choice for most people.");
+                field_w(ui, Some(230.0), "Routing mode", |ui| {
+                    let modes = [
+                        (RoutingMode::Smart, super::i18n::tr("Smart")),
+                        (RoutingMode::ViaServer, super::i18n::tr("Via server")),
+                        (RoutingMode::Direct, super::i18n::tr("Direct")),
+                    ];
+                    ui.select(&mut draft.routing_mode, &modes).w_fill().disabled(running);
+                });
+                hint(ui, match draft.routing_mode {
+                    RoutingMode::Smart => super::i18n::tr("Iranian destinations go direct; other traffic uses your server."),
+                    RoutingMode::ViaServer => super::i18n::tr("All public traffic uses your server; local network traffic stays direct."),
+                    RoutingMode::Direct => super::i18n::tr("Traffic goes directly to the internet without using your server."),
+                });
                 if draft.interface_mode == InterfaceMode::Simple && draft.mode == Mode::Gaming {
                     hint(ui, "To choose which games bypass the tunnel, switch to Advanced mode.");
                 }
@@ -1684,16 +2044,16 @@ impl LoneShield {
                 }
                 hint(ui, "Starts at sign-in with administrator rights, minimised to the tray.");
                 divider(ui);
-                field_w(ui, Some(220.0), "Interface language", |ui| {
-                    let languages = [("en".to_string(), super::i18n::tr("English")), ("fa".to_string(), super::i18n::tr("فارسی"))];
-                    ui.select(&mut draft.language, &languages).w_fill();
-                });
-                hint(ui, "Language preference is kept with your settings.");
+                ui.switch(&mut draft.minimize_to_tray, super::i18n::tr("Keep running in the system tray when closing"));
                 let mut failover = draft.auto_failover;
                 if ui.switch(&mut failover, super::i18n::tr("Automatic server failover")).changed() {
                     draft.auto_failover = failover;
                 }
                 hint(ui, "Automatically move to a reachable server when the current relay fails.");
+                field_w(ui, Some(220.0), "Failed checks before switching", |ui| {
+                    let checks = [(2, super::i18n::tr("2 checks")), (3, super::i18n::tr("3 checks")), (5, super::i18n::tr("5 checks"))];
+                    ui.select(&mut draft.failed_checks_before_switching, &checks).w_fill().disabled(!draft.auto_failover);
+                });
             });
 
             // DNS
@@ -1833,6 +2193,18 @@ impl LoneShield {
                     save_now = Some(s);
                 }
                 hint(ui, "At start-up, LoneShield checks GitHub and installs a new version while you are disconnected.");
+                field_w(ui, Some(220.0), "Refresh subscriptions", |ui| {
+                    let intervals = [
+                        (SubscriptionInterval::ThirtyMinutes, super::i18n::tr("Every 30 minutes")),
+                        (SubscriptionInterval::OneHour, super::i18n::tr("Every hour")),
+                        (SubscriptionInterval::ThreeHours, super::i18n::tr("Every 3 hours")),
+                        (SubscriptionInterval::SixHours, super::i18n::tr("Every 6 hours")),
+                        (SubscriptionInterval::TwelveHours, super::i18n::tr("Every 12 hours")),
+                        (SubscriptionInterval::TwentyFourHours, super::i18n::tr("Every 24 hours")),
+                        (SubscriptionInterval::Off, super::i18n::tr("Off")),
+                    ];
+                    ui.select(&mut draft.subscription_refresh_interval, &intervals).w_fill();
+                });
                 ui.row().gap(8).items_center().children(|ui| {
                     dot(ui, if snap.elevated { GREEN } else { AMBER }, 7.0);
                     hint(ui, if snap.elevated { "Running as administrator." } else { "Not running as administrator: VPN and Gaming modes are unavailable." });
@@ -1846,6 +2218,7 @@ impl LoneShield {
                     if ui.switch(&mut autostart, super::i18n::tr("Start with Windows")).changed() {
                         draft.autostart = autostart;
                     }
+                    ui.switch(&mut draft.minimize_to_tray, super::i18n::tr("Keep running in the system tray when closing"));
                     let mut auto_update = draft.auto_update;
                     if ui.switch(&mut auto_update, super::i18n::tr("Install updates automatically")).changed() {
                         draft.auto_update = auto_update;
@@ -1881,6 +2254,97 @@ impl LoneShield {
         }
         self.settings_draft = if draft != snap.settings { Some(draft) } else { None };
     }
+}
+
+fn subscription_interval_label(interval: SubscriptionInterval) -> &'static str {
+    match interval {
+        SubscriptionInterval::ThirtyMinutes => super::i18n::tr("Every 30 minutes"),
+        SubscriptionInterval::OneHour => super::i18n::tr("Every hour"),
+        SubscriptionInterval::ThreeHours => super::i18n::tr("Every 3 hours"),
+        SubscriptionInterval::SixHours => super::i18n::tr("Every 6 hours"),
+        SubscriptionInterval::TwelveHours => super::i18n::tr("Every 12 hours"),
+        SubscriptionInterval::TwentyFourHours => super::i18n::tr("Every 24 hours"),
+        SubscriptionInterval::Off => super::i18n::tr("Off"),
+    }
+}
+
+fn subscription_usage_card(ui: &mut Ui<'_>, snap: &Snap) {
+    let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
+    let sub_id = active.and_then(|p| p.subscription_id.as_deref());
+    let Some(sub) = sub_id.and_then(|id| snap.subscriptions.iter().find(|s| s.id == id)) else { return };
+    let has_usage = sub.total.is_some() || sub.upload.is_some() || sub.download.is_some();
+    let used = sub.upload.unwrap_or(0).saturating_add(sub.download.unwrap_or(0));
+    panel(ui).children(|ui| {
+        ui.row().w_fill().items_center().justify_between().children(|ui| {
+            ui.column().gap(2).children(|ui| {
+                ui.text(super::i18n::tr("Subscription usage")).text_size(16).font_bold();
+                hint(ui, subscription_display_name(snap, sub));
+            });
+            if sub.expire.is_some_and(|expire| expire <= crate::model::now_ms() / 1000) {
+                tag(ui, super::i18n::tr("Expired"), RED);
+            } else if sub.total.is_some_and(|total| total > 0 && total.saturating_sub(used) as f64 / total as f64 < 0.1) {
+                tag(ui, super::i18n::tr("Running low"), AMBER);
+            } else {
+                tag(ui, super::i18n::tr("Active"), GREEN);
+            }
+            if let Some(expire) = sub.expire {
+                let expiry = chrono::DateTime::from_timestamp(expire as i64, 0)
+                    .map(|date| date.with_timezone(&chrono::Local).format("%Y-%m-%d").to_string())
+                    .unwrap_or_else(|| "—".into());
+                ui.column().items_end().gap(2).children(|ui| {
+                    hint(ui, super::i18n::tr("Expires"));
+                    ui.text(expiry).mono().text_sm().font_semibold();
+                });
+            }
+        });
+        if !has_usage {
+            hint(ui, super::i18n::tr("The provider didn't send usage information."));
+        } else if sub.total == Some(0) {
+            ui.canvas(Sizing::FILL, 10).paint(|p| {
+                let (w, h) = p.size();
+                p.rounded(Rect::new(0.0, 0.0, w, h), 5.0, kit::PRIMARY);
+            });
+            hint(ui, super::i18n::tr("Unlimited"));
+        } else if let Some(total) = sub.total.filter(|total| *total > 0) {
+            let fraction = (used as f64 / total as f64).clamp(0.0, 1.0) as f32;
+            let remaining = 1.0 - fraction;
+            let color = if remaining > 0.3 { kit::PRIMARY } else if remaining > 0.1 { AMBER } else { RED };
+            ui.canvas(Sizing::FILL, 10).paint(|p| {
+                let (w, h) = p.size();
+                p.rounded(Rect::new(0.0, 0.0, w, h), 5.0, kit::INSET);
+                if fraction > 0.0 { p.rounded(Rect::new(0.0, 0.0, (w * fraction).max(h), h), 5.0, color); }
+            });
+            ui.row().w_fill().justify_between().children(|ui| {
+                ui.text(format_args!("{}: {} {} {}", super::i18n::tr("Data used"), format_bytes(used), super::i18n::tr("of"), format_bytes(total))).mono().text_sm().text_color(TEXT_MUTED);
+            });
+        }
+        if let Some(expire) = sub.expire {
+            let seconds = expire.saturating_sub(crate::model::now_ms() / 1000);
+            let days = seconds.saturating_add(86_399) / 86_400;
+            let expiry = if seconds == 0 { super::i18n::tr("Expired").to_string() } else { format!("{days} {}", super::i18n::tr("days left")) };
+            ui.row().w_fill().justify_between().children(|ui| {
+                ui.text(super::i18n::tr("Time remaining")).text_sm().text_color(TEXT_MUTED);
+                ui.text(expiry).mono().text_sm().text_color(TEXT_MUTED);
+            });
+        }
+    });
+}
+
+fn subscription_display_name(snap: &Snap, sub: &crate::model::Subscription) -> String {
+    if !sub.auto_name { return sub.name.clone(); }
+    let number = snap.subscriptions.iter().position(|candidate| candidate.id == sub.id).unwrap_or(0) + 1;
+    if snap.settings.language == "fa" {
+        let digits = number.to_string().chars().map(|c| match c { '0' => '۰', '1' => '۱', '2' => '۲', '3' => '۳', '4' => '۴', '5' => '۵', '6' => '۶', '7' => '۷', '8' => '۸', '9' => '۹', _ => c }).collect::<String>();
+        format!("اشتراک {digits}")
+    } else { format!("Subscription {number}") }
+}
+
+fn subscription_default_name(snap: &Snap) -> String {
+    let number = snap.subscriptions.len() + 1;
+    if snap.settings.language == "fa" {
+        let digits = number.to_string().chars().map(|c| match c { '0' => '۰', '1' => '۱', '2' => '۲', '3' => '۳', '4' => '۴', '5' => '۵', '6' => '۶', '7' => '۷', '8' => '۸', '9' => '۹', _ => c }).collect::<String>();
+        format!("اشتراک {digits}")
+    } else { format!("Subscription {number}") }
 }
 
 /// Last 7 days: stacked bars, proxied (orange) over direct (blue), with day names.

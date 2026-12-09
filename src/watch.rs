@@ -12,8 +12,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const TICK: Duration = Duration::from_secs(5);
-/// Failed live probes in a row (15 s apart) before the server counts as not answering.
-const UNRESPONSIVE_STREAK: u32 = 3;
 
 fn monitor_issue(key: &str, title: &str, explanation: &str, impact: &str, evidence: String) -> Issue {
     Issue {
@@ -99,8 +97,9 @@ pub async fn watchdog(ctx: Arc<AppCtx>, app: AppHandle) {
             continue;
         }
         let Some(server) = t.profile_id.clone() else { continue };
+        let fail_threshold = settings.failed_checks_before_switching.clamp(1, 10);
         let streak = ctx.intel.live_failure_streak(&server);
-        if streak >= UNRESPONSIVE_STREAK && !unresponsive_reported {
+        if streak >= fail_threshold && !unresponsive_reported {
             unresponsive_reported = true;
             let name = ctx.server_name(&server);
             let issue = monitor_issue(
@@ -113,7 +112,7 @@ pub async fn watchdog(ctx: Arc<AppCtx>, app: AppHandle) {
             ctx.doctor.report(&issue, "monitor");
             notify::event(&ctx, Kind::Interrupted, "Server not responding", format!("{name} stopped answering"));
         }
-        if streak >= UNRESPONSIVE_STREAK && settings.auto_switch_server && !switched_for_streak {
+        if streak >= fail_threshold && settings.auto_failover && !switched_for_streak {
             switched_for_streak = true;
             if let Some((id, name, score)) = features::recommended(&ctx).filter(|(id, _, _)| id != &server) {
                 let result = features::switch_server(&ctx, app.clone(), id).await;
@@ -122,6 +121,10 @@ pub async fn watchdog(ctx: Arc<AppCtx>, app: AppHandle) {
                     Ok(_) => format!("Switched to {name} (score {score})"),
                     Err(e) => format!("Switching to {name} failed: {e}"),
                 };
+                if ok {
+                    ctx.tunnel.set_state(|status| status.notice = Some(format!("Switched to {name}")));
+                    let _ = crate::shim::Emitter::emit(&app, "tunnel-status", ctx.tunnel.snapshot());
+                }
                 ctx.doctor.add_action("monitor.unresponsive", ActionRecord { ts: now_ms(), label: "Automatic server switch".into(), ok, outcome: outcome.clone() });
                 notify::event(&ctx, Kind::Recovery, if ok { "Automatic recovery completed" } else { "Automatic recovery failed" }, outcome);
             }

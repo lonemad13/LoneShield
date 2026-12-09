@@ -8,7 +8,7 @@
 
 use crate::datasets::Resolved;
 use crate::logs::{self, LogEntry};
-use crate::model::{now_ms, Profile, Settings};
+use crate::model::{now_ms, Profile, Protocol, RoutingMode, Settings, Transport};
 use crate::netwin;
 use crate::singbox_config::{GenInput, TUN_NAME};
 use crate::AppCtx;
@@ -37,6 +37,14 @@ pub struct TunnelStatus {
     pub profile_id: Option<String>,
     pub profile_name: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub notice: Option<String>,
+    /// Startup checkpoint currently running: 1 core, 2 TUN, 3 routes, 4 relay verification.
+    #[serde(default)]
+    pub progress_step: u8,
+    /// Failed startup checkpoint, if the connection did not complete.
+    #[serde(default)]
+    pub failed_step: Option<u8>,
     pub connected_at: Option<u64>,
     pub latency_ms: Option<u64>,
     pub latency_error: Option<String>,
@@ -314,6 +322,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         let msg = "LoneShield must run as administrator to create the TUN adapter. Restart it and accept the UAC prompt.";
         ctx.tunnel.set_state(|s| {
             s.state = "error".into();
+            s.failed_step = Some(2);
             s.error = Some(msg.into());
         });
         emit_status(&app, &ctx);
@@ -322,34 +331,62 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
 
     let (profile, mut settings, rules, servers, groups) = {
         let d = ctx.data.lock().unwrap();
-        let profile = d
-            .active_profile_id
-            .as_ref()
-            .and_then(|id| d.profiles.iter().find(|p| &p.id == id))
-            .cloned()
-            .ok_or("Select a proxy configuration first")?;
+        let settings = d.settings.clone();
+        let profile = if settings.routing_mode == RoutingMode::Direct {
+            Profile {
+                id: String::new(),
+                name: "Direct connection".into(),
+                protocol: Protocol::Vless,
+                server: String::new(),
+                port: 0,
+                uuid: None,
+                flow: None,
+                password: None,
+                method: None,
+                transport: Transport::default(),
+                tls: Default::default(),
+                subscription_id: None,
+                created_at: 0,
+            }
+        } else {
+            d.active_profile_id
+                .as_ref()
+                .and_then(|id| d.profiles.iter().find(|p| &p.id == id))
+                .cloned()
+                .ok_or("Select a proxy configuration first")?
+        };
         let rules: Vec<crate::model::CustomRule> = d.effective_rules().into_iter().map(|(r, _)| r).collect();
-        (profile, d.settings.clone(), rules, d.profiles.clone(), d.server_groups.clone())
+        (profile, settings, rules, d.profiles.clone(), d.server_groups.clone())
     };
+    let direct_only = settings.routing_mode == RoutingMode::Direct;
+    ctx.tunnel.set_state(|s| {
+        *s = TunnelStatus {
+            state: "starting".into(),
+            profile_id: (!direct_only).then(|| profile.id.clone()),
+            profile_name: Some(profile.name.clone()),
+            mode: Some(settings.mode),
+            proxy_port: (!settings.mode.uses_tun()).then_some(settings.proxy_port),
+            progress_step: 1,
+            ..Default::default()
+        }
+    });
+    emit_status(&app, &ctx);
     let fail = |ctx: &AppCtx, app: &AppHandle, msg: String| -> String {
         ctx.tunnel.set_state(|s| {
             s.state = "error".into();
+            s.failed_step = Some(s.progress_step.max(1));
             s.error = Some(msg.clone());
         });
         emit_status(app, ctx);
+        crate::commands::cleanup_removed_profiles(ctx);
         log_system(app, ctx, format!("Start failed: {msg}"), "error");
         msg
     };
 
-    let resolved: Resolved = match ctx.datasets.resolve() {
-        Some(r) => r,
-        None => {
-            return Err(fail(
-                &ctx,
-                &app,
-                "No Iranian rule-set is available yet. Run 'Update datasets' first.".into(),
-            ))
-        }
+    let resolved: Option<Resolved> = match ctx.datasets.resolve() {
+        Some(r) => Some(r),
+        None if settings.routing_mode != RoutingMode::Smart => None,
+        None => return Err(fail(&ctx, &app, "No Iranian rule-set is available yet. Run 'Update datasets' first.".into())),
     };
     let bin = match find_singbox(&ctx, &settings) {
         Some(b) => b,
@@ -362,20 +399,10 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         }
     };
 
-    ctx.tunnel.set_state(|s| {
-        *s = TunnelStatus {
-            state: "starting".into(),
-            profile_id: Some(profile.id.clone()),
-            profile_name: Some(profile.name.clone()),
-            dataset_source: Some(resolved.source.to_string()),
-            mode: Some(settings.mode),
-            proxy_port: (!settings.mode.uses_tun()).then_some(settings.proxy_port),
-            ..Default::default()
-        }
-    });
+    ctx.tunnel.set_state(|s| s.dataset_source = resolved.as_ref().map(|r| r.source.to_string()));
     emit_status(&app, &ctx);
-    log_system(&app, &ctx, format!("Starting tunnel via \"{}\"", profile.name), "info");
-    if resolved.source == "previous" {
+    log_system(&app, &ctx, if direct_only { "Starting direct connection".into() } else { format!("Starting tunnel via \"{}\"", profile.name) }, "info");
+    if resolved.as_ref().is_some_and(|r| r.source == "previous") {
         log_system(&app, &ctx, "Active rule-set is invalid; using the previous known-good rule-set", "info");
     }
 
@@ -411,14 +438,16 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
 
     let config_path = runtime.join(CONFIG_FILE);
     let cache_path = runtime.join("cache.db");
+    let geoip_path = resolved.as_ref().map(|r| path_str(&r.geoip)).unwrap_or_default();
+    let geosite_path = resolved.as_ref().map(|r| path_str(&r.geosite)).unwrap_or_default();
     let (config, trace) = crate::singbox_config::build_config_traced(&GenInput {
         profile: &profile,
         settings: &settings,
         rules: &rules,
         servers: &servers,
         groups: &groups,
-        geoip_path: &path_str(&resolved.geoip),
-        geosite_path: &path_str(&resolved.geosite),
+        geoip_path: &geoip_path,
+        geosite_path: &geosite_path,
         cache_path: &path_str(&cache_path),
         clash_port: port,
         clash_secret: &secret,
@@ -433,6 +462,8 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         return Err(fail(&ctx, &app, e));
     }
 
+    ctx.tunnel.set_state(|s| s.progress_step = 2);
+    emit_status(&app, &ctx);
     write_session(&runtime, None).map_err(|e| fail(&ctx, &app, e))?;
     let mut cmd = Command::new(&bin);
     cmd.arg("run")
@@ -455,6 +486,8 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     if let Some(pid) = child.id() {
         let _ = write_session(&runtime, Some(pid));
     }
+    ctx.tunnel.set_state(|s| s.progress_step = 3);
+    emit_status(&app, &ctx);
     spawn_log_reader(child.stdout.take(), ctx.clone(), app.clone());
     spawn_log_reader(child.stderr.take(), ctx.clone(), app.clone());
 
@@ -464,7 +497,7 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     for _ in 0..60 {
         if let Ok(Some(status)) = child.try_wait() {
             let msg = format!("sing-box exited during startup (code {})", status.code().unwrap_or(-1));
-            ctx.intel.record_event(&profile.id, crate::intel::EventKind::FailedStart);
+            if !direct_only { ctx.intel.record_event(&profile.id, crate::intel::EventKind::FailedStart); }
             teardown(&ctx, false).await;
             return Err(fail(&ctx, &app, msg));
         }
@@ -476,15 +509,17 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
     }
     if !ready {
         let _ = child.start_kill();
-        ctx.intel.record_event(&profile.id, crate::intel::EventKind::FailedStart);
+        if !direct_only { ctx.intel.record_event(&profile.id, crate::intel::EventKind::FailedStart); }
         teardown(&ctx, false).await;
         return Err(fail(&ctx, &app, "sing-box did not become ready within 15 seconds".into()));
     }
 
+    ctx.tunnel.set_state(|s| s.progress_step = 4);
+    emit_status(&app, &ctx);
     *ctx.tunnel.child.lock().await = Some(child);
     *ctx.tunnel.api.lock().unwrap() = Some((port, secret.clone()));
-    ctx.intel.record_event(&profile.id, crate::intel::EventKind::Connected);
-    {
+    if !direct_only { ctx.intel.record_event(&profile.id, crate::intel::EventKind::Connected); }
+    if !direct_only {
         let mut d = ctx.data.lock().unwrap();
         d.recent_servers.retain(|id| id != &profile.id);
         d.recent_servers.insert(0, profile.id.clone());
@@ -496,13 +531,14 @@ pub async fn connect(ctx: Arc<AppCtx>, app: AppHandle) -> Result<TunnelStatus, S
         s.state = "connected".into();
         s.connected_at = Some(now_ms());
         s.error = None;
+        s.failed_step = None;
     });
     emit_status(&app, &ctx);
     if settings.kill_switch && settings.mode.uses_tun() {
         enable_kill_switch_for(&ctx, &app, bin.clone()).await;
     }
     crate::refresh_tray(&app);
-    log_system(&app, &ctx, format!("Tunnel connected via \"{}\"", profile.name), "info");
+    log_system(&app, &ctx, if direct_only { "Direct connection is active".into() } else { format!("Tunnel connected via \"{}\"", profile.name) }, "info");
     if settings.lan_share {
         let port = settings.lan_port;
         match tokio::task::spawn_blocking(move || crate::system::allow_lan_port(port)).await.unwrap_or_else(|e| Err(e.to_string())) {
@@ -815,6 +851,7 @@ async fn monitor_loop(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Strin
                 log_system(&app, &ctx, msg, "error");
                 teardown(&ctx, false).await;
                 emit_status(&app, &ctx);
+                crate::commands::cleanup_removed_profiles(&ctx);
                 crate::refresh_tray(&app);
             }
             break;

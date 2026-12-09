@@ -35,6 +35,7 @@ impl LoneShield {
         let analyzing = self.is_busy("analyze");
         let mut switch_to: Option<String> = None;
         let mut speed: Option<String> = None;
+        let mut open_settings = false;
 
         kit::page(ui, 20.0, |ui| {
             let mut analyze = false;
@@ -245,13 +246,21 @@ impl LoneShield {
             // Automatic optimization
             panel(ui).children(|ui| {
                 card_title(ui, "Automatic optimization", None);
-                let mut on = snap.settings.auto_switch_server;
-                if ui.switch(&mut on, super::i18n::tr("Switch to the recommended server when the current one stops answering")).changed() {
-                    self.update_settings(|s| s.auto_switch_server = on);
-                }
-                hint(ui, "When on: if three test requests in a row (45 seconds) get no answer while connected, LoneShield reconnects through the recommended server, if it has fresh measurements, and notifies you. Nothing else is ever changed automatically. Saved in the active profile.");
+                ui.row().w_fill().gap(12).items_center().children(|ui| {
+                    ui.column().w_fill().gap(4).children(|ui| {
+                        ui.text(if snap.settings.auto_failover { super::i18n::tr("Automatic failover is on") } else { super::i18n::tr("Automatic failover is off") }).font_semibold();
+                        hint(ui, "When enabled in Settings, LoneShield switches to a reachable server after the chosen number of failed checks.");
+                    });
+                    if ui.button(super::i18n::tr("Settings")).icon(IconName::Settings).small().outline().clicked() {
+                        open_settings = true;
+                    }
+                });
             });
         });
+
+        if open_settings {
+            self.page = super::Page::Settings;
+        }
 
         if let Some(id) = switch_to {
             self.switch_server(id);

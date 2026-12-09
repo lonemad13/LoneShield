@@ -231,6 +231,7 @@ pub async fn controller(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Str
                 }
             }
             // Update the shared state, then decide on a copy.
+            let auto_failover = ctx.data.lock().unwrap().settings.auto_failover;
             let decided = {
                 let mut all = ctx.groups.live.lock().unwrap();
                 let Some(live) = all.iter_mut().find(|x| x.tag == g.tag) else { continue };
@@ -275,7 +276,7 @@ pub async fn controller(ctx: Arc<AppCtx>, app: AppHandle, port: u16, secret: Str
                     None
                 } else {
                     live.held = None;
-                    choice.filter(|_| !too_soon).map(|c| (c, live.active.clone(), live.name.clone()))
+                    choice.filter(|_| auto_failover && !too_soon).map(|c| (c, live.active.clone(), live.name.clone()))
                 }
             };
             let Some(((to, reason), from, name)) = decided else { continue };

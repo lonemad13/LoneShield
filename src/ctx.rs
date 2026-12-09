@@ -191,17 +191,20 @@ async fn dataset_auto_update(ctx: Arc<AppCtx>, app: AppHandle) {
     }
 }
 
-const SUBSCRIPTION_INTERVAL: Duration = Duration::from_secs(60 * 60);
-const SUBSCRIPTION_MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
-
-/// Refreshes subscriptions older than six hours, checked hourly.
+/// Refreshes subscriptions at the cadence selected in Settings, checking once a minute.
 async fn subscription_auto_refresh(ctx: Arc<AppCtx>, app: AppHandle) {
     loop {
+        let now = model::now_ms();
         let due: Vec<String> = {
             let d = ctx.data.lock().unwrap();
             d.subscriptions
                 .iter()
-                .filter(|s| model::now_ms().saturating_sub(s.last_updated.unwrap_or(0)) > SUBSCRIPTION_MAX_AGE_MS)
+                .filter(|s| {
+                    if !s.auto_update { return false; }
+                    let Some(interval_ms) = d.settings.subscription_refresh_interval.seconds().map(|s| s.saturating_mul(1000)) else { return false };
+                    let ready = s.retry_after.map(|at| now >= at).unwrap_or(true);
+                    ready && now.saturating_sub(s.last_updated.unwrap_or(0)) >= interval_ms
+                })
                 .map(|s| s.id.clone())
                 .collect()
         };
@@ -211,7 +214,7 @@ async fn subscription_auto_refresh(ctx: Arc<AppCtx>, app: AppHandle) {
             }
             let _ = app.emit("profiles-changed", ());
         }
-        tokio::time::sleep(SUBSCRIPTION_INTERVAL).await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
     }
 }
 

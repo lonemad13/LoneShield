@@ -80,6 +80,7 @@ pub enum Page {
     Dashboard,
     Profiles,
     Servers,
+    Add,
     Groups,
     Intelligence,
     Sharing,
@@ -105,6 +106,7 @@ pub enum Page {
 /// Result of a background operation, delivered to `update`.
 pub enum Done {
     Toast(String),
+    Added(String),
     Silent,
     Latencies(Vec<LatencyResult>),
     Latency(String, Result<u64, String>),
@@ -135,12 +137,14 @@ pub enum Done {
 
 pub struct OpResult {
     key: String,
+    generation: u64,
     outcome: Result<Done, String>,
 }
 
 /// Everything a page needs, read once per frame from the shared context.
 pub struct Snap {
     pub profiles: Vec<Profile>,
+    pub removed_profiles: Vec<String>,
     pub subscriptions: Vec<Subscription>,
     pub rules: Vec<CustomRule>,
     pub settings: Settings,
@@ -162,7 +166,7 @@ pub struct Snap {
 
 impl Snap {
     pub fn running(&self) -> bool {
-        self.tunnel.state == "connected" || self.tunnel.state == "starting"
+        matches!(self.tunnel.state.as_str(), "connected" | "starting" | "reconnecting")
     }
 
     pub fn active_usage_profile(&self) -> Option<&UsageProfile> {
@@ -209,6 +213,7 @@ fn snapshot(ctx: &AppCtx, cache: &mut Option<SlowState>) -> Snap {
     let settings = d.settings.clone();
     let snap = Snap {
         profiles: d.profiles.clone(),
+            removed_profiles: d.removed_profiles.clone(),
         subscriptions: d.subscriptions.clone(),
         rules: d.rules.clone(),
         active: d.active_profile_id.clone(),
@@ -266,14 +271,24 @@ pub struct LoneShield {
     results_tx: Sender<OpResult>,
     results_rx: Receiver<OpResult>,
     pub(crate) busy: HashSet<String>,
+    tasks: HashMap<String, tokio::task::JoinHandle<()>>,
+    operation_generation: HashMap<String, u64>,
     pub(crate) toasts: Vec<(String, ToastKind)>,
 
     // Navigation and page state (CPUI: the app owns all of it).
     pub(crate) page: Page,
     pub(crate) import_text: String,
     pub(crate) import_errors: Vec<String>,
+    pub(crate) add_input: String,
+    pub(crate) add_sub_name: String,
+    pub(crate) add_success: Option<String>,
+    pub(crate) add_auto_update: bool,
     pub(crate) sub_name: String,
     pub(crate) sub_url: String,
+    pub(crate) subscription_rename_id: Option<String>,
+    pub(crate) subscription_rename_name: String,
+    pub(crate) server_search: String,
+    pub(crate) removed_warning_dismissed: bool,
     pub(crate) latency: HashMap<String, Result<u64, String>>,
     pub(crate) public_ip: Option<(Option<u64>, String)>,
     pub(crate) edit: Option<Profile>,
@@ -378,12 +393,22 @@ impl LoneShield {
             results_tx,
             results_rx,
             busy: HashSet::new(),
+            tasks: HashMap::new(),
+            operation_generation: HashMap::new(),
             toasts: Vec::new(),
             page: Page::Dashboard,
             import_text: String::new(),
             import_errors: Vec::new(),
+            add_input: String::new(),
+            add_sub_name: String::new(),
+            add_success: None,
+            add_auto_update: true,
             sub_name: String::new(),
             sub_url: String::new(),
+            subscription_rename_id: None,
+            subscription_rename_name: String::new(),
+            server_search: String::new(),
+            removed_warning_dismissed: false,
             latency: HashMap::new(),
             public_ip: None,
             edit: None,
@@ -446,14 +471,28 @@ impl LoneShield {
         F: Future<Output = Result<Done, String>> + Send + 'static,
     {
         self.busy.insert(key.to_string());
+        let task_key = key.to_string();
+        let generation = self.operation_generation.entry(task_key.clone()).or_default();
+        *generation = generation.wrapping_add(1);
+        let generation = *generation;
         let tx = self.results_tx.clone();
         let bus = self.bus.clone();
-        let key = key.to_string();
-        self.rt.spawn(async move {
+        let result_key = task_key.clone();
+        let handle = self.rt.spawn(async move {
             let outcome = fut.await;
-            let _ = tx.send(OpResult { key, outcome });
+            let _ = tx.send(OpResult { key: result_key, generation, outcome });
             bus.wake();
         });
+        self.tasks.insert(task_key, handle);
+    }
+
+    pub(crate) fn cancel(&mut self, key: &str) {
+        if let Some(task) = self.tasks.remove(key) {
+            task.abort();
+        }
+        self.busy.remove(key);
+        let generation = self.operation_generation.entry(key.to_string()).or_default();
+        *generation = generation.wrapping_add(1);
     }
 
     /// Runs a quick operation to completion on this thread and reports an error as a toast.
@@ -553,6 +592,10 @@ impl LoneShield {
 
     fn drain_results(&mut self) {
         while let Ok(r) = self.results_rx.try_recv() {
+            if self.operation_generation.get(&r.key).copied() != Some(r.generation) {
+                continue;
+            }
+            self.tasks.remove(&r.key);
             self.busy.remove(&r.key);
             // Files may have changed (rule-set, sing-box, firewall state).
             self.slow = None;
@@ -564,6 +607,12 @@ impl LoneShield {
                 Err(e) => self.toast_err(e),
                 Ok(Done::Silent) => {}
                 Ok(Done::Toast(t)) => self.toast_ok(t),
+                Ok(Done::Added(message)) => {
+                    self.add_success = Some(message);
+                    self.add_input.clear();
+                    self.add_sub_name.clear();
+                    self.page = Page::Add;
+                }
                 Ok(Done::Latencies(list)) => {
                     for item in list {
                         let value = match (item.latency_ms, item.error) {
@@ -784,6 +833,11 @@ fn load_demo(app: &mut LoneShield) {
             last_updated: Some(now - 2 * 3600 * 1000),
             profile_count: 3,
             last_error: None,
+            upload: Some(5_400_000_000),
+            download: Some(27_000_000_000),
+            total: Some(50_000_000_000),
+            expire: Some(now / 1000 + 12 * 24 * 60 * 60),
+            ..Default::default()
         }];
         d.rules = vec![
             CustomRule { id: "r1".into(), kind: RuleKind::DomainSuffix, value: "aparat.com".into(), action: RouteAction::Direct, enabled: true, program: None, via: None },
@@ -1026,6 +1080,7 @@ pub fn screenshots(mut app: LoneShield, dir: &std::path::Path, demo: bool) -> Re
         (Page::Dashboard, "dashboard"),
         (Page::Profiles, "profiles"),
         (Page::Servers, "servers"),
+        (Page::Add, "add"),
         (Page::Groups, "groups"),
         (Page::Packs, "packs"),
         (Page::Simulator, "simulator"),
@@ -1173,6 +1228,7 @@ impl LoneShield {
             Page::Dashboard => self.dashboard(ui, snap),
             Page::Profiles => self.profiles_page(ui, snap),
             Page::Servers => self.servers(ui, snap),
+            Page::Add => self.add_page(ui, snap),
             Page::Groups => self.groups_page(ui, snap),
             Page::Intelligence => self.intel_page(ui, snap),
             Page::Sharing => self.sharing_page(ui, snap),
@@ -1269,8 +1325,12 @@ impl App for LoneShield {
     }
 
     fn close_requested(&mut self, _window: Window) -> bool {
-        // Closing the window keeps LoneShield running in the tray; Quit is in the tray menu.
-        true
+        let keep_in_tray = self.ctx.data.lock().unwrap().settings.minimize_to_tray;
+        if !keep_in_tray {
+            self.request_quit();
+        }
+        // Closing the window keeps LoneShield running in the tray when enabled.
+        keep_in_tray
     }
 
     fn update(&mut self, app: &mut AppControl<'_>) {

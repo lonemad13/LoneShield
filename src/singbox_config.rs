@@ -5,7 +5,7 @@
 //!   sniff → hijack DNS → private IPs → [user rules if BeforeIran] → Iranian domains →
 //!   Iranian IPs → [user rules if AfterIran] → final = proxy
 
-use crate::model::{CustomRule, DnsProxyType, GroupStrategy, Mode, Profile, Protocol, RouteAction, RuleKind, RulePriority, ServerGroup, Settings, Tls, Transport, Via};
+use crate::model::{CustomRule, DnsProxyType, GroupStrategy, Mode, Profile, Protocol, RouteAction, RoutingMode, RuleKind, RulePriority, ServerGroup, Settings, Tls, Transport, Via};
 use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
@@ -107,7 +107,9 @@ struct Targets {
 impl Targets {
     fn new(i: &GenInput) -> Targets {
         let mut t = Targets { outbounds: Vec::new(), trace_servers: HashMap::new(), groups: Vec::new(), warnings: Vec::new(), hosts: Vec::new() };
-        t.trace_servers.insert(PROXY_TAG.to_string(), i.profile.id.clone());
+        if i.settings.routing_mode != RoutingMode::Direct {
+            t.trace_servers.insert(PROXY_TAG.to_string(), i.profile.id.clone());
+        }
         t
     }
 
@@ -180,8 +182,10 @@ impl Targets {
 
 /// The configuration and how it was made (see [`Trace`]).
 pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
-    i.profile.validate()?;
     let s = i.settings;
+    if s.routing_mode != RoutingMode::Direct {
+        i.profile.validate()?;
+    }
     validate_settings(s)?;
     if !matches!(s.log_level.as_str(), "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "panic") {
         return Err("Invalid log level".into());
@@ -190,12 +194,16 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
     // Outbounds of the servers and groups the rules use.
     let mut targets = Targets::new(i);
     let enabled: Vec<(usize, &CustomRule)> = i.rules.iter().enumerate().filter(|(_, r)| r.enabled).collect();
-    let rule_tags: Vec<String> = enabled.iter().map(|(_, r)| targets.for_rule(i, r)).collect();
+    let rule_tags: Vec<String> = match s.routing_mode {
+        RoutingMode::Direct => vec![DIRECT_TAG.to_string(); enabled.len()],
+        RoutingMode::ViaServer => vec![PROXY_TAG.to_string(); enabled.len()],
+        RoutingMode::Smart => enabled.iter().map(|(_, r)| targets.for_rule(i, r)).collect(),
+    };
 
     let mut dns_rules = Vec::new();
     // Proxy servers' own hostnames must be resolved directly, otherwise resolving a tunnel
     // endpoint would itself go through the tunnel.
-    let mut hosts: Vec<String> = std::iter::once(i.profile.server.clone()).chain(targets.hosts.iter().cloned()).filter(|h| h.parse::<IpAddr>().is_err()).map(|h| h.to_lowercase()).collect();
+    let mut hosts: Vec<String> = std::iter::once(i.profile.server.clone()).chain(targets.hosts.iter().cloned()).filter(|h| !h.is_empty() && h.parse::<IpAddr>().is_err()).map(|h| h.to_lowercase()).collect();
     hosts.sort();
     hosts.dedup();
     if !hosts.is_empty() {
@@ -205,35 +213,39 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
             "server": DNS_DIRECT
         }));
     }
-    dns_rules.push(json!({
-        "rule_set": [RULESET_GEOSITE_IR],
-        "action": "route",
-        "server": DNS_DIRECT
-    }));
+    if s.routing_mode == RoutingMode::Smart {
+        dns_rules.push(json!({
+            "rule_set": [RULESET_GEOSITE_IR],
+            "action": "route",
+            "server": DNS_DIRECT
+        }));
+    }
     // Every .ir name, and the user's own "direct" sites, resolve directly too: they must keep
     // working when the proxy is slow or down, and Iranian CDNs answer with Iranian edges.
     let mut direct_domains: Vec<String> = Vec::new();
-    let mut direct_suffixes: Vec<String> = vec!["ir".to_string()];
-    for r in i.rules.iter().filter(|r| r.enabled && r.action == RouteAction::Direct && r.program.is_none()) {
+    let mut direct_suffixes: Vec<String> = if s.routing_mode == RoutingMode::Smart { vec!["ir".to_string()] } else { Vec::new() };
+    for r in i.rules.iter().filter(|r| s.routing_mode == RoutingMode::Smart && r.enabled && r.action == RouteAction::Direct && r.program.is_none()) {
         match r.kind {
             RuleKind::Domain => direct_domains.push(r.value.trim().to_lowercase()),
             RuleKind::DomainSuffix => direct_suffixes.push(r.value.trim().trim_start_matches('.').to_lowercase()),
             _ => {}
         }
     }
+    direct_suffixes.sort();
     direct_suffixes.dedup();
-    let mut names = json!({ "domain_suffix": direct_suffixes, "action": "route", "server": DNS_DIRECT });
-    if !direct_domains.is_empty() {
-        names["domain"] = json!(direct_domains);
+    if !direct_suffixes.is_empty() || !direct_domains.is_empty() {
+        let mut names = json!({ "action": "route", "server": DNS_DIRECT });
+        if !direct_suffixes.is_empty() {
+            names["domain_suffix"] = json!(direct_suffixes);
+        }
+        if !direct_domains.is_empty() {
+            names["domain"] = json!(direct_domains);
+        }
+        dns_rules.push(names);
     }
-    dns_rules.push(names);
-    // Any other name: ask the direct resolver first for its IPv4 address and keep the answer
-    // when it points into Iran (Iranian services on .com and the like); otherwise ask through
-    // the proxy. The filter's IPv4 answer (10.10.34.x) is private, so it never matches geoip-ir.
-    // AAAA is never tried directly: the filter answers blocked names with
-    // 2001:4188:2:600:10:10:34:x, which is Iranian address space and would be kept.
-    // Private DNS: names not known to be Iranian never reach the direct (ISP) resolver.
-    if !s.dns_private {
+    // Smart routing checks direct A answers for Iranian destinations. Other names stay on the
+    // proxy resolver; Private DNS skips this ISP-side check entirely.
+    if s.routing_mode == RoutingMode::Smart && !s.dns_private {
         dns_rules.push(json!({ "query_type": ["A"], "action": "evaluate", "server": DNS_DIRECT }));
         dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
     }
@@ -242,7 +254,7 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
     let dns = json!({
         "servers": dns_servers(s),
         "rules": dns_rules,
-        "final": DNS_PROXY,
+        "final": if s.routing_mode == RoutingMode::Direct { DNS_DIRECT } else { DNS_PROXY },
         "strategy": if ipv6 { "prefer_ipv4" } else { "ipv4_only" }
     });
 
@@ -261,13 +273,13 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
         "stack": "mixed"
     });
 
-    let iran_rules = vec![
+    let iran_rules = if s.routing_mode == RoutingMode::Smart { vec![
         // Every .ir name goes direct even when the rule-set does not list it: Iranian sites often
         // refuse visitors from foreign addresses, so sending one through the proxy breaks it.
         (json!({ "domain_suffix": ["ir"], "outbound": DIRECT_TAG }), RuleSource::IranSuffix),
         (json!({ "rule_set": [RULESET_GEOSITE_IR], "outbound": DIRECT_TAG }), RuleSource::IranDomains),
         (json!({ "rule_set": [RULESET_GEOIP_IR], "outbound": DIRECT_TAG }), RuleSource::IranIps),
-    ];
+    ] } else { Vec::new() };
     let custom_rules: Vec<(Value, RuleSource)> = enabled
         .iter()
         .zip(&rule_tags)
@@ -300,7 +312,7 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
     }
     let (route_rules, sources): (Vec<Value>, Vec<RuleSource>) = route_rules.into_iter().unzip();
 
-    let mut outbounds = vec![proxy_outbound(i.profile)];
+    let mut outbounds = if s.routing_mode == RoutingMode::Direct { Vec::new() } else { vec![proxy_outbound(i.profile)] };
     outbounds.extend(targets.outbounds.iter().cloned());
     for g in &targets.groups {
         // A selector: LoneShield's group controller picks the member (failover, automatic or fixed)
@@ -316,17 +328,19 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
     }
     outbounds.push(json!({ "type": "direct", "tag": DIRECT_TAG }));
 
-    let route = json!({
+    let mut route = json!({
         "auto_detect_interface": true,
         "find_process": true,
         "default_domain_resolver": DNS_DIRECT,
-        "rule_set": [
+        "rules": route_rules,
+        "final": if s.routing_mode == RoutingMode::Direct { DIRECT_TAG } else { PROXY_TAG }
+    });
+    if s.routing_mode == RoutingMode::Smart {
+        route["rule_set"] = json!([
             { "type": "local", "tag": RULESET_GEOIP_IR, "format": "binary", "path": i.geoip_path },
             { "type": "local", "tag": RULESET_GEOSITE_IR, "format": "binary", "path": i.geosite_path }
-        ],
-        "rules": route_rules,
-        "final": PROXY_TAG
-    });
+        ]);
+    }
 
     let config = json!({
         "log": { "level": s.log_level, "timestamp": true },
@@ -433,6 +447,12 @@ fn direct_dns_ip(v: &str) -> &str {
 
 fn dns_servers(s: &Settings) -> Value {
     let proxy = match s.proxy_dns_type {
+        DnsProxyType::Udp if s.routing_mode == RoutingMode::Direct => json!({
+            "type": "udp", "tag": DNS_PROXY, "server": s.proxy_dns
+        }),
+        DnsProxyType::Tls if s.routing_mode == RoutingMode::Direct => json!({
+            "type": "tls", "tag": DNS_PROXY, "server": s.proxy_dns, "server_port": 853
+        }),
         DnsProxyType::Udp => json!({
             "type": "udp", "tag": DNS_PROXY, "server": s.proxy_dns, "detour": PROXY_TAG
         }),
@@ -571,7 +591,7 @@ fn transport_json(t: &Transport) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{new_id, Protocol, Settings, Transport};
+    use crate::model::{new_id, Protocol, RoutingMode, Settings, Transport};
 
     fn sample_profile(server: &str) -> Profile {
         Profile {
@@ -649,6 +669,44 @@ mod tests {
         let custom = r.iter().position(|x| x.get("domain").is_some()).unwrap();
         let geosite = r.iter().position(|x| x.get("rule_set").is_some()).unwrap();
         assert!(custom < geosite);
+    }
+
+    #[test]
+    fn routing_modes_change_the_generated_config() {
+        let p = sample_profile("example.com");
+        let direct_rule = vec![rule(RuleKind::Domain, "private.example", RouteAction::Direct)];
+
+        let smart = gen(&p, &Settings::default(), &direct_rule);
+        assert_eq!(smart["route"]["final"], PROXY_TAG);
+        assert!(smart["route"]["rule_set"].as_array().is_some_and(|sets| !sets.is_empty()));
+        assert!(smart["route"]["rules"].as_array().unwrap().iter().any(|r| r["domain"][0] == "private.example" && r["outbound"] == DIRECT_TAG));
+
+        let mut via = Settings::default();
+        via.routing_mode = RoutingMode::ViaServer;
+        let via = gen(&p, &via, &direct_rule);
+        assert_eq!(via["route"]["final"], PROXY_TAG);
+        assert!(via["route"].get("rule_set").is_none());
+        assert!(via["route"]["rules"].as_array().unwrap().iter().any(|r| r["domain"][0] == "private.example" && r["outbound"] == PROXY_TAG));
+
+        let mut direct = Settings::default();
+        direct.routing_mode = RoutingMode::Direct;
+        let direct = gen(&p, &direct, &[]);
+        assert_eq!(direct["route"]["final"], DIRECT_TAG);
+        assert!(direct["route"].get("rule_set").is_none());
+        assert_eq!(direct["dns"]["final"], DNS_DIRECT);
+    }
+
+    #[test]
+    fn direct_mode_builds_without_a_server_profile() {
+        let mut p = sample_profile("example.com");
+        p.server.clear();
+        let mut settings = Settings::default();
+        settings.routing_mode = RoutingMode::Direct;
+        let cfg = gen(&p, &settings, &[]);
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        assert_eq!(outbounds.len(), 1);
+        assert_eq!(outbounds[0]["tag"], DIRECT_TAG);
+        assert_eq!(cfg["route"]["final"], DIRECT_TAG);
     }
 
     #[test]

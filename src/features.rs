@@ -324,11 +324,22 @@ pub async fn switch_server(ctx: Ctx<'_>, app: AppHandle, id: String) -> Result<S
     let name = ctx.data.lock().unwrap().profiles.iter().find(|p| p.id == id).map(|p| p.name.clone()).ok_or("Server not found")?;
     let was = running(ctx);
     if was {
+        ctx.tunnel.set_state(|s| {
+            s.state = "reconnecting".into();
+            s.error = None;
+        });
+        let _ = crate::shim::Emitter::emit(&app, "tunnel-status", ctx.tunnel.snapshot());
         commands::disconnect(ctx, app.clone()).await?;
     }
-    commands::set_active_profile(ctx, Some(id)).await?;
+    commands::set_active_profile(ctx, Some(id.clone())).await?;
     let _ = crate::shim::Emitter::emit(&app, "profiles-changed", ());
     if was {
+        ctx.tunnel.set_state(|s| {
+            s.state = "reconnecting".into();
+            s.profile_id = Some(id.clone());
+            s.profile_name = Some(name.clone());
+        });
+        let _ = crate::shim::Emitter::emit(&app, "tunnel-status", ctx.tunnel.snapshot());
         commands::connect(ctx, app).await.map_err(|e| format!("Switched to {name}, but connecting failed: {e}"))?;
         notify::event(ctx, Kind::ServerChanged, "Server changed", format!("Now connected through {name}"));
         Ok(format!("Connected through {name}"))

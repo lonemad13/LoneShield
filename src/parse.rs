@@ -524,8 +524,34 @@ fn b64_string(s: &str) -> Result<String, String> {
     String::from_utf8(b64_decode(s)?).map_err(|_| "Decoded data is not UTF-8".to_string())
 }
 
+/// A subscription body plus optional quota metadata sent by common providers.
+#[derive(Debug, Default)]
+pub struct FetchedSubscription {
+    pub body: String,
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expire: Option<u64>,
+}
+
+fn parse_subscription_userinfo(value: &str) -> FetchedSubscription {
+    let mut usage = FetchedSubscription::default();
+    for pair in value.split(';') {
+        let Some((key, raw)) = pair.trim().split_once('=') else { continue };
+        let Ok(value) = raw.trim().parse::<u64>() else { continue };
+        match key.trim().to_ascii_lowercase().as_str() {
+            "upload" => usage.upload = Some(value),
+            "download" => usage.download = Some(value),
+            "total" => usage.total = Some(value),
+            "expire" => usage.expire = Some(value),
+            _ => {}
+        }
+    }
+    usage
+}
+
 /// Downloads a subscription body. Only http(s) URLs are accepted, and the size is capped.
-pub async fn fetch_subscription(client: &reqwest::Client, url: &str) -> Result<String, String> {
+pub async fn fetch_subscription(client: &reqwest::Client, url: &str) -> Result<FetchedSubscription, String> {
     let parsed = Url::parse(url.trim()).map_err(|_| "Subscription URL is not valid".to_string())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
         return Err("Subscription URL must be http or https".into());
@@ -544,11 +570,13 @@ pub async fn fetch_subscription(client: &reqwest::Client, url: &str) -> Result<S
             return Err("Subscription is larger than 5 MB".into());
         }
     }
+    let mut usage = resp.headers().get("subscription-userinfo").and_then(|v| v.to_str().ok()).map(parse_subscription_userinfo).unwrap_or_default();
     let bytes = resp.bytes().await.map_err(|e| format!("Download failed: {}", e.without_url()))?;
     if bytes.len() as u64 > MAX_SUBSCRIPTION_BYTES {
         return Err("Subscription is larger than 5 MB".into());
     }
-    String::from_utf8(bytes.to_vec()).map_err(|_| "Subscription is not UTF-8 text".to_string())
+    usage.body = String::from_utf8(bytes.to_vec()).map_err(|_| "Subscription is not UTF-8 text".to_string())?;
+    Ok(usage)
 }
 
 #[cfg(test)]
@@ -556,6 +584,12 @@ mod tests {
     use super::*;
 
     const UUID: &str = "11111111-2222-3333-4444-555555555555";
+
+    #[test]
+    fn subscription_userinfo_is_parsed_and_ignores_unknown_fields() {
+        let usage = parse_subscription_userinfo("upload=10; download=20; total=100; expire=1900000000; foo=bar");
+        assert_eq!((usage.upload, usage.download, usage.total, usage.expire), (Some(10), Some(20), Some(100), Some(1_900_000_000)));
+    }
 
     #[test]
     fn vless_ws_tls() {

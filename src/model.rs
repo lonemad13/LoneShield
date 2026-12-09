@@ -385,6 +385,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_failed_checks() -> u32 {
+    3
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum RulePriority {
@@ -423,6 +427,59 @@ pub enum InterfaceMode {
     Advanced,
 }
 
+/// How destinations are routed when a tunnel is active.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingMode {
+    /// Iranian destinations direct; other destinations use the selected server.
+    #[default]
+    Smart,
+    /// All public destinations use the selected server.
+    ViaServer,
+    /// No destinations use the proxy server.
+    Direct,
+}
+
+/// How often subscriptions are refreshed while LoneShield is running.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SubscriptionInterval {
+    ThirtyMinutes,
+    OneHour,
+    ThreeHours,
+    #[default]
+    SixHours,
+    TwelveHours,
+    TwentyFourHours,
+    Off,
+}
+
+impl SubscriptionInterval {
+    pub fn seconds(self) -> Option<u64> {
+        match self {
+            SubscriptionInterval::ThirtyMinutes => Some(30 * 60),
+            SubscriptionInterval::OneHour => Some(60 * 60),
+            SubscriptionInterval::ThreeHours => Some(3 * 60 * 60),
+            SubscriptionInterval::SixHours => Some(6 * 60 * 60),
+            SubscriptionInterval::TwelveHours => Some(12 * 60 * 60),
+            SubscriptionInterval::TwentyFourHours => Some(24 * 60 * 60),
+            SubscriptionInterval::Off => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SubscriptionInterval::ThirtyMinutes => "30 minutes",
+            SubscriptionInterval::OneHour => "1 hour",
+            SubscriptionInterval::ThreeHours => "3 hours",
+            SubscriptionInterval::SixHours => "6 hours",
+            SubscriptionInterval::TwelveHours => "12 hours",
+            SubscriptionInterval::TwentyFourHours => "24 hours",
+            SubscriptionInterval::Off => "Off",
+        }
+    }
+}
+
 /// Normalises a program name such as "Game.exe" or a full path to "game.exe".
 pub fn program_name(input: &str) -> Result<String, String> {
     let name = input.trim().rsplit(['\\', '/']).next().unwrap_or("").trim().to_ascii_lowercase();
@@ -454,6 +511,9 @@ pub struct Settings {
     /// Interface density. Old settings files start in the simpler view.
     #[serde(default)]
     pub interface_mode: InterfaceMode,
+    /// How destinations use the proxy server.
+    #[serde(default)]
+    pub routing_mode: RoutingMode,
     /// Absolute path to sing-box.exe. Empty means the app-data default location.
     #[serde(default)]
     pub singbox_path: String,
@@ -480,6 +540,9 @@ pub struct Settings {
     /// Automatically switch to the fastest reachable profile when the active relay fails.
     #[serde(default = "default_true")]
     pub auto_failover: bool,
+    /// Consecutive failed relay checks before automatic failover.
+    #[serde(default = "default_failed_checks")]
+    pub failed_checks_before_switching: u32,
     /// How traffic is captured: system-wide TUN (VPN, Gaming) or a local proxy only.
     pub mode: Mode,
     /// Gaming mode: programs (exe names) that bypass LoneShield completely.
@@ -488,6 +551,12 @@ pub struct Settings {
     pub proxy_port: u16,
     /// Download and install new releases at startup (only while disconnected).
     pub auto_update: bool,
+    /// Subscription refresh cadence; `Off` disables scheduled refreshes.
+    #[serde(default)]
+    pub subscription_refresh_interval: SubscriptionInterval,
+    /// Keep the app running in the system tray when its window is closed.
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
     /// Global keyboard shortcuts (work while LoneShield is in the background).
     pub hotkeys: Vec<Hotkey>,
     /// Actions offered in the Quick Actions palette and the tray menu.
@@ -638,6 +707,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             interface_mode: InterfaceMode::Simple,
+            routing_mode: RoutingMode::Smart,
             singbox_path: String::new(),
             direct_dns: AUTO_DNS.into(),
             proxy_dns: "1.1.1.1".into(),
@@ -653,10 +723,13 @@ impl Default for Settings {
             autostart: false,
             language: "en".into(),
             auto_failover: true,
+            failed_checks_before_switching: 3,
             mode: Mode::Vpn,
             games: Vec::new(),
             proxy_port: 10808,
             auto_update: false,
+            subscription_refresh_interval: SubscriptionInterval::SixHours,
+            minimize_to_tray: true,
             hotkeys: default_hotkeys(),
             bubble: false,
             bubble_opacity: 45,
@@ -781,11 +854,15 @@ fn default_mtu() -> u32 {
     9000
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Subscription {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub auto_name: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
     pub url: String,
     #[serde(default)]
     pub last_updated: Option<u64>,
@@ -793,6 +870,21 @@ pub struct Subscription {
     pub profile_count: usize,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Usage and expiry parsed from `subscription-userinfo`.
+    #[serde(default)]
+    pub upload: Option<u64>,
+    #[serde(default)]
+    pub download: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    /// Unix time in seconds, as supplied by the provider.
+    #[serde(default)]
+    pub expire: Option<u64>,
+    /// Failed refresh attempts, used to back off without repeatedly hitting dead URLs.
+    #[serde(default)]
+    pub failed_updates: u32,
+    #[serde(default)]
+    pub retry_after: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -802,6 +894,9 @@ pub struct Persisted {
     pub profiles: Vec<Profile>,
     #[serde(default)]
     pub subscriptions: Vec<Subscription>,
+    /// Subscription profiles removed by a provider but retained until the active tunnel stops.
+    #[serde(default)]
+    pub removed_profiles: Vec<String>,
     #[serde(default)]
     pub rules: Vec<CustomRule>,
     #[serde(default)]

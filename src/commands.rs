@@ -37,6 +37,14 @@ pub struct Snapshot {
 #[serde(rename_all = "camelCase")]
 pub struct ImportSummary {
     pub added: usize,
+    #[serde(default)]
+    pub removed: usize,
+    #[serde(default)]
+    pub unchanged: usize,
+    #[serde(default)]
+    pub active_removed: bool,
+    #[serde(default)]
+    pub active_switched_to: Option<String>,
     pub errors: Vec<String>,
 }
 
@@ -51,6 +59,10 @@ pub struct LatencyResult {
 fn summarize(report: &ImportReport) -> ImportSummary {
     ImportSummary {
         added: report.profiles.len(),
+        removed: 0,
+        unchanged: 0,
+        active_removed: false,
+        active_switched_to: None,
         errors: report.errors.clone(),
     }
 }
@@ -106,22 +118,30 @@ pub async fn import_profiles(ctx: Ctx<'_>, text: String) -> Result<ImportSummary
     Ok(summary)
 }
 
-pub async fn add_subscription(ctx: Ctx<'_>, name: String, url: String) -> Result<ImportSummary, String> {
+pub async fn add_subscription(ctx: Ctx<'_>, name: String, url: String, auto_update: bool) -> Result<ImportSummary, String> {
     let ctx = ctx.clone();
     let name = name.trim().to_string();
-    if name.is_empty() {
-        return Err("Subscription name is required".into());
-    }
+    let (name, auto_name) = {
+        let d = ctx.data.lock().unwrap();
+        if d.subscriptions.iter().any(|s| s.url.trim().eq_ignore_ascii_case(url.trim())) {
+            return Err("This subscription has already been added".into());
+        }
+        if name.is_empty() {
+            let n = d.subscriptions.len() + 1;
+            let label = if d.settings.language == "fa" { format!("اشتراک {}", persian_digits(n)) } else { format!("Subscription {n}") };
+            (label, true)
+        } else { (name, false) }
+    };
     let sub_id = new_id();
     let body = parse::fetch_subscription(&ctx.http, &url).await;
-    let (profiles, summary, last_error) = match body {
-        Ok(text) => {
-            let report = parse::parse_import_text(&text, Some(&sub_id));
+    let (profiles, summary, last_error, usage) = match body {
+        Ok(fetched) => {
+            let report = parse::parse_import_text(&fetched.body, Some(&sub_id));
             let s = summarize(&report);
             let err = if report.profiles.is_empty() { Some("No supported configuration in subscription".to_string()) } else { None };
-            (report.profiles, s, err)
+            (report.profiles, s, err, Some(fetched))
         }
-        Err(e) => (Vec::new(), ImportSummary { added: 0, errors: vec![e.clone()] }, Some(e)),
+        Err(e) => (Vec::new(), ImportSummary { added: 0, removed: 0, unchanged: 0, active_removed: false, active_switched_to: None, errors: vec![e.clone()] }, Some(e), None),
     };
     if profiles.is_empty() {
         // Nothing usable: report the error and do not create a subscription record.
@@ -129,13 +149,21 @@ pub async fn add_subscription(ctx: Ctx<'_>, name: String, url: String) -> Result
     }
     {
         let mut d = ctx.data.lock().unwrap();
+        let usage = usage.unwrap_or_default();
         d.subscriptions.push(Subscription {
             id: sub_id.clone(),
             name,
+            auto_name,
+            auto_update,
             url: url.trim().to_string(),
             last_updated: Some(now_ms()),
             profile_count: profiles.len(),
             last_error,
+            upload: usage.upload,
+            download: usage.download,
+            total: usage.total,
+            expire: usage.expire,
+            ..Default::default()
         });
         if d.active_profile_id.is_none() {
             d.active_profile_id = profiles.first().map(|p| p.id.clone());
@@ -144,6 +172,29 @@ pub async fn add_subscription(ctx: Ctx<'_>, name: String, url: String) -> Result
     }
     ctx.save().map_err(save_err)?;
     Ok(summary)
+}
+
+fn persian_digits(value: usize) -> String {
+    value.to_string().chars().map(|c| match c { '0' => '۰', '1' => '۱', '2' => '۲', '3' => '۳', '4' => '۴', '5' => '۵', '6' => '۶', '7' => '۷', '8' => '۸', '9' => '۹', _ => c }).collect()
+}
+
+pub async fn import_new_profiles(ctx: Ctx<'_>, text: String) -> Result<(ImportSummary, usize), String> {
+    let ctx = ctx.clone();
+    let report = parse::parse_import_text(&text, None);
+    let existing: std::collections::HashSet<String> = ctx.data.lock().unwrap().profiles.iter().map(profile_identity).collect();
+    let mut seen = std::collections::HashSet::new();
+    let parsed_count = report.profiles.len();
+    let mut profiles = report.profiles.into_iter().filter(|p| !existing.contains(&profile_identity(p)) && seen.insert(profile_identity(p))).collect::<Vec<_>>();
+    let skipped = parsed_count.saturating_sub(profiles.len());
+    if profiles.is_empty() { return Err("All links already added".into()); }
+    let summary = ImportSummary { added: profiles.len(), removed: 0, unchanged: 0, active_removed: false, active_switched_to: None, errors: report.errors };
+    {
+        let mut d = ctx.data.lock().unwrap();
+        if d.active_profile_id.is_none() { d.active_profile_id = profiles.first().map(|p| p.id.clone()); }
+        d.profiles.append(&mut profiles);
+    }
+    ctx.save().map_err(save_err)?;
+    Ok((summary, skipped))
 }
 
 /// Re-downloads a subscription. The old profiles are replaced only when the new download parses
@@ -165,53 +216,164 @@ pub async fn refresh_subscription_inner(ctx: &Arc<AppCtx>, id: String) -> Result
     };
     let fetched = parse::fetch_subscription(&ctx.http, &url).await;
     let mut d = ctx.data.lock().unwrap();
-    let summary = match fetched {
-        Ok(text) => {
-            let report = parse::parse_import_text(&text, Some(&id));
+    let mut summary = match fetched {
+        Ok(fetched) => {
+            let mut report = parse::parse_import_text(&fetched.body, Some(&id));
             if report.profiles.is_empty() {
                 let msg = "Subscription contained no supported configuration; kept existing profiles".to_string();
                 set_sub_error(&mut d, &id, Some(msg.clone()));
-                ImportSummary { added: 0, errors: vec![msg] }
+                ImportSummary { added: 0, removed: 0, unchanged: 0, active_removed: false, active_switched_to: None, errors: vec![msg] }
             } else {
-                let removed_ids: Vec<String> = d.profiles.iter().filter(|p| p.subscription_id.as_deref() == Some(&id)).map(|p| p.id.clone()).collect();
-                d.profiles.retain(|p| p.subscription_id.as_deref() != Some(&id));
-                if let Some(active) = &d.active_profile_id {
-                    if removed_ids.contains(active) {
-                        d.active_profile_id = None;
+                let old_profiles: Vec<Profile> = d.profiles.iter().filter(|p| p.subscription_id.as_deref() == Some(&id)).cloned().collect();
+                let active_old = d.active_profile_id.as_ref().and_then(|active| old_profiles.iter().find(|p| &p.id == active));
+                let active_removed = active_old.is_some_and(|old| !report.profiles.iter().any(|new| profile_identity(new) == profile_identity(old)));
+                let tunnel_state = ctx.tunnel.snapshot().state;
+                let preserve_active = active_removed && matches!(tunnel_state.as_str(), "connected" | "starting" | "stopping" | "reconnecting");
+                let old_by_identity: std::collections::HashMap<String, Vec<Profile>> = {
+                    let mut map: std::collections::HashMap<String, Vec<Profile>> = std::collections::HashMap::new();
+                    for old in &old_profiles { map.entry(profile_identity(old)).or_default().push(old.clone()); }
+                    map
+                };
+                let mut unchanged = 0usize;
+                let mut preserved_ids = Vec::new();
+                for new in &mut report.profiles {
+                    if let Some(old) = old_by_identity.get(&profile_identity(new)).and_then(|items| items.first()) {
+                        new.id = old.id.clone();
+                        new.created_at = old.created_at;
+                        unchanged += 1;
+                        preserved_ids.push(old.id.clone());
+                    }
+                }
+                let new_ids: std::collections::HashSet<String> = report.profiles.iter().map(|p| p.id.clone()).collect();
+                let actually_removed: Vec<String> = old_profiles.iter().filter(|p| !preserved_ids.contains(&p.id)).map(|p| p.id.clone()).collect();
+                let active_id = d.active_profile_id.clone();
+                d.profiles.retain(|p| p.subscription_id.as_deref() != Some(&id) || new_ids.contains(&p.id) || (preserve_active && active_id.as_deref() == Some(p.id.as_str())));
+                if preserve_active {
+                    for removed in &actually_removed {
+                        if !d.removed_profiles.contains(removed) { d.removed_profiles.push(removed.clone()); }
                     }
                 }
                 let count = report.profiles.len();
-                let s = summarize(&report);
+                let mut s = summarize(&report);
+                s.added = count.saturating_sub(unchanged);
+                s.removed = actually_removed.len();
+                s.unchanged = unchanged;
+                s.active_removed = active_removed;
                 d.profiles.extend(report.profiles);
-                if d.active_profile_id.is_none() {
+                if d.active_profile_id.is_none() || (active_removed && !preserve_active) {
                     d.active_profile_id = d.profiles.iter().find(|p| p.subscription_id.as_deref() == Some(&id)).map(|p| p.id.clone());
                 }
                 if let Some(sub) = d.subscriptions.iter_mut().find(|s| s.id == id) {
                     sub.last_updated = Some(now_ms());
                     sub.profile_count = count;
                     sub.last_error = None;
+                    sub.upload = fetched.upload;
+                    sub.download = fetched.download;
+                    sub.total = fetched.total;
+                    sub.expire = fetched.expire;
+                    sub.failed_updates = 0;
+                    sub.retry_after = None;
                 }
                 s
             }
         }
         Err(e) => {
             set_sub_error(&mut d, &id, Some(e.clone()));
-            ImportSummary { added: 0, errors: vec![e] }
+            ImportSummary { added: 0, removed: 0, unchanged: 0, active_removed: false, active_switched_to: None, errors: vec![e] }
         }
     };
     drop(d);
+    let state = ctx.tunnel.snapshot().state;
+    if summary.active_removed && !matches!(state.as_str(), "connected" | "starting" | "stopping" | "reconnecting") {
+        let recommended = crate::features::recommended(&ctx);
+        let (selected_id, selected_name) = if let Some((id, name, _)) = recommended {
+            (Some(id), Some(name))
+        } else {
+            let d = ctx.data.lock().unwrap();
+            let selected = d.active_profile_id.as_ref().and_then(|id| d.profiles.iter().find(|p| &p.id == id));
+            (selected.map(|p| p.id.clone()), selected.map(|p| p.name.clone()))
+        };
+        if let Some(id) = selected_id {
+            let mut d = ctx.data.lock().unwrap();
+            if d.profiles.iter().any(|p| p.id == id) { d.active_profile_id = Some(id); }
+        }
+        summary.active_switched_to = selected_name;
+    }
     ctx.save().map_err(save_err)?;
     Ok(summary)
+}
+
+pub async fn refresh_all_subscriptions(ctx: Ctx<'_>) -> Result<(usize, usize), String> {
+    let ctx = ctx.clone();
+    let ids = ctx.data.lock().unwrap().subscriptions.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+    let mut updated = 0;
+    let mut failed = 0;
+    for id in ids {
+        match refresh_subscription_inner(&ctx, id).await {
+            Ok(summary) if summary.errors.is_empty() => updated += 1,
+            Ok(_) | Err(_) => failed += 1,
+        }
+    }
+    Ok((updated, failed))
+}
+
+pub async fn rename_subscription(ctx: Ctx<'_>, id: String, name: String) -> Result<(), String> {
+    let ctx = ctx.clone();
+    let name = name.trim().chars().take(32).collect::<String>();
+    if name.is_empty() { return Err("The name can't be empty.".into()); }
+    let mut d = ctx.data.lock().unwrap();
+    let sub = d.subscriptions.iter_mut().find(|s| s.id == id).ok_or("Subscription not found")?;
+    sub.name = name;
+    sub.auto_name = false;
+    drop(d);
+    ctx.save().map_err(save_err)
+}
+
+fn profile_identity(profile: &Profile) -> String {
+    format!("{}|{}|{}|{}|{}|{}|{}|{}", profile.protocol.as_str(), profile.server.to_ascii_lowercase(), profile.port,
+        profile.uuid.as_deref().unwrap_or(""), profile.flow.as_deref().unwrap_or(""), profile.password.as_deref().unwrap_or(""),
+        profile.method.as_deref().unwrap_or(""), serde_json::to_string(&(&profile.transport, &profile.tls)).unwrap_or_default())
 }
 
 fn set_sub_error(d: &mut Persisted, id: &str, err: Option<String>) {
     if let Some(sub) = d.subscriptions.iter_mut().find(|s| s.id == id) {
         sub.last_error = err;
+        if sub.last_error.is_some() {
+            sub.failed_updates = sub.failed_updates.saturating_add(1);
+            let exponent = sub.failed_updates.saturating_sub(1).min(8);
+            let delay_ms = (5 * 60 * 1000u64).saturating_mul(1u64 << exponent).min(24 * 60 * 60 * 1000);
+            sub.retry_after = Some(now_ms().saturating_add(delay_ms));
+        }
     }
+}
+
+/// Removes stale subscription profiles only after the tunnel has stopped using them.
+pub(crate) fn cleanup_removed_profiles(ctx: &AppCtx) {
+    let mut d = ctx.data.lock().unwrap();
+    if d.removed_profiles.is_empty() { return; }
+    let active = d.active_profile_id.clone();
+    let active_old = active.as_ref().and_then(|id| d.profiles.iter().find(|p| &p.id == id)).cloned();
+    let removed = std::mem::take(&mut d.removed_profiles);
+    d.profiles.retain(|p| !removed.contains(&p.id));
+    if let Some(old) = active_old.filter(|p| removed.contains(&p.id)) {
+        d.active_profile_id = old.subscription_id.as_deref()
+            .and_then(|sid| d.profiles.iter().find(|p| p.subscription_id.as_deref() == Some(sid)))
+            .or_else(|| d.profiles.first())
+            .map(|p| p.id.clone());
+    }
+    drop(d);
+    let _ = ctx.save();
 }
 
 pub async fn remove_subscription(ctx: Ctx<'_>, id: String) -> Result<(), String> {
     let ctx = ctx.clone();
+    let active = ctx.data.lock().unwrap().active_profile_id.clone();
+    let state = ctx.tunnel.snapshot().state;
+    if matches!(state.as_str(), "connected" | "starting" | "stopping" | "reconnecting")
+        && active.as_ref().is_some_and(|active_id| ctx.data.lock().unwrap().profiles.iter().any(|p| p.id == *active_id && p.subscription_id.as_deref() == Some(id.as_str())))
+    {
+        return Err("Disconnect before removing the active subscription".into());
+    }
     {
         let mut d = ctx.data.lock().unwrap();
         d.profiles.retain(|p| p.subscription_id.as_deref() != Some(&id));
@@ -243,8 +405,11 @@ pub async fn delete_profile(ctx: Ctx<'_>, id: String) -> Result<(), String> {
     let state = ctx.tunnel.snapshot();
     {
         let mut d = ctx.data.lock().unwrap();
-        if d.active_profile_id.as_deref() == Some(&id) && (state.state == "connected" || state.state == "starting") {
-            return Err("Disconnect before deleting the active configuration".into());
+        if d.active_profile_id.as_deref() == Some(&id) {
+            if state.state == "connected" || state.state == "starting" {
+                return Err("Disconnect before deleting the active configuration".into());
+            }
+            return Err("Select another server before deleting the active server".into());
         }
         d.profiles.retain(|p| p.id != id);
         if d.active_profile_id.as_deref() == Some(&id) {
@@ -528,7 +693,9 @@ pub async fn connect(ctx: Ctx<'_>, app: AppHandle) -> Result<TunnelStatus, Strin
 
 pub async fn disconnect(ctx: Ctx<'_>, app: AppHandle) -> Result<TunnelStatus, String> {
     let ctx = ctx.clone();
-    tunnel::disconnect(ctx, app).await
+    let status = tunnel::disconnect(ctx.clone(), app).await?;
+    cleanup_removed_profiles(&ctx);
+    Ok(status)
 }
 
 /// Public IP as seen from the internet. Requested by this process, so it follows the same route

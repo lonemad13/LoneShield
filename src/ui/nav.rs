@@ -30,6 +30,7 @@ impl Page {
             Page::Dashboard => "Dashboard",
             Page::Profiles => "Profiles",
             Page::Servers => "Servers",
+            Page::Add => "Add connection",
             Page::Groups => "Server groups",
             Page::Intelligence => "Intelligence",
             Page::Sharing => "LAN sharing",
@@ -62,6 +63,7 @@ impl Page {
             Page::Dashboard => IconName::Home,
             Page::Profiles => IconName::Layers,
             Page::Servers => IconName::Server,
+            Page::Add => IconName::Plus,
             Page::Groups => IconName::Folders,
             Page::Intelligence => IconName::Sparkle,
             Page::Sharing => IconName::Share,
@@ -90,6 +92,7 @@ impl Page {
             Page::Dashboard => "dashboard",
             Page::Profiles => "profiles",
             Page::Servers => "servers",
+            Page::Add => "add",
             Page::Groups => "groups",
             Page::Intelligence => "intelligence",
             Page::Sharing => "sharing",
@@ -114,7 +117,7 @@ impl Page {
     }
 
     pub fn all() -> Vec<Page> {
-        std::iter::once(Page::Dashboard).chain(SECTIONS.iter().flat_map(|s| s.pages.iter().copied())).collect()
+        std::iter::once(Page::Dashboard).chain(SECTIONS.iter().flat_map(|s| s.pages.iter().copied())).chain(std::iter::once(Page::Add)).collect()
     }
 
     pub fn from_key(k: &str) -> Option<Page> {
@@ -122,7 +125,8 @@ impl Page {
     }
 
     pub fn section(self) -> Option<&'static Section> {
-        SECTIONS.iter().find(|s| s.pages.contains(&self))
+        if self == Page::Add { SECTIONS.iter().find(|s| s.pages.contains(&Page::Servers)) }
+        else { SECTIONS.iter().find(|s| s.pages.contains(&self)) }
     }
 }
 
@@ -130,6 +134,7 @@ impl Page {
 fn keywords(p: Page) -> &'static [&'static str] {
     match p {
         Page::Servers => &["subscription", "import", "relay delay", "vless", "vmess", "trojan", "shadowsocks"],
+        Page::Add => &["subscription", "import", "vless", "vmess", "trojan", "shadowsocks"],
         Page::Groups => &["failover", "group", "automatic server", "priority"],
         Page::Profiles => &["gaming", "development", "privacy", "default profile"],
         Page::Sharing => &["share", "lan", "phone", "hotspot", "other devices", "qr", "console"],
@@ -197,7 +202,8 @@ impl LoneShield {
         if snap.settings.interface_mode == InterfaceMode::Simple {
             ui.sidebar_label(super::i18n::tr("Main"));
             ui.sidebar_item(&mut self.page, Page::Dashboard, super::i18n::tr("Connect")).icon(IconName::Home);
-            ui.sidebar_item(&mut self.page, Page::Servers, super::i18n::tr("Servers")).icon(IconName::Server);
+            let server_page = if self.page == Page::Add { Page::Add } else { Page::Servers };
+            ui.sidebar_item(&mut self.page, server_page, super::i18n::tr("Servers")).icon(IconName::Server);
             ui.sidebar_label(super::i18n::tr("App"));
             ui.sidebar_item(&mut self.page, Page::Settings, super::i18n::tr("Settings")).icon(IconName::Settings);
             return;
@@ -228,7 +234,7 @@ impl LoneShield {
         }
         let open_count = self.ctx.doctor.open_keys().len();
         for s in SECTIONS {
-            let open = snap.settings.nav_open.iter().any(|k| k == s.key) || s.pages.contains(&self.page);
+            let open = snap.settings.nav_open.iter().any(|k| k == s.key) || s.pages.contains(&self.page) || (self.page == Page::Add && s.pages.contains(&Page::Servers));
             // A section heading: left-aligned like the sidebar labels, the whole row toggles it.
             let ((), header) = ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(7).children_with_response(|ui| {
                 ui.icon(s.icon).size(14).text_color(TEXT_MUTED);
@@ -242,7 +248,8 @@ impl LoneShield {
             if open {
                 for p in s.pages {
                     ui.row().w_fill().pl(14).children(|ui| {
-                        let item = ui.sidebar_item(&mut self.page, *p, p.label()).icon(p.icon());
+                        let nav_page = if *p == Page::Servers && self.page == Page::Add { Page::Add } else { *p };
+                        let item = ui.sidebar_item(&mut self.page, nav_page, p.label()).icon(p.icon());
                         let item = if *p == Page::Doctor && open_count > 0 { item.badge(open_count) } else { item };
                         let r = item.response();
                         if r.secondary_clicked() {
@@ -289,7 +296,9 @@ mod tests {
         let all = Page::all();
         for p in &all {
             let n = SECTIONS.iter().filter(|s| s.pages.contains(p)).count();
-            assert!(n == 1 || *p == Page::Dashboard, "{p:?} in {n} sections");
+            // Add is a transient child of Servers: it shares that breadcrumb and nav highlight,
+            // but is intentionally not a second sidebar entry.
+            assert!(n == 1 || matches!(p, Page::Dashboard | Page::Add), "{p:?} in {n} sections");
             assert_eq!(Page::from_key(p.key()), Some(*p));
         }
         assert!(search("kill switch").iter().any(|(p, _)| *p == Page::Settings));

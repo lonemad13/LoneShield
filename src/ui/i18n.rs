@@ -79,11 +79,74 @@ pub fn tr(text: &'static str) -> &'static str {
         "VPN is the recommended choice for most people." => "حالت VPN برای بیشتر کاربران پیشنهاد می‌شود.",
         "To choose which games bypass the tunnel, switch to Advanced mode." => "برای انتخاب بازی‌هایی که از تونل عبور نکنند، به حالت پیشرفته بروید.",
         "Language preference is kept with your settings." => "زبان انتخابی همراه با تنظیمات شما ذخیره می‌شود.",
+        "Persian (FA) · English (EN)" => "فارسی (FA) · انگلیسی (EN)",
+        "Protection is on" => "محافظت روشن است", "Step" => "مرحله", "of 4" => "از ۴",
+        "Reconnecting…" => "در حال اتصال دوباره…", "Your traffic is not protected." => "ترافیک شما محافظت نمی‌شود.",
+        "The previous connection is not responding. Picking the best server." => "اتصال قبلی پاسخ نمی‌دهد؛ بهترین سرور انتخاب می‌شود.",
+        "Start sing-box core" => "راه‌اندازی هستهٔ sing-box", "Create TUN adapter" => "ساخت رابط TUN",
+        "Apply routing rules" => "اعمال قوانین مسیریابی", "Verify server connection" => "بررسی اتصال سرور",
+        "How traffic is routed" => "نحوهٔ مسیریابی ترافیک", "Smart (recommended)" => "هوشمند (پیشنهادی)",
+        "All traffic via server" => "تمام ترافیک از سرور", "No server (direct)" => "بدون سرور (مستقیم)",
+        "Iranian sites and services open directly at normal speed. The rest of the internet goes through your server." => "سایت‌ها و سرویس‌های ایرانی مستقیم و با سرعت عادی باز می‌شوند؛ بقیهٔ اینترنت از سرور شما عبور می‌کند.",
+        "Every site, including Iranian ones, goes through your server. Iranian sites may load slower or reject foreign IPs." => "همهٔ سایت‌ها، حتی سایت‌های ایرانی، از سرور شما عبور می‌کنند. ممکن است سایت‌های ایرانی کندتر باز شوند یا IP خارجی را نپذیرند.",
+        "No traffic goes through the server and your internet works as usual. Useful for troubleshooting." => "ترافیک از سرور عبور نمی‌کند و اینترنت مثل همیشه کار می‌کند؛ برای عیب‌یابی مفید است.",
+        "Private and local traffic goes direct, Iranian domains and IP ranges go direct, custom rules apply in your selected order, and other traffic goes through the server." => "ترافیک خصوصی و محلی و دامنه‌ها و نشانی‌های ایرانی مستقیم می‌روند؛ قوانین سفارشی طبق ترتیب انتخابی و بقیهٔ ترافیک از سرور عبور می‌کنند.",
+        "Local network destinations stay direct; all other traffic uses the selected server." => "مقصدهای شبکهٔ محلی مستقیم می‌روند و بقیهٔ ترافیک از سرور انتخابی عبور می‌کند.",
+        "All destinations go direct; the selected server is not used." => "همهٔ مقصدها مستقیم می‌روند و از سرور انتخابی استفاده نمی‌شود.",
+        "Subscription usage" => "مصرف اشتراک", "Data used" => "حجم مصرف‌شده", "of" => "از", "Time remaining" => "زمان باقی‌مانده",
+        "days left" => "روز باقی‌مانده", "Expired" => "منقضی‌شده", "Running low" => "رو به اتمام", "Unlimited" => "نامحدود",
+        "The provider didn't send usage information." => "ارائه‌دهنده اطلاعات مصرف را نفرستاده است.",
+        "Failed checks before switching" => "تعداد خطا پیش از تعویض سرور", "Refresh subscriptions" => "بازهٔ تازه‌سازی اشتراک‌ها",
+        "Every 30 minutes" => "هر ۳۰ دقیقه", "Every hour" => "هر ساعت", "Every 3 hours" => "هر ۳ ساعت",
+        "Every 6 hours" => "هر ۶ ساعت", "Every 12 hours" => "هر ۱۲ ساعت", "Every 24 hours" => "هر ۲۴ ساعت",
+        "Keep running in the system tray when closing" => "با بستن پنجره، برنامه در نوار اعلان باز بماند",
+        "Automatic failover is on" => "تعویض خودکار سرور روشن است", "Automatic failover is off" => "تعویض خودکار سرور خاموش است",
+        "When enabled in Settings, LoneShield switches to a reachable server after the chosen number of failed checks." => "اگر در تنظیمات روشن باشد، پس از تعداد خطای انتخاب‌شده LoneShield به سروری پاسخ‌گو می‌رود.",
+        "2 checks" => "۲ بررسی", "3 checks" => "۳ بررسی", "5 checks" => "۵ بررسی",
+        "Update all" => "به‌روزرسانی همه", "Updating…" => "در حال به‌روزرسانی…", "No changes" => "بدون تغییر",
+        "Applies on the next connect" => "از اتصال بعدی اعمال می‌شود",
+        "The active server was removed from its subscription." => "سرور فعال از اشتراک حذف شده است.",
+        "Your current connection will keep running until you switch or disconnect." => "اتصال فعلی تا زمان تعویض سرور یا قطع اتصال برقرار می‌ماند.",
+        "Move to fastest server" => "رفتن به سریع‌ترین سرور", "Removed" => "حذف‌شده",
+        "No tested replacement server is available yet." => "هنوز سرور جایگزینِ آزمایش‌شده‌ای در دسترس نیست.",
+        "The name can't be empty." => "نام نمی‌تواند خالی باشد.", "Subscription renamed" => "نام اشتراک تغییر کرد",
+        "Subscription update finished: {ok} updated, {failed} failed" => "به‌روزرسانی اشتراک‌ها تمام شد: {ok} موفق، {failed} ناموفق",
+        "Add connection" => "افزودن اتصال", "Back to servers" => "بازگشت به سرورها",
+        "Add a subscription or one or more server links." => "یک اشتراک یا یک یا چند پیوند سرور اضافه کنید.",
+        "Subscription URL or server link" => "نشانی اشتراک یا پیوند سرور",
+        "Paste a subscription URL or VLESS, VMess, Trojan or Shadowsocks link." => "نشانی اشتراک یا پیوند VLESS، VMess، Trojan یا Shadowsocks را جای‌گذاری کنید.",
+        "Paste a subscription URL or server links to preview before adding." => "نشانی اشتراک یا پیوندهای سرور را برای پیش‌نمایش جای‌گذاری کنید.",
+        "Leave the name empty to use a language-aware default." => "برای استفاده از نام پیش‌فرض متناسب با زبان، این قسمت را خالی بگذارید.",
+        "servers detected; added to Manual servers" => "سرور شناسایی شد؛ به سرورهای دستی افزوده می‌شود",
+        "duplicates will be skipped" => "موارد تکراری رد می‌شوند", "Some lines couldn't be parsed and will be skipped." => "بعضی خط‌ها خوانده نشدند و رد می‌شوند.",
+        "This link isn't recognized. Add VLESS, VMess, Trojan, or Shadowsocks links." => "این پیوند شناخته نشد. پیوند VLESS، VMess، Trojan یا Shadowsocks وارد کنید.",
+        "This link isn't recognized." => "این پیوند شناخته نشد.", "This subscription has already been added." => "این اشتراک قبلاً اضافه شده است.",
+        "All links already added." => "همهٔ پیوندها قبلاً اضافه شده‌اند.", "Add subscription" => "افزودن اشتراک", "Add servers" => "افزودن سرورها",
+        "Added successfully" => "با موفقیت اضافه شد", "Go to servers" => "رفتن به سرورها", "Add another" => "افزودن مورد دیگر",
+        "Subscription added with " => "اشتراک با ", " servers" => " سرور",
+        "Smart" => "هوشمند",
+        "Routing mode" => "حالت مسیریابی",
+        "Iranian destinations go direct; other traffic uses your server." => "مقصدهای ایرانی مستقیم می‌روند و بقیهٔ ترافیک از سرور شما عبور می‌کند.",
+        "All public traffic uses your server; local network traffic stays direct." => "همهٔ ترافیک عمومی از سرور شما عبور می‌کند؛ ترافیک شبکهٔ محلی مستقیم می‌ماند.",
+        "Traffic goes directly to the internet without using your server." => "ترافیک بدون استفاده از سرور شما مستقیماً به اینترنت می‌رود.",
         "Add servers first." => "ابتدا سرور اضافه کنید.",
         "There are not enough recent measurements. Analyze your servers, or stay connected for a while: LoneShield measures the server in use every 15 seconds." => "دادهٔ اندازه‌گیری تازه کافی نیست. سرورها را تحلیل کنید یا مدتی متصل بمانید؛ LoneShield هر ۱۵ ثانیه سرور فعال را می‌سنجد.",
         "Fully compatible" => "کاملاً سازگار", "Partially compatible" => "تا حدی سازگار",
         "Compatibility issues detected" => "ناسازگاری‌هایی شناسایی شد", "Unverified" => "بررسی‌نشده",
         "Connection failed" => "اتصال ناموفق بود", "Browsing" => "وب‌گردی", "Downloading" => "دریافت فایل",
+        "Direct mode does not use a proxy server." => "در حالت مستقیم از سرور پروکسی استفاده نمی‌شود.",
+        "Direct connection" => "اتصال مستقیم",
+        "Reconnect" => "اتصال دوباره", "Change server" => "تغییر سرور", "Automatic failover" => "تعویض خودکار سرور",
+        "Switch to a reachable server after the chosen number of failed checks." => "پس از تعداد بررسی ناموفق انتخاب‌شده، به سرور پاسخ‌گو برو.",
+        "Rename" => "تغییر نام", "Expires" => "انقضا",
+        "Search servers" => "جست‌وجوی سرورها", "No matching servers" => "سروری با این مشخصات پیدا نشد", "Try again" => "تلاش دوباره",
+        "Direct routes go straight to the internet; Via server uses your selected server." => "مسیر مستقیم به اینترنت می‌رود و مسیر «از سرور» از سرور انتخابی استفاده می‌کند.",
+        "Enter a value." => "یک مقدار وارد کنید.",
+        "Candidate servers" => "سرورهای در حال بررسی", "Recommended" => "پیشنهادی", "No response" => "بدون پاسخ", "Testing…" => "در حال آزمایش…",
+        "Source" => "منبع", "Manual" => "دستی",
+        "Subscription" => "اشتراک",
+        "Auto-update subscriptions" => "به‌روزرسانی خودکار اشتراک‌ها",
+        "{} of {} servers" => "{} از {} سرور",
         "Development" => "توسعه", "Privacy" => "حریم خصوصی", "Low" => "کم", "Medium" => "متوسط",
         "High" => "زیاد", "Critical" => "بحرانی", "Resolved" => "برطرف‌شده",
         "Active profile" => "پروفایل فعال", "scores" => "امتیازها",
@@ -528,6 +591,10 @@ const TRANSLATION_KEYS: &[&str] = &[
     "VPN is the recommended choice for most people.",
     "To choose which games bypass the tunnel, switch to Advanced mode.",
     "Language preference is kept with your settings.",
+    "No changes",
+    "No tested replacement server is available yet.",
+    "The name can't be empty.",
+    "Subscription renamed",
     "Add servers first.",
     "There are not enough recent measurements. Analyze your servers, or stay connected for a while: LoneShield measures the server in use every 15 seconds.",
     "Fully compatible",
@@ -1372,6 +1439,12 @@ pub fn tr_dynamic(text: &str) -> String {
     if let Some(count) = text.strip_prefix("Added ").and_then(|s| s.strip_suffix(" servers")).and_then(|s| s.parse::<usize>().ok()) {
         return format!("{} سرور اضافه شد", count);
     }
+    if let Some((shown, total)) = text.strip_suffix(" servers").and_then(|s| s.split_once(" of ")) {
+        return format!("{} از {} سرور", persian_digits(shown), persian_digits(total));
+    }
+    if let Some((added, skipped)) = text.strip_prefix("Added ").and_then(|s| s.split_once(" servers · skipped ")).and_then(|(a, r)| r.strip_suffix(" duplicates").map(|r| (a, r))) {
+        return format!("{} سرور اضافه شد و {} مورد تکراری رد شد", added, skipped);
+    }
     if let Some(count) = text.strip_prefix("Imported ").and_then(|s| s.strip_suffix(" rules")).and_then(|s| s.parse::<usize>().ok()) {
         return format!("{} قانون درون‌ریزی شد", count);
     }
@@ -1388,6 +1461,21 @@ pub fn tr_dynamic(text: &str) -> String {
             return format!("از اتصال بعدی، {} در {} مستقیم می‌رود", value, program);
         }
     }
+    if let Some(rest) = text.strip_prefix("Subscription updated: ") {
+        let (rest, active_removed) = rest.strip_suffix(" · Active server was removed; choose a replacement").map_or((rest, false), |r| (r, true));
+        if let Some((added, removed)) = rest.split_once(" new · ").and_then(|(a, r)| r.strip_suffix(" removed").map(|r| (a, r))) {
+            let active = if active_removed { " · سرور فعال حذف شد؛ جایگزین انتخاب کنید" } else { "" };
+            return format!("اشتراک به‌روزرسانی شد: {} سرور جدید · {} سرور حذف‌شده{}", added, removed, active);
+        }
+    }
+    if let Some(name) = text.strip_prefix("Active server switched to ") { return format!("سرور فعال به {} تغییر کرد", name); }
+    if let Some(rest) = text.strip_prefix("Subscription update finished: ") {
+        if rest == "0 updated, 0 failed" { return "اشتراکی برای به‌روزرسانی وجود نداشت".into(); }
+        if let Some((updated, failed)) = rest.split_once(" updated, ").and_then(|(a, r)| r.strip_suffix(" failed").map(|r| (a, r))) {
+            return format!("به‌روزرسانی اشتراک‌ها تمام شد: {} موفق، {} ناموفق", updated, failed);
+        }
+    }
+    if let Some(name) = text.strip_prefix("Switched to ") { return format!("به {} جابه‌جا شد", name); }
     if let Some((value, rest)) = text.split_once(" goes through the proxy in ") {
         if let Some(program) = rest.strip_suffix(" from the next connect") {
             return format!("از اتصال بعدی، {} در {} از پروکسی عبور می‌کند", value, program);
@@ -1414,6 +1502,8 @@ pub fn tr_dynamic(text: &str) -> String {
         "Subscription contained no supported configuration; kept existing profiles" => "اشتراک پیکربندی پشتیبانی‌شده‌ای نداشت؛ سرورهای قبلی حفظ شدند".into(),
         "Profile not found" => "پروفایل پیدا نشد".into(),
         "Disconnect before deleting the active configuration" => "برای حذف پیکربندی فعال، ابتدا اتصال را قطع کنید".into(),
+        "Select another server before deleting the active server" => "برای حذف این سرور، ابتدا سرور دیگری را انتخاب کنید".into(),
+        "Disconnect before removing the active subscription" => "برای حذف اشتراک فعال، ابتدا اتصال را قطع کنید".into(),
         "Disconnect before switching the active configuration" => "برای تغییر پیکربندی فعال، ابتدا اتصال را قطع کنید".into(),
         "Disconnect first, then unlock" => "برای بازکردن دسترسی شبکه ابتدا اتصال را قطع کنید".into(),
         "Disconnect before choosing the best configuration" => "برای انتخاب بهترین پیکربندی ابتدا اتصال را قطع کنید".into(),
@@ -1450,4 +1540,8 @@ pub fn tr_dynamic(text: &str) -> String {
         _ if text.starts_with("Start with Windows: ") => format!("اجرای خودکار با ویندوز: {}", &text["Start with Windows: ".len()..]),
         _ => text.to_string(),
     }
+}
+
+fn persian_digits(value: &str) -> String {
+    value.chars().map(|c| match c { '0' => '۰', '1' => '۱', '2' => '۲', '3' => '۳', '4' => '۴', '5' => '۵', '6' => '۶', '7' => '۷', '8' => '۸', '9' => '۹', _ => c }).collect()
 }
