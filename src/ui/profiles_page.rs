@@ -73,7 +73,7 @@ impl LoneShield {
                     let (icon, color) = kind_look(p.kind);
                     let border = if is_active { GREEN.alpha(0.6) } else { kit::BORDER };
                     ui.key(&p.id, |ui| {
-                        ui.column().w_fill().p(18).gap(10).bg(kit::SURFACE).border(1, border).rounded(14).children(|ui| {
+                        ui.column().w_fill().p(16).gap(8).bg(kit::SURFACE).border(1, border).rounded(12).children(|ui| {
                             ui.row().w_fill().gap(10).items_center().children(|ui| {
                                 icon_tile(ui, icon, color, 34.0);
                                 ui.column().w_fill().gap(2).children(|ui| {

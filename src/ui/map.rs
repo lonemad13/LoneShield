@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 /// Local traffic (LAN, this PC).
-pub const LOCAL: Color = Color::hex(0x9aa6b8);
+pub const LOCAL: Color = kit::LOCAL;
 const MAX_DESTINATIONS: usize = 40;
 const NEW_FOR: Duration = Duration::from_secs(6);
 

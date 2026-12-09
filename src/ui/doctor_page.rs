@@ -100,7 +100,7 @@ impl LoneShield {
                     for issue in &issues {
                         let color = severity_color(issue.severity);
                         ui.key(&issue.key, |ui| {
-                            ui.column().w_fill().p(20).gap(10).bg(kit::SURFACE).border(1, color.alpha(0.45)).rounded(14).children(|ui| {
+                            ui.column().w_fill().p(16).gap(8).bg(kit::SURFACE).border(1, color.alpha(0.45)).rounded(12).children(|ui| {
                                 ui.row().w_fill().gap(12).items_center().children(|ui| {
                                     icon_tile(ui, if issue.severity >= Severity::High { IconName::Error } else { IconName::Warning }, color, 34.0);
                                     ui.column().w_fill().gap(2).children(|ui| {

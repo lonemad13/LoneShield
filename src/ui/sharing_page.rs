@@ -6,7 +6,7 @@ use super::pages::{field_w, format_bytes, format_time};
 use super::{Done, LoneShield, Snap};
 use crate::commands;
 use base64::Engine;
-use cpui::{Color, IconName, Rect, TableColumn, Ui};
+use cpui::{IconName, Rect, TableColumn, Ui};
 use std::sync::atomic::Ordering;
 
 /// A random password that is easy to type on a phone (no look-alike characters).
@@ -33,13 +33,13 @@ fn qr(ui: &mut Ui<'_>, text: &str, size: f32) {
     let colors = code.to_colors();
     ui.canvas(size, size).paint(|p| {
         let (w, _) = p.size();
-        p.rect(Rect::new(0.0, 0.0, w, w), Color::hex(0xffffff));
+        p.rect(Rect::new(0.0, 0.0, w, w), kit::QR_BACKGROUND);
         let quiet = 4.0;
         let cell = w / (n as f32 + 2.0 * quiet);
         for y in 0..n {
             for x in 0..n {
                 if colors[y * n + x] == qrcode::Color::Dark {
-                    p.rect(Rect::new((x as f32 + quiet) * cell, (y as f32 + quiet) * cell, cell + 0.3, cell + 0.3), Color::hex(0x000000));
+                    p.rect(Rect::new((x as f32 + quiet) * cell, (y as f32 + quiet) * cell, cell + 0.3, cell + 0.3), kit::BG);
                 }
             }
         }

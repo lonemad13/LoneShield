@@ -194,7 +194,7 @@ impl LoneShield {
                     p.rounded(Rect::new(c.0 - r - 1.0, c.1 - r - 1.0, 2.0 * r + 2.0, 2.0 * r + 2.0), r + 1.0, kit::BORDER_STRONG.alpha(a));
                     p.rounded(Rect::new(c.0 - r, c.1 - r, 2.0 * r, 2.0 * r), r, if hover { accent.alpha(0.95 * a) } else { kit::SURFACE.alpha(0.97 * a) });
                     let s = 18.0;
-                    p.icon(icon(*action), Rect::new(c.0 - s / 2.0, c.1 - s / 2.0, s, s), if hover { Color::hex(0xffffff).alpha(a) } else { accent.alpha(a) });
+                    p.icon(icon(*action), Rect::new(c.0 - s / 2.0, c.1 - s / 2.0, s, s), if hover { kit::TEXT.alpha(a) } else { accent.alpha(a) });
                 }
             }
             // The hub: dark disc, state ring.
