@@ -104,6 +104,9 @@ pub fn hidden_bar(ui: &mut Ui<'_>, f: impl FnOnce(&mut Ui<'_>, f32)) {
 pub fn header(ui: &mut Ui<'_>, title: &str, description: &str, actions: impl FnOnce(&mut Ui<'_>)) {
     ui.row().w_fill().gap(16).items_center().children(|ui| {
         ui.column().w_fill().gap(4).children(|ui| {
+            if let Some(c) = super::nav::crumb() {
+                ui.text(c).text_sm().text_color(TEXT_FAINT);
+            }
             ui.text(title).text_size(26).font_extrabold();
             ui.text(description).text_color(TEXT_MUTED);
         });

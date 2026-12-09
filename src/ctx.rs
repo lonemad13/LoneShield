@@ -39,6 +39,26 @@ pub struct AppCtx {
     pub diag_progress: Arc<crate::diagnostics::Progress>,
     /// One scan at a time.
     pub scanning: std::sync::atomic::AtomicBool,
+    /// Server groups of the running session.
+    pub groups: crate::groups::Groups,
+    /// Per-app traffic history.
+    pub analytics: crate::analytics::Analytics,
+    /// Indexes downloaded from rule pack sources (memory only).
+    pub pack_catalog: Mutex<std::collections::HashMap<String, Vec<crate::packs::IndexEntry>>>,
+    /// Upload limits Windows holds (`None` before the first check).
+    pub limits_state: Mutex<Option<Result<Vec<(String, u64)>, String>>>,
+    pub timeline: crate::timeline::Timeline,
+    pub health: crate::health::HealthStore,
+    /// The network this PC is on now.
+    pub network: Mutex<Option<crate::netid::Identity>>,
+    /// Public IP and provider from the last allowed lookup (memory only).
+    pub isp: Mutex<Option<crate::netid::IspInfo>>,
+    /// Latest test of each DNS resolver.
+    pub dns_health: Mutex<Vec<crate::dnsintel::Health>>,
+    /// The direct resolver the running session uses.
+    pub dns_in_use: Mutex<Option<String>>,
+    /// Real Connection Benchmark results.
+    pub bench: crate::bench::BenchStore,
 }
 
 impl AppCtx {
@@ -105,6 +125,17 @@ pub fn init() -> Result<(Arc<AppCtx>, Option<String>), String> {
         last_report: Mutex::new(None),
         diag_progress: Arc::new(crate::diagnostics::Progress::default()),
         scanning: std::sync::atomic::AtomicBool::new(false),
+        groups: crate::groups::Groups::default(),
+        analytics: crate::analytics::Analytics::load(&app_data),
+        pack_catalog: Mutex::new(std::collections::HashMap::new()),
+        limits_state: Mutex::new(None),
+        timeline: crate::timeline::Timeline::load(&app_data),
+        health: crate::health::HealthStore::load(&app_data),
+        network: Mutex::new(None),
+        isp: Mutex::new(None),
+        dns_health: Mutex::new(std::fs::read(app_data.join("dnshealth.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+        dns_in_use: Mutex::new(None),
+        bench: crate::bench::BenchStore::load(&app_data),
     });
     ctx.intel.prune(&ctx.server_ids());
     if seeded && warning.is_none() {
@@ -131,6 +162,8 @@ pub fn start_background(ctx: Arc<AppCtx>, app: AppHandle) {
     });
     tokio::spawn(subscription_auto_refresh(ctx.clone(), app.clone()));
     tokio::spawn(crate::watch::watchdog(ctx.clone(), app.clone()));
+    tokio::spawn(crate::insight::network_watch(ctx.clone(), app.clone()));
+    tokio::spawn(crate::insight::health_monitor(ctx.clone(), app.clone()));
     tokio::spawn(dataset_auto_update(ctx, app));
 }
 

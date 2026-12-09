@@ -5,7 +5,8 @@
 //!   sniff → hijack DNS → private IPs → [user rules if BeforeIran] → Iranian domains →
 //!   Iranian IPs → [user rules if AfterIran] → final = proxy
 
-use crate::model::{CustomRule, DnsProxyType, Mode, Profile, Protocol, RouteAction, RuleKind, RulePriority, Settings, Tls, Transport};
+use crate::model::{CustomRule, DnsProxyType, GroupStrategy, Mode, Profile, Protocol, RouteAction, RuleKind, RulePriority, ServerGroup, Settings, Tls, Transport, Via};
+use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
 
@@ -23,7 +24,11 @@ pub const IPV6_SUPPORTED: bool = false;
 pub struct GenInput<'a> {
     pub profile: &'a Profile,
     pub settings: &'a Settings,
+    /// The engine's rules (your rules, then enabled packs): `Persisted::effective_rules`.
     pub rules: &'a [CustomRule],
+    /// Every server, for rules and groups that name one.
+    pub servers: &'a [Profile],
+    pub groups: &'a [ServerGroup],
     pub geoip_path: &'a str,
     pub geosite_path: &'a str,
     pub cache_path: &'a str,
@@ -31,7 +36,150 @@ pub struct GenInput<'a> {
     pub clash_secret: &'a str,
 }
 
+/// Prefix of the outbound tag of a server other than the active one.
+pub const SERVER_PREFIX: &str = "srv-";
+/// Prefix of a group's selector tag.
+pub const GROUP_PREFIX: &str = "grp-";
+/// The automatic selector over all servers.
+pub const AUTO_TAG: &str = "grp-auto";
+
+/// Why a route rule is in the configuration, so a decision can be explained.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RuleSource {
+    Games,
+    Sniff,
+    HijackDns,
+    Private,
+    IranSuffix,
+    IranDomains,
+    IranIps,
+    /// Index into `GenInput::rules`.
+    Rule(usize),
+}
+
+/// A group selector in the configuration.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroupOut {
+    pub tag: String,
+    /// `None` for the automatic group.
+    pub group_id: Option<String>,
+    pub name: String,
+    pub strategy: GroupStrategy,
+    /// Member outbound tags, highest priority first.
+    pub members: Vec<String>,
+    pub default: String,
+}
+
+/// What the generator did, beside the configuration itself.
+#[derive(Clone, Debug, Default)]
+pub struct Trace {
+    /// One entry per `route.rules` element, same order.
+    pub rules: Vec<RuleSource>,
+    /// Outbound tag → server id (the active server is `PROXY_TAG`).
+    pub servers: HashMap<String, String>,
+    pub groups: Vec<GroupOut>,
+    /// Rules that could not use the server they name (removed, invalid, disabled group); they
+    /// use the active server instead.
+    pub warnings: Vec<String>,
+}
+
 pub fn build_config(i: &GenInput) -> Result<Value, String> {
+    build_config_traced(i).map(|(v, _)| v)
+}
+
+fn server_tag(active: &Profile, id: &str) -> String {
+    if id == active.id {
+        PROXY_TAG.to_string()
+    } else {
+        format!("{SERVER_PREFIX}{id}")
+    }
+}
+
+/// Outbounds for servers and groups the rules use, and the tag each rule's target maps to.
+struct Targets {
+    outbounds: Vec<Value>,
+    trace_servers: HashMap<String, String>,
+    groups: Vec<GroupOut>,
+    warnings: Vec<String>,
+    hosts: Vec<String>,
+}
+
+impl Targets {
+    fn new(i: &GenInput) -> Targets {
+        let mut t = Targets { outbounds: Vec::new(), trace_servers: HashMap::new(), groups: Vec::new(), warnings: Vec::new(), hosts: Vec::new() };
+        t.trace_servers.insert(PROXY_TAG.to_string(), i.profile.id.clone());
+        t
+    }
+
+    /// Adds the server's outbound once; `None` when it does not exist or is not valid.
+    fn server(&mut self, i: &GenInput, id: &str) -> Option<String> {
+        let tag = server_tag(i.profile, id);
+        if self.trace_servers.contains_key(&tag) {
+            return Some(tag);
+        }
+        let p = i.servers.iter().find(|p| p.id == id)?;
+        if p.validate().is_err() {
+            return None;
+        }
+        let mut o = proxy_outbound(p);
+        o["tag"] = json!(tag);
+        self.outbounds.push(o);
+        self.hosts.push(p.server.clone());
+        self.trace_servers.insert(tag.clone(), id.to_string());
+        Some(tag)
+    }
+
+    fn group(&mut self, i: &GenInput, id: &str) -> Option<String> {
+        let tag = format!("{GROUP_PREFIX}{id}");
+        if self.groups.iter().any(|g| g.tag == tag) {
+            return Some(tag);
+        }
+        let g = i.groups.iter().find(|g| g.id == id && g.enabled)?;
+        let members: Vec<String> = g.members.iter().filter_map(|m| self.server(i, m)).collect();
+        if members.is_empty() {
+            return None;
+        }
+        let preferred = g.preferred.as_ref().and_then(|p| i.servers.iter().find(|s| &s.id == p)).map(|s| server_tag(i.profile, &s.id));
+        let default = preferred.filter(|p| members.contains(p)).unwrap_or_else(|| members[0].clone());
+        self.groups.push(GroupOut { tag: tag.clone(), group_id: Some(id.to_string()), name: g.name.clone(), strategy: g.strategy, members, default });
+        Some(tag)
+    }
+
+    fn auto(&mut self, i: &GenInput) -> Option<String> {
+        if self.groups.iter().any(|g| g.tag == AUTO_TAG) {
+            return Some(AUTO_TAG.to_string());
+        }
+        let ids: Vec<String> = i.servers.iter().map(|s| s.id.clone()).collect();
+        let members: Vec<String> = ids.iter().filter_map(|id| self.server(i, id)).collect();
+        if members.is_empty() {
+            return None;
+        }
+        let default = if members.iter().any(|m| m == PROXY_TAG) { PROXY_TAG.to_string() } else { members[0].clone() };
+        self.groups.push(GroupOut { tag: AUTO_TAG.into(), group_id: None, name: "Automatic".into(), strategy: GroupStrategy::Auto, members, default });
+        Some(AUTO_TAG.to_string())
+    }
+
+    /// The outbound for a rule. A target that cannot be used falls back to the active server
+    /// and is reported, so connecting never fails because a server was removed.
+    fn for_rule(&mut self, i: &GenInput, r: &CustomRule) -> String {
+        if r.action == RouteAction::Direct {
+            return DIRECT_TAG.to_string();
+        }
+        let (tag, what) = match &r.via {
+            None => return PROXY_TAG.to_string(),
+            Some(Via::Server(id)) => (self.server(i, id), "its server was removed or is not valid"),
+            Some(Via::Group(id)) => (self.group(i, id), "its server group was removed, is turned off or has no usable server"),
+            Some(Via::Auto) => (self.auto(i), "there is no usable server for automatic selection"),
+        };
+        tag.unwrap_or_else(|| {
+            self.warnings.push(format!("{} uses the active server: {what}", r.value));
+            PROXY_TAG.to_string()
+        })
+    }
+}
+
+/// The configuration and how it was made (see [`Trace`]).
+pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
     i.profile.validate()?;
     let s = i.settings;
     validate_settings(s)?;
@@ -39,12 +187,20 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
         return Err("Invalid log level".into());
     }
 
+    // Outbounds of the servers and groups the rules use.
+    let mut targets = Targets::new(i);
+    let enabled: Vec<(usize, &CustomRule)> = i.rules.iter().enumerate().filter(|(_, r)| r.enabled).collect();
+    let rule_tags: Vec<String> = enabled.iter().map(|(_, r)| targets.for_rule(i, r)).collect();
+
     let mut dns_rules = Vec::new();
-    // The proxy server's own hostname must be resolved directly, otherwise resolving the
-    // tunnel endpoint would itself go through the tunnel.
-    if i.profile.server.parse::<IpAddr>().is_err() {
+    // Proxy servers' own hostnames must be resolved directly, otherwise resolving a tunnel
+    // endpoint would itself go through the tunnel.
+    let mut hosts: Vec<String> = std::iter::once(i.profile.server.clone()).chain(targets.hosts.iter().cloned()).filter(|h| h.parse::<IpAddr>().is_err()).map(|h| h.to_lowercase()).collect();
+    hosts.sort();
+    hosts.dedup();
+    if !hosts.is_empty() {
         dns_rules.push(json!({
-            "domain": [i.profile.server.to_lowercase()],
+            "domain": hosts,
             "action": "route",
             "server": DNS_DIRECT
         }));
@@ -76,8 +232,11 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
     // the proxy. The filter's IPv4 answer (10.10.34.x) is private, so it never matches geoip-ir.
     // AAAA is never tried directly: the filter answers blocked names with
     // 2001:4188:2:600:10:10:34:x, which is Iranian address space and would be kept.
-    dns_rules.push(json!({ "query_type": ["A"], "action": "evaluate", "server": DNS_DIRECT }));
-    dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
+    // Private DNS: names not known to be Iranian never reach the direct (ISP) resolver.
+    if !s.dns_private {
+        dns_rules.push(json!({ "query_type": ["A"], "action": "evaluate", "server": DNS_DIRECT }));
+        dns_rules.push(json!({ "match_response": true, "rule_set": [RULESET_GEOIP_IR], "action": "respond" }));
+    }
 
     let ipv6 = IPV6_SUPPORTED && s.ipv6;
     let dns = json!({
@@ -105,31 +264,30 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
     let iran_rules = vec![
         // Every .ir name goes direct even when the rule-set does not list it: Iranian sites often
         // refuse visitors from foreign addresses, so sending one through the proxy breaks it.
-        json!({ "domain_suffix": ["ir"], "outbound": DIRECT_TAG }),
-        json!({ "rule_set": [RULESET_GEOSITE_IR], "outbound": DIRECT_TAG }),
-        json!({ "rule_set": [RULESET_GEOIP_IR], "outbound": DIRECT_TAG }),
+        (json!({ "domain_suffix": ["ir"], "outbound": DIRECT_TAG }), RuleSource::IranSuffix),
+        (json!({ "rule_set": [RULESET_GEOSITE_IR], "outbound": DIRECT_TAG }), RuleSource::IranDomains),
+        (json!({ "rule_set": [RULESET_GEOIP_IR], "outbound": DIRECT_TAG }), RuleSource::IranIps),
     ];
-    let custom_rules: Vec<Value> = i
-        .rules
+    let custom_rules: Vec<(Value, RuleSource)> = enabled
         .iter()
-        .filter(|r| r.enabled)
-        .map(custom_rule_json)
+        .zip(&rule_tags)
+        .map(|((n, r), tag)| custom_rule_json(r, tag).map(|v| (v, RuleSource::Rule(*n))))
         .collect::<Result<_, _>>()?;
 
-    let mut route_rules = Vec::new();
+    let mut route_rules: Vec<(Value, RuleSource)> = Vec::new();
     // Gaming mode: listed games go out unchanged, before sniffing and DNS capture, so a game
     // booster or gaming DNS the user relies on keeps working.
     if s.mode == Mode::Gaming {
         let games: Vec<String> = s.games.iter().filter_map(|g| crate::model::program_name(g).ok()).collect();
         if !games.is_empty() {
-            route_rules.push(json!({ "process_name": games, "outbound": DIRECT_TAG }));
+            route_rules.push((json!({ "process_name": games, "outbound": DIRECT_TAG }), RuleSource::Games));
         }
     }
-    route_rules.push(json!({ "action": "sniff" }));
+    route_rules.push((json!({ "action": "sniff" }), RuleSource::Sniff));
     if s.mode.uses_tun() {
-        route_rules.push(json!({ "protocol": "dns", "action": "hijack-dns" }));
+        route_rules.push((json!({ "protocol": "dns", "action": "hijack-dns" }), RuleSource::HijackDns));
     }
-    route_rules.push(json!({ "ip_is_private": true, "outbound": DIRECT_TAG }));
+    route_rules.push((json!({ "ip_is_private": true, "outbound": DIRECT_TAG }), RuleSource::Private));
     match s.rule_priority {
         RulePriority::AfterIran => {
             route_rules.extend(iran_rules);
@@ -140,6 +298,23 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
             route_rules.extend(iran_rules);
         }
     }
+    let (route_rules, sources): (Vec<Value>, Vec<RuleSource>) = route_rules.into_iter().unzip();
+
+    let mut outbounds = vec![proxy_outbound(i.profile)];
+    outbounds.extend(targets.outbounds.iter().cloned());
+    for g in &targets.groups {
+        // A selector: RouteX's group controller picks the member (failover, automatic or fixed)
+        // through the Clash API. Switching closes connections on the old member so apps
+        // reconnect through the new one.
+        outbounds.push(json!({
+            "type": "selector",
+            "tag": g.tag,
+            "outbounds": g.members,
+            "default": g.default,
+            "interrupt_exist_connections": true
+        }));
+    }
+    outbounds.push(json!({ "type": "direct", "tag": DIRECT_TAG }));
 
     let route = json!({
         "auto_detect_interface": true,
@@ -156,13 +331,8 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
     let config = json!({
         "log": { "level": s.log_level, "timestamp": true },
         "dns": dns,
-        "inbounds": [if s.mode.uses_tun() {
-            tun
-        } else {
-            // Proxy mode: SOCKS5 and HTTP on one local port, no system-wide capture.
-            json!({ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.proxy_port })
-        }],
-        "outbounds": [proxy_outbound(i.profile), { "type": "direct", "tag": DIRECT_TAG }],
+        "inbounds": inbounds(s, tun),
+        "outbounds": outbounds,
         "route": route,
         "experimental": {
             "cache_file": { "enabled": true, "path": i.cache_path },
@@ -172,7 +342,8 @@ pub fn build_config(i: &GenInput) -> Result<Value, String> {
             }
         }
     });
-    Ok(config)
+    let trace = Trace { rules: sources, servers: targets.trace_servers, groups: targets.groups, warnings: targets.warnings };
+    Ok((config, trace))
 }
 
 /// Minimal config used only to measure relay delay: one proxy outbound, no inbound and no TUN,
@@ -202,6 +373,28 @@ pub fn build_test_config(profile: &Profile, clash_port: u16, clash_secret: &str,
     }))
 }
 
+pub const LAN_TAG: &str = "lan-in";
+
+/// The TUN (or, in Proxy mode, the local port) and, with LAN sharing, a port other devices on
+/// the network use. Route rules do not look at the inbound, so shared traffic is split the same
+/// way.
+fn inbounds(s: &Settings, tun: Value) -> Vec<Value> {
+    let mut v = vec![if s.mode.uses_tun() {
+        tun
+    } else {
+        // Proxy mode: SOCKS5 and HTTP on one local port, no system-wide capture.
+        json!({ "type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": s.proxy_port })
+    }];
+    if s.lan_share {
+        let mut lan = json!({ "type": "mixed", "tag": LAN_TAG, "listen": "0.0.0.0", "listen_port": s.lan_port });
+        if s.lan_auth {
+            lan["users"] = json!([{ "username": s.lan_user, "password": s.lan_password }]);
+        }
+        v.push(lan);
+    }
+    v
+}
+
 pub fn validate_settings(s: &Settings) -> Result<(), String> {
     if s.direct_dns.trim() != crate::model::AUTO_DNS {
         s.direct_dns
@@ -216,6 +409,14 @@ pub fn validate_settings(s: &Settings) -> Result<(), String> {
     }
     if !(1280..=9000).contains(&s.mtu) {
         return Err("MTU must be between 1280 and 9000".into());
+    }
+    if s.lan_share {
+        if s.lan_port == 0 || (s.lan_port == s.proxy_port && !s.mode.uses_tun()) {
+            return Err("Choose a LAN sharing port other than the proxy port".into());
+        }
+        if s.lan_auth && (s.lan_user.trim().is_empty() || s.lan_password.len() < 6) {
+            return Err("LAN sharing needs a user name and a password of at least 6 characters".into());
+        }
     }
     Ok(())
 }
@@ -245,11 +446,7 @@ fn dns_servers(s: &Settings) -> Value {
     ])
 }
 
-fn custom_rule_json(r: &CustomRule) -> Result<Value, String> {
-    let outbound = match r.action {
-        RouteAction::Direct => DIRECT_TAG,
-        RouteAction::Proxy => PROXY_TAG,
-    };
+fn custom_rule_json(r: &CustomRule, outbound: &str) -> Result<Value, String> {
     let value = r.value.trim();
     let obj = match r.kind {
         RuleKind::Domain => json!({ "domain": [value.to_lowercase()] }),
@@ -399,6 +596,8 @@ mod tests {
             profile,
             settings,
             rules,
+            servers: &[],
+            groups: &[],
             geoip_path: "C:/x/geoip-ir.srs",
             geosite_path: "C:/x/geosite-ir.srs",
             cache_path: "C:/x/cache.db",
@@ -409,7 +608,7 @@ mod tests {
     }
 
     fn rule(kind: RuleKind, value: &str, action: RouteAction) -> CustomRule {
-        CustomRule { id: new_id(), kind, value: value.into(), action, enabled: true, program: None }
+        CustomRule { id: new_id(), kind, value: value.into(), action, enabled: true, program: None, via: None }
     }
 
     #[test]
@@ -519,6 +718,8 @@ mod tests {
             profile: &p,
             settings: &s,
             rules: &[],
+            servers: &[],
+            groups: &[],
             geoip_path: "a",
             geosite_path: "b",
             cache_path: "c",
@@ -575,4 +776,21 @@ mod tests {
         assert!(!rules.iter().any(|r| r.get("process_name").is_some()));
         assert_eq!(rules[0]["action"], "sniff");
     }
+
+    #[test]
+    fn lan_sharing_adds_a_protected_port() {
+        let mut s = Settings { lan_share: true, lan_port: 10809, lan_auth: true, lan_user: "routex".into(), lan_password: "secret12".into(), ..Default::default() };
+        let v = inbounds(&s, json!({ "type": "tun", "tag": "tun-in" }));
+        assert_eq!(v.len(), 2);
+        assert_eq!(v[1]["listen"], "0.0.0.0");
+        assert_eq!(v[1]["users"][0]["password"], "secret12");
+        assert!(validate_settings(&s).is_ok());
+        s.lan_password = "abc".into();
+        assert!(validate_settings(&s).is_err(), "too short a password");
+        s.lan_auth = false;
+        assert!(inbounds(&s, json!({})).get(1).map(|i| i.get("users").is_none()).unwrap());
+        s.lan_share = false;
+        assert_eq!(inbounds(&s, json!({})).len(), 1);
+    }
+
 }
