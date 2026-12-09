@@ -231,7 +231,7 @@ pub fn build_config_traced(i: &GenInput) -> Result<(Value, Trace), String> {
             _ => {}
         }
     }
-    direct_suffixes.sort();
+    direct_suffixes.sort_by_key(|suffix| (suffix != "ir", suffix.clone()));
     direct_suffixes.dedup();
     if !direct_suffixes.is_empty() || !direct_domains.is_empty() {
         let mut names = json!({ "action": "route", "server": DNS_DIRECT });
