@@ -477,6 +477,11 @@ pub struct Settings {
     pub quick_actions: Vec<QuickAction>,
     /// Which events show a Windows notification.
     pub notifications: Notifications,
+    /// The floating bubble: shown, its opacity (percent) while the pointer is elsewhere, and
+    /// where it was left on the screen.
+    pub bubble: bool,
+    pub bubble_opacity: u8,
+    pub bubble_pos: Option<(f32, f32)>,
     /// Intelligence: when the connected server stops answering, reconnect through the
     /// recommended server (only one with fresh measurements). Off unless the user turns it on.
     pub auto_switch_server: bool,
@@ -523,10 +528,11 @@ pub enum QuickAction {
     RunDiagnostics,
     OpenNetworkMap,
     MiniMode,
+    FloatingBubble,
 }
 
 impl QuickAction {
-    pub const ALL: [QuickAction; 12] = [
+    pub const ALL: [QuickAction; 13] = [
         QuickAction::ToggleConnection,
         QuickAction::ShowWindow,
         QuickAction::OpenQuickActions,
@@ -539,6 +545,7 @@ impl QuickAction {
         QuickAction::RunDiagnostics,
         QuickAction::OpenNetworkMap,
         QuickAction::MiniMode,
+        QuickAction::FloatingBubble,
     ];
 
     pub fn label(self) -> &'static str {
@@ -555,6 +562,7 @@ impl QuickAction {
             QuickAction::RunDiagnostics => "Run network diagnostics",
             QuickAction::OpenNetworkMap => "Open the Live Network Map",
             QuickAction::MiniMode => "Open mini mode",
+            QuickAction::FloatingBubble => "Show or hide the floating bubble",
         }
     }
 }
@@ -631,6 +639,9 @@ impl Default for Settings {
             proxy_port: 10808,
             auto_update: false,
             hotkeys: default_hotkeys(),
+            bubble: false,
+            bubble_opacity: 45,
+            bubble_pos: None,
             quick_actions: default_quick_actions(),
             notifications: Notifications::default(),
             auto_switch_server: false,
