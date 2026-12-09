@@ -1166,15 +1166,65 @@ fn render_png_at(app: &mut LoneShield, file: &std::path::Path, width: f32, heigh
     writer.write_image_data(&rgba).map_err(|e| e.to_string())
 }
 
+impl LoneShield {
+    fn page_content(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        nav::set_crumb(self.page);
+        ui.column().fill().children(|ui| match self.page {
+            Page::Dashboard => self.dashboard(ui, snap),
+            Page::Profiles => self.profiles_page(ui, snap),
+            Page::Servers => self.servers(ui, snap),
+            Page::Groups => self.groups_page(ui, snap),
+            Page::Intelligence => self.intel_page(ui, snap),
+            Page::Sharing => self.sharing_page(ui, snap),
+            Page::Map => self.map_page(ui, snap),
+            Page::Rules => self.rules(ui, snap),
+            Page::Packs => self.packs_page(ui, snap),
+            Page::Simulator => self.simulator_page(ui, snap),
+            Page::Logs => self.logs_page(ui, snap),
+            Page::Analytics => self.analytics_page(ui, snap),
+            Page::Doctor => self.doctor_page(ui, snap),
+            Page::Diagnostics => self.diagnostics_page(ui, snap),
+            Page::Health => self.health_page(ui, snap),
+            Page::Networks => self.networks_page(ui, snap),
+            Page::Dns => self.dns_page(ui, snap),
+            Page::Benchmark => self.bench_page(ui, snap),
+            Page::Compat => self.compat_page(ui, snap),
+            Page::Inspector => self.inspector_page(ui, snap),
+            Page::Timeline => self.timeline_page(ui, snap),
+            Page::Settings => self.settings_page(ui, snap),
+            Page::Backup => self.backup_page(ui, snap),
+        });
+    }
+}
+
 impl App for LoneShield {
     fn ui(&mut self, ui: &mut Ui<'_>) {
+        let snap = snapshot(&self.ctx, &mut self.slow);
+        let language = if snap.settings.language == "fa" { "fa" } else { "en" };
+        if i18n::sync_language(language) {
+            ui.set_locale(i18n::framework_locale(language));
+            self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        if i18n::take_language_toggle_request() {
+            let next = if language == "fa" { "en" } else { "fa" };
+            let saved = next.to_string();
+            if self.update_settings(|settings| settings.language = saved.clone()) {
+                if let Some(draft) = &mut self.settings_draft {
+                    draft.language = saved;
+                }
+                i18n::set_language(next);
+                ui.set_locale(i18n::framework_locale(next));
+                self.bus.tray_dirty.store(true, std::sync::atomic::Ordering::SeqCst);
+                ui.request_repaint();
+            }
+        }
         for (text, kind) in std::mem::take(&mut self.toasts) {
+            let text = i18n::tr_dynamic(&text);
             match kind {
                 ToastKind::Ok => ui.toast(text).success(),
                 ToastKind::Err => ui.toast(text).danger(),
             };
         }
-        let snap = snapshot(&self.ctx, &mut self.slow);
         if ui.window() == bubble::window() || self.bubble.preview.is_some() {
             self.bubble_ui(ui, &snap);
             return;
@@ -1200,33 +1250,13 @@ impl App for LoneShield {
             ui.request_repaint_after(std::time::Duration::from_secs(1));
         }
         ui.row().fill().items_stretch().children(|ui| {
-            self.sidebar(ui, &snap);
-            nav::set_crumb(self.page);
-            ui.column().fill().children(|ui| match self.page {
-                Page::Dashboard => self.dashboard(ui, &snap),
-                Page::Profiles => self.profiles_page(ui, &snap),
-                Page::Servers => self.servers(ui, &snap),
-                Page::Groups => self.groups_page(ui, &snap),
-                Page::Intelligence => self.intel_page(ui, &snap),
-                Page::Sharing => self.sharing_page(ui, &snap),
-                Page::Map => self.map_page(ui, &snap),
-                Page::Rules => self.rules(ui, &snap),
-                Page::Packs => self.packs_page(ui, &snap),
-                Page::Simulator => self.simulator_page(ui, &snap),
-                Page::Logs => self.logs_page(ui, &snap),
-                Page::Analytics => self.analytics_page(ui, &snap),
-                Page::Doctor => self.doctor_page(ui, &snap),
-                Page::Diagnostics => self.diagnostics_page(ui, &snap),
-                Page::Health => self.health_page(ui, &snap),
-                Page::Networks => self.networks_page(ui, &snap),
-                Page::Dns => self.dns_page(ui, &snap),
-                Page::Benchmark => self.bench_page(ui, &snap),
-                Page::Compat => self.compat_page(ui, &snap),
-                Page::Inspector => self.inspector_page(ui, &snap),
-                Page::Timeline => self.timeline_page(ui, &snap),
-                Page::Settings => self.settings_page(ui, &snap),
-                Page::Backup => self.backup_page(ui, &snap),
-            });
+            if i18n::is_persian() {
+                self.page_content(ui, &snap);
+                self.sidebar(ui, &snap);
+            } else {
+                self.sidebar(ui, &snap);
+                self.page_content(ui, &snap);
+            }
         });
         self.palette(ui, &snap);
         if self.is_busy("scan") || self.is_busy("doctor") {

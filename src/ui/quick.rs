@@ -130,8 +130,8 @@ impl LoneShield {
         let mut profile: Option<String> = None;
         let mut server: Option<String> = None;
         let query = self.palette_search.trim().to_lowercase();
-        ui.dialog("quick").title("Quick Actions").children(|ui| {
-            ui.text_input(&mut self.palette_search).placeholder("Search actions, profiles and servers").w_fill();
+        ui.dialog("quick").title(super::i18n::tr("Quick Actions")).children(|ui| {
+            ui.text_input(&mut self.palette_search).placeholder(super::i18n::tr("Search actions, profiles and servers")).w_fill();
             let (color, label) = state_look(&snap.tunnel.state);
             ui.row().gap(8).items_center().children(|ui| {
                 dot(ui, color, 8.0);
@@ -201,7 +201,7 @@ impl LoneShield {
             ui.row().w_fill().gap(10).items_center().children(|ui| {
                 dot(ui, color, 10.0);
                 ui.text(label).text_size(18).font_extrabold().w_fill();
-                if ui.button("Open").icon(IconName::WindowMaximize).icon_only().small().ghost().tooltip("Open LoneShield").clicked() {
+                if ui.button(super::i18n::tr("Open")).icon(IconName::WindowMaximize).icon_only().small().ghost().tooltip(super::i18n::tr("Open LoneShield")).clicked() {
                     open_main = true;
                 }
             });
@@ -227,7 +227,7 @@ impl LoneShield {
                         hint(ui, "Latency");
                         match t.latency_ms {
                             Some(ms) => drop(ui.text(format_args!("{ms} ms")).mono().text_sm()),
-                            None => drop(ui.text("not measured yet").text_sm().text_color(TEXT_FAINT)),
+                            None => drop(ui.text(super::i18n::tr("not measured yet")).text_sm().text_color(TEXT_FAINT)),
                         }
                     });
                 }
@@ -301,7 +301,7 @@ impl LoneShield {
         panel(ui).children(|ui| {
             card_title(ui, "Keyboard shortcuts", Some("Work while LoneShield is in the background"));
             let dups = crate::hotkeys::duplicates(&hotkeys);
-            let columns = [TableColumn::new("Action").w_fill(), TableColumn::new("Shortcut").w(190), TableColumn::new("Status").w(190), TableColumn::new("").w(150)];
+            let columns = [TableColumn::new(super::i18n::tr("Action")).w_fill(), TableColumn::new(super::i18n::tr("Shortcut")).w(190), TableColumn::new(super::i18n::tr("Status")).w(190), TableColumn::new(super::i18n::tr("")).w(150)];
             let mut remove = None;
             let mut record = None;
             let mut toggle = None;
@@ -309,7 +309,7 @@ impl LoneShield {
             let height = kit::table_height(ui, hotkeys.len());
             ui.table(&columns, hotkeys.len()).h(height).show(|row, i| {
                 let h = &hotkeys[i];
-                row.text(h.action.label());
+                row.text(super::i18n::tr_dynamic(h.action.label()));
                 row.cell(|ui| {
                     if recording == Some(i) {
                         tag(ui, "Press the keys…", kit::AMBER);
@@ -330,13 +330,13 @@ impl LoneShield {
                 row.cell(|ui| {
                     ui.row().gap(4).children(|ui| {
                         let mut on = h.enabled;
-                        if ui.switch(&mut on, "").aria_label("Enabled").changed() {
+                        if ui.switch(&mut on, super::i18n::tr("")).aria_label(super::i18n::tr("Enabled")).changed() {
                             toggle = Some((i, on));
                         }
-                        if ui.button("Change").small().ghost().clicked() {
+                        if ui.button(super::i18n::tr("Change")).small().ghost().clicked() {
                             record = Some(i);
                         }
-                        if ui.button("Remove").icon(IconName::Close).icon_only().small().ghost().tooltip("Remove").clicked() {
+                        if ui.button(super::i18n::tr("Remove")).icon(IconName::Close).icon_only().small().ghost().tooltip(super::i18n::tr("Remove")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -356,7 +356,7 @@ impl LoneShield {
             ui.row().gap(8).items_center().children(|ui| {
                 let unused: Vec<(QuickAction, &str)> = QuickAction::ALL.iter().filter(|a| !hotkeys.iter().any(|h| h.action == **a)).map(|a| (*a, a.label())).collect();
                 if !unused.is_empty() {
-                    let more = ui.button("Add shortcut").icon(IconName::Plus).small().outline().response();
+                    let more = ui.button(super::i18n::tr("Add shortcut")).icon(IconName::Plus).small().outline().response();
                     ui.dropdown_menu(&more).children(|ui| {
                         for (a, label) in &unused {
                             if ui.menu_item(*label).clicked() {
@@ -367,7 +367,7 @@ impl LoneShield {
                         }
                     });
                 }
-                if ui.button("Restore defaults").small().ghost().clicked() {
+                if ui.button(super::i18n::tr("Restore defaults")).small().ghost().clicked() {
                     hotkeys = default_hotkeys();
                     changed_keys = true;
                 }
@@ -391,7 +391,7 @@ impl LoneShield {
             ui.grid(260).w_fill().gap(6).children(|ui| {
                 for a in QuickAction::ALL {
                     let mut on = list.contains(&a);
-                    if ui.checkbox(&mut on, a.label()).changed() {
+                    if ui.checkbox(&mut on, super::i18n::tr_dynamic(a.label())).changed() {
                         if on {
                             list.push(a);
                         } else {
@@ -401,7 +401,7 @@ impl LoneShield {
                     }
                 }
             });
-            if ui.button("Restore defaults").small().ghost().clicked() {
+            if ui.button(super::i18n::tr("Restore defaults")).small().ghost().clicked() {
                 list = default_quick_actions();
                 changed = true;
             }
@@ -411,7 +411,7 @@ impl LoneShield {
             card_title(ui, "Floating bubble", None);
             hint(ui, "A small round button that stays on top of every window. Click it for a half-circle menu of the actions above with your connection's state; drag it anywhere, double-click to open LoneShield, right-click to hide it.");
             let mut on = snap.settings.bubble;
-            if ui.switch(&mut on, "Show the floating bubble").changed() {
+            if ui.switch(&mut on, super::i18n::tr("Show the floating bubble")).changed() {
                 self.update_settings(|s| s.bubble = on);
                 self.pending.bubble = Some(on);
             }
@@ -424,10 +424,10 @@ impl LoneShield {
                 hint(ui, "%");
             });
             ui.row().gap(8).children(|ui| {
-                if ui.button("Open mini mode").icon(IconName::FloatingWindow).small().outline().clicked() {
+                if ui.button(super::i18n::tr("Open mini mode")).icon(IconName::FloatingWindow).small().outline().clicked() {
                     self.pending.mini = true;
                 }
-                if ui.button("Open Quick Actions").icon(IconName::Zap).small().outline().clicked() {
+                if ui.button(super::i18n::tr("Open Quick Actions")).icon(IconName::Zap).small().outline().clicked() {
                     self.pending.palette = true;
                 }
             });
@@ -437,15 +437,15 @@ impl LoneShield {
             card_title(ui, "Notifications", None);
             let mut n = snap.settings.notifications.clone();
             let before = n.clone();
-            ui.switch(&mut n.connected, "Connection established");
-            ui.switch(&mut n.interrupted, "Connection interrupted or server not answering");
-            ui.switch(&mut n.profile_switched, "Profile switched");
-            ui.switch(&mut n.server_changed, "Server changed");
-            ui.switch(&mut n.recovery, "Automatic recovery and repairs");
+            ui.switch(&mut n.connected, super::i18n::tr("Connection established"));
+            ui.switch(&mut n.interrupted, super::i18n::tr("Connection interrupted or server not answering"));
+            ui.switch(&mut n.profile_switched, super::i18n::tr("Profile switched"));
+            ui.switch(&mut n.server_changed, super::i18n::tr("Server changed"));
+            ui.switch(&mut n.recovery, super::i18n::tr("Automatic recovery and repairs"));
             if n != before {
                 self.update_settings(|s| s.notifications = n.clone());
             }
-            if ui.button("Send a test notification").small().ghost().clicked() {
+            if ui.button(super::i18n::tr("Send a test notification")).small().ghost().clicked() {
                 crate::notify::send(true, "LoneShield", "Notifications work.");
             }
         });

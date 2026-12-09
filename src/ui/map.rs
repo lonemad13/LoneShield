@@ -249,12 +249,12 @@ impl LoneShield {
             kit::header(ui, "Live Network Map", "Which programs connect where, and which route each connection takes.", |_| {});
             if !connected {
                 panel(ui).children(|ui| {
-                    ui.empty("Not connected").icon(IconName::Map).description("Connect to see live connections. The map shows only real traffic that passes through LoneShield.");
+                    ui.empty(super::i18n::tr("Not connected")).icon(IconName::Map).description(super::i18n::tr("Connect to see live connections. The map shows only real traffic that passes through LoneShield."));
                 });
                 return;
             }
             ui.row().w_fill().gap(10).items_center().children(|ui| {
-                ui.text_input(&mut self.map.search).placeholder("Search programs or sites").w(260);
+                ui.text_input(&mut self.map.search).placeholder(super::i18n::tr("Search programs or sites")).w(260);
                 for (i, (label, color)) in [("Direct", DIRECT), ("Proxy", PROXY), ("Local", LOCAL)].iter().enumerate() {
                     ui.row().gap(6).items_center().children(|ui| {
                         dot(ui, *color, 8.0);
@@ -263,16 +263,16 @@ impl LoneShield {
                 }
                 ui.spacer();
                 let mut m = mask;
-                if ui.switch(&mut m, "Hide full site names").changed() {
+                if ui.switch(&mut m, super::i18n::tr("Hide full site names")).changed() {
                     self.update_settings(|s| s.mask_destinations = m);
                 }
-                if ui.button("Zoom out").icon(IconName::ZoomOut).icon_only().small().outline().tooltip("Zoom out").clicked() {
+                if ui.button(super::i18n::tr("Zoom out")).icon(IconName::ZoomOut).icon_only().small().outline().tooltip(super::i18n::tr("Zoom out")).clicked() {
                     self.map.zoom = (self.map.zoom / 1.25).max(0.4);
                 }
-                if ui.button("Zoom in").icon(IconName::ZoomIn).icon_only().small().outline().tooltip("Zoom in").clicked() {
+                if ui.button(super::i18n::tr("Zoom in")).icon(IconName::ZoomIn).icon_only().small().outline().tooltip(super::i18n::tr("Zoom in")).clicked() {
                     self.map.zoom = (self.map.zoom * 1.25).min(3.0);
                 }
-                if ui.button("Reset view").icon(IconName::Locate).icon_only().small().outline().tooltip("Reset view").clicked() {
+                if ui.button(super::i18n::tr("Reset view")).icon(IconName::Locate).icon_only().small().outline().tooltip(super::i18n::tr("Reset view")).clicked() {
                     self.map.zoom = 1.0;
                     self.map.pan = (0.0, 0.0);
                 }
@@ -500,7 +500,7 @@ impl LoneShield {
                             });
                         }
                     }
-                    if ui.button("Set routes on the Dashboard").small().ghost().clicked() {
+                    if ui.button(super::i18n::tr("Set routes on the Dashboard")).small().ghost().clicked() {
                         self.expanded_app = Some(name.clone());
                         self.page = super::Page::Dashboard;
                     }
@@ -542,7 +542,7 @@ impl LoneShield {
                             });
                             hint(ui, format_args!("Used by {} · ↑ {} ↓ {}", d.apps.join(", "), format_bytes(d.up), format_bytes(d.down)));
                             if !mask {
-                                if ui.button("Why this route?").icon(IconName::Diagram).small().ghost().clicked() {
+                                if ui.button(super::i18n::tr("Why this route?")).icon(IconName::Diagram).small().ghost().clicked() {
                                     self.open_simulator(d.apps.first().cloned(), Some(d.host.clone()));
                                 }
                             }

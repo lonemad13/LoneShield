@@ -96,7 +96,7 @@ impl LoneShield {
         kit::page(ui, 20.0, |ui| {
             let mut create = false;
             kit::header(ui, "Server groups", "Route traffic through a group of servers that fails over, picks the best one, or stays fixed.", |ui| {
-                if ui.button("New group").icon(IconName::Plus).primary().disabled(snap.profiles.is_empty()).clicked() {
+                if ui.button(super::i18n::tr("New group")).icon(IconName::Plus).primary().disabled(snap.profiles.is_empty()).clicked() {
                     create = true;
                 }
             });
@@ -105,7 +105,7 @@ impl LoneShield {
             }
             if snap.groups.is_empty() {
                 panel(ui).children(|ui| {
-                    ui.empty("No groups yet").icon(IconName::Folders).description("Make a group, then choose it as the server of a rule or a rule pack: Gaming through two low-latency servers that fail over, Streaming through the fastest one, and so on.");
+                    ui.empty(super::i18n::tr("No groups yet")).icon(IconName::Folders).description(super::i18n::tr("Make a group, then choose it as the server of a rule or a rule pack: Gaming through two low-latency servers that fail over, Streaming through the fastest one, and so on."));
                 });
             }
             for g in &snap.groups {
@@ -134,20 +134,20 @@ impl LoneShield {
                                 }, g.check_secs));
                             });
                             let mut on = g.enabled;
-                            if ui.switch(&mut on, "").aria_label("Enabled").changed() {
+                            if ui.switch(&mut on, super::i18n::tr("")).aria_label(super::i18n::tr("Enabled")).changed() {
                                 toggle = Some((g.clone(), on));
                             }
-                            if ui.button("Test").small().outline().loading(self.is_busy(&format!("group:{}", g.id))).clicked() {
+                            if ui.button(super::i18n::tr("Test")).small().outline().loading(self.is_busy(&format!("group:{}", g.id))).clicked() {
                                 test = Some(g.id.clone());
                             }
-                            if ui.button("Edit").small().ghost().clicked() {
+                            if ui.button(super::i18n::tr("Edit")).small().ghost().clicked() {
                                 edit = Some(g.clone());
                             }
-                            if ui.button("Delete").icon(IconName::Trash).icon_only().small().ghost().tooltip("Delete").clicked() {
+                            if ui.button(super::i18n::tr("Delete")).icon(IconName::Trash).icon_only().small().ghost().tooltip(super::i18n::tr("Delete")).clicked() {
                                 delete = Some(g.id.clone());
                             }
                         });
-                        let columns = [TableColumn::new("#").w(32), TableColumn::new("Server").w_fill(), TableColumn::new("Health").w(150), TableColumn::new("Score").w(70), TableColumn::new("").w(90)];
+                        let columns = [TableColumn::new(super::i18n::tr("#")).w(32), TableColumn::new(super::i18n::tr("Server")).w_fill(), TableColumn::new(super::i18n::tr("Health")).w(150), TableColumn::new(super::i18n::tr("Score")).w(70), TableColumn::new(super::i18n::tr("")).w(90)];
                         let scores = self.ctx.intel.scores(&g.members, self.ctx.scenario());
                         let height = kit::table_height(ui, g.members.len());
                         ui.table(&columns, g.members.len()).h(height).show(|row, i| {
@@ -167,12 +167,12 @@ impl LoneShield {
                                     Some(ms) => drop(ui.text(format_args!("{ms} ms · {} ok", m.ok_streak)).mono().text_sm().text_color(delay_color(ms as u64))),
                                     None => drop(ui.text(format_args!("no answer ×{}", m.fail_streak)).text_sm().text_color(RED)),
                                 },
-                                _ if l.is_some() => drop(ui.text("not checked yet").text_sm().text_color(TEXT_FAINT)),
-                                _ => drop(ui.text("checked while connected").text_sm().text_color(TEXT_FAINT)),
+                                _ if l.is_some() => drop(ui.text(super::i18n::tr("not checked yet")).text_sm().text_color(TEXT_FAINT)),
+                                _ => drop(ui.text(super::i18n::tr("checked while connected")).text_sm().text_color(TEXT_FAINT)),
                             });
                             row.cell(|ui| match scores.iter().find(|s| &s.server_id == id).and_then(|s| s.score) {
                                 Some(v) => drop(ui.text(v).mono().text_sm().text_color(super::intel_page::score_color(v))),
-                                None => drop(ui.text("—").text_color(TEXT_FAINT)),
+                                None => drop(ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT)),
                             });
                             row.cell(|ui| {
                                 if l.map(|l| l.members.iter().any(|m| &m.server_id == id && m.tag == l.active)).unwrap_or(false) {
@@ -233,14 +233,14 @@ impl LoneShield {
             ui.dialog("group-edit").title(if g.id.is_empty() { "New server group" } else { "Edit server group" }).children(|ui| {
                 ui.row().w_fill().gap(12).children(|ui| {
                     field_w(ui, None, "Name", |ui| {
-                        ui.text_input(&mut g.name).placeholder("Gaming").w_fill();
+                        ui.text_input(&mut g.name).placeholder(super::i18n::tr("Gaming")).w_fill();
                     });
                     field_w(ui, Some(200.0), "Strategy", |ui| {
-                        let opts = [(GroupStrategy::Failover, "Failover"), (GroupStrategy::Auto, "Automatic"), (GroupStrategy::Fixed, "Fixed")];
+                        let opts = [(GroupStrategy::Failover, super::i18n::tr("Failover")), (GroupStrategy::Auto, super::i18n::tr("Automatic")), (GroupStrategy::Fixed, super::i18n::tr("Fixed priority"))];
                         ui.select(&mut g.strategy, &opts).w_fill();
                     });
                 });
-                ui.field("Description").children(|ui| {
+                ui.field(super::i18n::tr("Description")).children(|ui| {
                     ui.text_input(&mut g.description).w_fill();
                 });
                 hint(ui, match g.strategy {
@@ -248,21 +248,21 @@ impl LoneShield {
                     GroupStrategy::Auto => "Uses the server with the best measured quality for your profile, switching only for a clear and lasting gain.",
                     GroupStrategy::Fixed => "Always uses the preferred server; the others are only checked.",
                 });
-                ui.text("Servers, highest priority first").font_semibold();
+                ui.text(super::i18n::tr("Servers, highest priority first")).font_semibold();
                 let mut up = None;
                 let mut remove = None;
                 for (i, id) in g.members.iter().enumerate() {
                     ui.row().w_fill().gap(6).items_center().children(|ui| {
                         ui.text(i + 1).mono().text_sm().text_color(TEXT_MUTED).w(20);
                         ui.text(snap.server_name(id)).w_fill().truncate();
-                        if ui.button("Up").icon(IconName::ArrowUp).icon_only().small().ghost().disabled(i == 0).tooltip("Move up").clicked() {
+                        if ui.button(super::i18n::tr("Up")).icon(IconName::ArrowUp).icon_only().small().ghost().disabled(i == 0).tooltip(super::i18n::tr("Move up")).clicked() {
                             up = Some(i);
                         }
                         let mut pref = g.preferred.as_ref() == Some(id);
-                        if ui.checkbox(&mut pref, "Preferred").changed() {
+                        if ui.checkbox(&mut pref, super::i18n::tr("Preferred")).changed() {
                             g.preferred = if pref { Some(id.clone()) } else { None };
                         }
-                        if ui.button("Remove").icon(IconName::Close).icon_only().small().ghost().tooltip("Remove").clicked() {
+                        if ui.button(super::i18n::tr("Remove")).icon(IconName::Close).icon_only().small().ghost().tooltip(super::i18n::tr("Remove")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -274,7 +274,7 @@ impl LoneShield {
                     g.members.remove(i);
                 }
                 let mut add = String::new();
-                let options: Vec<(String, String)> = std::iter::once((String::new(), "Add a server…".to_string())).chain(snap.profiles.iter().filter(|p| !g.members.contains(&p.id)).map(|p| (p.id.clone(), p.name.clone()))).collect();
+                let options: Vec<(String, String)> = std::iter::once((String::new(), super::i18n::tr("Add a server…").to_string())).chain(snap.profiles.iter().filter(|p| !g.members.contains(&p.id)).map(|p| (p.id.clone(), p.name.clone()))).collect();
                 if ui.select(&mut add, &options).w_fill().changed() && !add.is_empty() {
                     g.members.push(add);
                 }
@@ -293,7 +293,7 @@ impl LoneShield {
                     hint(ui, "A group never switches more than once a minute or six times an hour.");
                 });
                 ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button("Save").primary().disabled(g.name.trim().is_empty() || g.members.is_empty()).clicked() {
+                    if ui.button(super::i18n::tr("Save")).primary().disabled(g.name.trim().is_empty() || g.members.is_empty()).clicked() {
                         save = true;
                     }
                 });
@@ -340,10 +340,10 @@ impl LoneShield {
                 let mut run = false;
                 ui.row().w_fill().gap(10).items_end().children(|ui| {
                     field_w(ui, Some(220.0), "Program (name or path)", |ui| {
-                        ui.text_input(&mut self.adv.sim_program).placeholder("chrome.exe").w_fill();
+                        ui.text_input(&mut self.adv.sim_program).placeholder(super::i18n::tr("chrome.exe")).w_fill();
                     });
                     field_w(ui, None, "Site or address", |ui| {
-                        if ui.text_input(&mut self.adv.sim_dest).placeholder("github.com").w_fill().submitted() {
+                        if ui.text_input(&mut self.adv.sim_dest).placeholder(super::i18n::tr("github.com")).w_fill().submitted() {
                             run = true;
                         }
                     });
@@ -353,12 +353,12 @@ impl LoneShield {
                         }
                         ui.number_input(&mut self.adv.sim_port, 1..=65535).w_fill();
                     });
-                    if ui.button("Simulate").icon(IconName::Play).primary().loading(self.is_busy("sim")).clicked() {
+                    if ui.button(super::i18n::tr("Simulate")).icon(IconName::Play).primary().loading(self.is_busy("sim")).clicked() {
                         run = true;
                     }
                 });
                 ui.row().gap(16).items_center().children(|ui| {
-                    ui.checkbox(&mut self.adv.sim_resolve, "Resolve the name (to check address rules)");
+                    ui.checkbox(&mut self.adv.sim_resolve, super::i18n::tr("Resolve the name (to check address rules)"));
                     hint(ui, format_args!("Profile: {} · mode {}", snap.active_usage_profile().map(|p| p.name.as_str()).unwrap_or("none"), super::pages::mode_label(snap.settings.mode)));
                 });
                 if run {
@@ -377,7 +377,7 @@ impl LoneShield {
                         });
                         if r.decision.estimated {
                             let ((), rr) = ui.row().children_with_response(|ui| tag(ui, "Estimated", AMBER));
-                            ui.tooltip(&rr, "Part of the decision depends on information only real traffic provides (see below).");
+                            ui.tooltip(&rr, super::i18n::tr("Part of the decision depends on information only real traffic provides (see below)."));
                         } else {
                             tag(ui, "Rules fully evaluated", GREEN);
                         }
@@ -395,7 +395,7 @@ impl LoneShield {
                         }
                         if let Some(res) = &r.resolved {
                             ui.row().w_fill().gap(10).children(|ui| {
-                                ui.text("Address").text_sm().font_semibold().w(70);
+                                ui.text(super::i18n::tr("Address")).text_sm().font_semibold().w(70);
                                 ui.text(res).text_sm().w_fill();
                             });
                         }
@@ -410,7 +410,7 @@ impl LoneShield {
                         ui.alert(w).warning();
                     }
                     divider(ui);
-                    ui.text("How the decision was made").font_semibold();
+                    ui.text(super::i18n::tr("How the decision was made")).font_semibold();
                     // The flow: every rule in order; the deciding one highlighted, the rest faded.
                     ui.column().w_fill().gap(0).children(|ui| {
                         for (n, s) in r.decision.steps.iter().enumerate() {
@@ -441,7 +441,7 @@ impl LoneShield {
                         }
                         ui.row().w_fill().gap(10).items_center().children(|ui| {
                             ui.column().w(18).items_center().children(|ui| dot(ui, if r.decision.decided_by.is_none() { GREEN } else { TEXT_FAINT }, 8.0));
-                            ui.text("Final rule: everything else goes through the proxy").text_sm().text_color(if r.decision.decided_by.is_none() { kit::TEXT } else { TEXT_FAINT }).w_fill();
+                            ui.text(super::i18n::tr("Final rule: everything else goes through the proxy")).text_sm().text_color(if r.decision.decided_by.is_none() { kit::TEXT } else { TEXT_FAINT }).w_fill();
                         });
                     });
                 });
@@ -450,15 +450,15 @@ impl LoneShield {
             // Batch
             panel(ui).children(|ui| {
                 card_title(ui, "Batch simulation", Some("One per line: site, or program and site"));
-                ui.text_input(&mut self.adv.batch).multiline(4).placeholder("github.com\nchrome.exe youtube.com\ntelegram.exe 149.154.167.51").w_fill();
+                ui.text_input(&mut self.adv.batch).multiline(4).placeholder(super::i18n::tr("github.com\nchrome.exe youtube.com\ntelegram.exe 149.154.167.51")).w_fill();
                 ui.row().gap(8).children(|ui| {
-                    if ui.button("Simulate all").outline().loading(self.is_busy("batch")).disabled(self.adv.batch.trim().is_empty()).clicked() {
+                    if ui.button(super::i18n::tr("Simulate all")).outline().loading(self.is_busy("batch")).disabled(self.adv.batch.trim().is_empty()).clicked() {
                         batch = true;
                     }
                 });
                 if !self.adv.batch_results.is_empty() {
                     let rows = &self.adv.batch_results;
-                    let columns = [TableColumn::new("Destination").w_fill(), TableColumn::new("Program").w(120), TableColumn::new("Rule").w(260), TableColumn::new("Route").w(180)];
+                    let columns = [TableColumn::new(super::i18n::tr("Destination")).w_fill(), TableColumn::new(super::i18n::tr("Program")).w(120), TableColumn::new(super::i18n::tr("Rule")).w(260), TableColumn::new(super::i18n::tr("Route")).w(180)];
                     let height = kit::table_height(ui, rows.len());
                     ui.table(&columns, rows.len()).h(height).show(|row, i| {
                         let (line, res) = &rows[i];
@@ -490,8 +490,8 @@ impl LoneShield {
             // Rule inspector
             panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("Rule inspector").text_size(16).font_bold();
-                    if ui.button("Check all rules").icon(IconName::Search).small().outline().loading(self.is_busy("inspect")).clicked() {
+                    ui.text(super::i18n::tr("Rule inspector")).text_size(16).font_bold();
+                    if ui.button(super::i18n::tr("Check all rules")).icon(IconName::Search).small().outline().loading(self.is_busy("inspect")).clicked() {
                         inspect = true;
                     }
                 });
@@ -499,7 +499,7 @@ impl LoneShield {
                 match &self.adv.findings {
                     None => {}
                     Some(f) if f.is_empty() => {
-                        ui.alert("Every rule can apply and none contradict each other.").success();
+                        ui.alert(super::i18n::tr("Every rule can apply and none contradict each other.")).success();
                     }
                     Some(f) => {
                         for x in f {
@@ -523,8 +523,8 @@ impl LoneShield {
             // History
             panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("Recent simulations").text_size(16).font_bold();
-                    if !history.is_empty() && ui.button("Clear").small().ghost().clicked() {
+                    ui.text(super::i18n::tr("Recent simulations")).text_size(16).font_bold();
+                    if !history.is_empty() && ui.button(super::i18n::tr("Clear")).small().ghost().clicked() {
                         features::sim_history_clear(&self.ctx);
                     }
                 });
@@ -536,7 +536,7 @@ impl LoneShield {
                         ui.text(format_time(Some(h.ts))).mono().text_sm().text_color(TEXT_MUTED);
                         ui.text(format_args!("{}{}", h.request.process.clone().map(|p| format!("{p} → ")).unwrap_or_default(), h.request.domain.clone().or(h.request.ip.map(|i| i.to_string())).unwrap_or_default())).text_sm().w_fill().truncate();
                         ui.text(&h.outbound).text_sm().truncate();
-                        if ui.button("Again").small().ghost().tooltip("Run again with today's rules, to compare").clicked() {
+                        if ui.button(super::i18n::tr("Again")).small().ghost().tooltip(super::i18n::tr("Run again with today's rules, to compare")).clicked() {
                             rerun = Some(h.request.clone());
                         }
                     });
@@ -582,15 +582,15 @@ impl LoneShield {
             let mut import_file = false;
             let mut open_new = false;
             kit::header(ui, "Rule packs", "Install ready-made sets of rules, share your own, and keep them up to date.", |ui| {
-                if ui.button("Import file").icon(IconName::FolderOpen).outline().clicked() {
+                if ui.button(super::i18n::tr("Import file")).icon(IconName::FolderOpen).outline().clicked() {
                     import_file = true;
                 }
-                if ui.button("Pack my rules").icon(IconName::Package).outline().disabled(snap.rules.is_empty()).clicked() {
+                if ui.button(super::i18n::tr("Pack my rules")).icon(IconName::Package).outline().disabled(snap.rules.is_empty()).clicked() {
                     open_new = true;
                 }
             });
             if import_file {
-                ui.show_file_dialog("pack-file", cpui::FileDialog::open_file().title("Choose a rule pack").filter("LoneShield rule pack", &["json", "loneshieldpack"]));
+                ui.show_file_dialog("pack-file", cpui::FileDialog::open_file().title(super::i18n::tr("Choose a rule pack")).filter(super::i18n::tr("LoneShield rule pack"), &["json", "loneshieldpack"]));
             }
             if let Some(path) = ui.file_dialog_result("pack-file").and_then(|p| p.first()).cloned() {
                 match std::fs::metadata(&path).map(|m| m.len()) {
@@ -632,15 +632,15 @@ impl LoneShield {
                                 });
                                 let mut via = p.via.clone();
                                 ui.column().w(200).children(|ui| {
-                                    if ui.select(&mut via, &vias).w_fill().tooltip("Server for this pack's Proxy rules").changed() {
+                                    if ui.select(&mut via, &vias).w_fill().tooltip(super::i18n::tr("Server for this pack's Proxy rules")).changed() {
                                         act = Some(PackAct::Via(p.id.clone(), via.clone()));
                                     }
                                 });
                                 let mut on = p.enabled;
-                                if ui.switch(&mut on, "").aria_label("Enabled").changed() {
+                                if ui.switch(&mut on, super::i18n::tr("")).aria_label(super::i18n::tr("Enabled")).changed() {
                                     act = Some(PackAct::Enable(p.id.clone(), on));
                                 }
-                                let more = ui.button("More").icon_end(IconName::ChevronDown).small().ghost().response();
+                                let more = ui.button(super::i18n::tr("More")).icon_end(IconName::ChevronDown).small().ghost().response();
                                 ui.dropdown_menu(&more).children(|ui| {
                                     if ui.menu_item("Rules").icon(IconName::List).clicked() {
                                         act = Some(PackAct::Details(p.id.clone()));
@@ -692,7 +692,7 @@ impl LoneShield {
                                 tag_neutral(ui, &b.category);
                             });
                             hint(ui, &b.description);
-                            if ui.button(if installed { "Installed" } else { "Review and install" }).small().outline().disabled(installed).clicked() {
+                            if ui.button(super::i18n::tr(if installed { "Installed" } else { "Review and install" })).small().outline().disabled(installed).clicked() {
                                 act = Some(PackAct::Preview(b.clone(), Some("builtin".into())));
                             }
                         });
@@ -706,7 +706,7 @@ impl LoneShield {
                                     tag_neutral(ui, &e.category);
                                 });
                                 hint(ui, format_args!("v{} · {}", e.version, e.description));
-                                if ui.button(if installed { "Installed" } else { "Download and review" }).small().outline().disabled(installed).loading(self.busy.contains(&format!("pack:{}", e.id))).clicked() {
+                                if ui.button(super::i18n::tr(if installed { "Installed" } else { "Download and review" })).small().outline().disabled(installed).loading(self.busy.contains(&format!("pack:{}", e.id))).clicked() {
                                     act = Some(PackAct::Fetch(src.clone(), e.clone()));
                                 }
                             });
@@ -717,8 +717,8 @@ impl LoneShield {
 
             panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("Sources").text_size(16).font_bold();
-                    if ui.button("Refresh").icon(IconName::Refresh).small().outline().loading(self.is_busy("sources")).disabled(snap.sources.is_empty()).clicked() {
+                    ui.text(super::i18n::tr("Sources")).text_size(16).font_bold();
+                    if ui.button(super::i18n::tr("Refresh")).icon(IconName::Refresh).small().outline().loading(self.is_busy("sources")).disabled(snap.sources.is_empty()).clicked() {
                         act = Some(PackAct::Refresh);
                     }
                 });
@@ -731,15 +731,15 @@ impl LoneShield {
                         if let Some(e) = &s.last_error {
                             ui.text(e).text_sm().text_color(RED);
                         }
-                        if ui.button("Remove").small().ghost().clicked() {
+                        if ui.button(super::i18n::tr("Remove")).small().ghost().clicked() {
                             act = Some(PackAct::RemoveSource(s.id.clone()));
                         }
                     });
                 }
                 ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text_input(&mut self.adv.source_name).placeholder("Name").w(160);
-                    ui.text_input(&mut self.adv.source_url).placeholder("https://example.com/loneshield-packs.json").w_fill();
-                    if ui.button("Add source").small().disabled(self.adv.source_url.trim().is_empty()).clicked() {
+                    ui.text_input(&mut self.adv.source_name).placeholder(super::i18n::tr("Name")).w(160);
+                    ui.text_input(&mut self.adv.source_url).placeholder(super::i18n::tr("https://example.com/loneshield-packs.json")).w_fill();
+                    if ui.button(super::i18n::tr("Add source")).small().disabled(self.adv.source_url.trim().is_empty()).clicked() {
                         act = Some(PackAct::AddSource);
                     }
                 });
@@ -846,7 +846,7 @@ impl LoneShield {
                 }
                 hint(ui, "Your own rules are never changed: they come first and win any conflict.");
                 ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button(if pv.installed_version.is_some() { "Update" } else { "Install" }).primary().clicked() {
+                    if ui.button(super::i18n::tr(if pv.installed_version.is_some() { "Update" } else { "Install" })).primary().clicked() {
                         install = true;
                     }
                 });
@@ -864,25 +864,28 @@ impl LoneShield {
         }
 
         let mut create = false;
-        ui.dialog("pack-new").title("Make a pack from your rules").children(|ui| {
+        ui.dialog("pack-new").title(super::i18n::tr("Make a pack from your rules")).children(|ui| {
             ui.row().w_fill().gap(12).children(|ui| {
                 field_w(ui, None, "Name", |ui| {
                     ui.text_input(&mut self.adv.pack_name).w_fill();
                 });
                 field_w(ui, Some(180.0), "Category", |ui| {
-                    let cats: Vec<(String, &str)> = crate::packs::CATEGORIES.iter().map(|c| (c.to_string(), *c)).collect();
+                    let cats: Vec<(String, String)> = crate::packs::CATEGORIES.iter().map(|c| (c.to_string(), super::i18n::tr_dynamic(c))).collect();
                     ui.select(&mut self.adv.pack_cat, &cats).w_fill();
                 });
             });
-            ui.field("Description").children(|ui| {
+            ui.field(super::i18n::tr("Description")).children(|ui| {
                 ui.text_input(&mut self.adv.pack_desc).w_fill();
             });
-            ui.text("Rules").font_semibold();
+            ui.text(super::i18n::tr("Rules")).font_semibold();
             ui.column().w_fill().max_h(260).children(|ui| {
                 ui.scroll().w_fill().h(240).children(|ui| {
                     for r in &snap.rules {
                         let mut on = self.adv.pack_rules.contains(&r.id);
-                        if ui.checkbox(&mut on, format!("{} {}{}", r.value, if r.action == crate::model::RouteAction::Direct { "→ Direct" } else { "→ Proxy" }, r.program.as_ref().map(|p| format!(" in {p}")).unwrap_or_default())).changed() {
+                        let route = super::i18n::tr(if r.action == crate::model::RouteAction::Direct { "Direct" } else { "Proxy" });
+                        let scope = r.program.as_ref().map(|p| if super::i18n::is_persian() { format!(" در {p}") } else { format!(" in {p}") }).unwrap_or_default();
+                        let label = if super::i18n::is_persian() { format!("{} ← {route}{scope}", r.value) } else { format!("{} → {route}{scope}", r.value) };
+                        if ui.checkbox(&mut on, label).changed() {
                             if on {
                                 self.adv.pack_rules.insert(r.id.clone());
                             } else {
@@ -892,9 +895,9 @@ impl LoneShield {
                     }
                 });
             });
-            ui.checkbox(&mut self.adv.pack_move, "Move them into the pack (instead of keeping copies in your rules)");
+            ui.checkbox(&mut self.adv.pack_move, super::i18n::tr("Move them into the pack (instead of keeping copies in your rules)"));
             ui.row().w_fill().justify_end().children(|ui| {
-                if ui.button("Create").primary().disabled(self.adv.pack_rules.is_empty() || self.adv.pack_name.trim().is_empty()).clicked() {
+                if ui.button(super::i18n::tr("Create")).primary().disabled(self.adv.pack_rules.is_empty() || self.adv.pack_name.trim().is_empty()).clicked() {
                     create = true;
                 }
             });
@@ -935,15 +938,15 @@ impl LoneShield {
         kit::page(ui, 18.0, |ui| {
             kit::header(ui, "App traffic", "How much each program sends and receives through LoneShield, live and over time. Kept on this computer only.", |_| {});
             if !enabled {
-                ui.alert("Collection is off. Turn it on below to record traffic per program.").warning();
+                ui.alert(super::i18n::tr("Collection is off. Turn it on below to record traffic per program.")).warning();
             }
             ui.row().w_fill().gap(12).items_center().children(|ui| {
                 ui.segmented(&mut self.adv.range).children(|g| {
-                    g.item(0, "Last hour");
-                    g.item(1, "24 hours");
-                    g.item(2, "7 days");
-                    g.item(3, "30 days");
-                    g.item(4, "Custom");
+                    g.item(0, super::i18n::tr("Last hour"));
+                    g.item(1, super::i18n::tr("24 hours"));
+                    g.item(2, super::i18n::tr("7 days"));
+                    g.item(3, super::i18n::tr("30 days"));
+                    g.item(4, super::i18n::tr("Custom"));
                 });
                 if self.adv.range == 4 {
                     if self.adv.custom_days == 0 {
@@ -1010,20 +1013,20 @@ impl LoneShield {
             panel(ui).children(|ui| {
                 card_title(ui, "Programs", Some(&format!("{} with traffic", totals.len())));
                 ui.row().w_fill().gap(10).items_center().children(|ui| {
-                    ui.text_input(&mut self.adv.app_search).placeholder("Search programs").w(220);
+                    ui.text_input(&mut self.adv.app_search).placeholder(super::i18n::tr("Search programs")).w(220);
                     ui.segmented(&mut self.adv.route_filter).children(|g| {
-                        g.item(None, "All routes");
-                        g.item(Some("DIRECT"), "Mostly direct");
-                        g.item(Some("PROXY"), "Mostly proxy");
+                        g.item(None, super::i18n::tr("All routes"));
+                        g.item(Some("DIRECT"), super::i18n::tr("Mostly direct"));
+                        g.item(Some("PROXY"), super::i18n::tr("Mostly proxy"));
                     });
-                    ui.checkbox(&mut self.adv.active_only, "Active now");
+                    ui.checkbox(&mut self.adv.active_only, super::i18n::tr("Active now"));
                 });
                 ui.row().gap(8).items_center().children(|ui| {
                     hint(ui, "Sort by");
                     ui.segmented(&mut self.adv.sort).children(|g| {
-                        g.item(0, "Total");
-                        g.item(1, "Download");
-                        g.item(2, "Upload");
+                        g.item(0, super::i18n::tr("Total"));
+                        g.item(1, super::i18n::tr("Download"));
+                        g.item(2, super::i18n::tr("Upload"));
                     });
                 });
                 let q = self.adv.app_search.to_lowercase();
@@ -1046,7 +1049,7 @@ impl LoneShield {
                     hint(ui, "No program matches.");
                     return;
                 }
-                let columns = [TableColumn::new("Program").w_fill(), TableColumn::new("Download").w(78), TableColumn::new("Upload").w(72), TableColumn::new("Now").w(124), TableColumn::new("Route").w(70), TableColumn::new("Server").w(100), TableColumn::new("").w(70)];
+                let columns = [TableColumn::new(super::i18n::tr("Program")).w_fill(), TableColumn::new(super::i18n::tr("Download")).w(78), TableColumn::new(super::i18n::tr("Upload")).w(72), TableColumn::new(super::i18n::tr("Now")).w(124), TableColumn::new(super::i18n::tr("Route")).w(70), TableColumn::new(super::i18n::tr("Server")).w(100), TableColumn::new(super::i18n::tr("")).w(70)];
                 let height = kit::table_height(ui, rows.len().min(40));
                 let selected = self.adv.app.clone();
                 let mut pick = None;
@@ -1064,7 +1067,7 @@ impl LoneShield {
                     let server = live.and_then(|a| a.outbound.clone()).and_then(|tag| self.ctx.tunnel.trace.lock().unwrap().as_ref().map(|tr| crate::route_eval::outbound_label(&tag, tr, &|id| snap.server_name(id), &|g| self.ctx.groups.active_of(g))));
                     row.text(server.unwrap_or_else(|| "—".into())).text_sm().truncate();
                     row.cell(|ui| {
-                        let b = ui.button(if selected.as_deref() == Some(t.app.as_str()) { "Hide" } else { "Details" }).small();
+                        let b = ui.button(super::i18n::tr(if selected.as_deref() == Some(t.app.as_str()) { "Hide" } else { "Details" })).small();
                         if b.ghost().clicked() {
                             pick = Some(t.app.clone());
                         }
@@ -1078,7 +1081,7 @@ impl LoneShield {
                         inset(ui).children(|ui| {
                             ui.row().w_fill().justify_between().items_center().children(|ui| {
                                 ui.text(&app).font_bold();
-                                if ui.button("Reset its statistics").small().ghost().clicked() {
+                                if ui.button(super::i18n::tr("Reset its statistics")).small().ghost().clicked() {
                                     reset = Some(app.clone());
                                 }
                             });
@@ -1108,7 +1111,7 @@ impl LoneShield {
                 card_title(ui, "Alerts and privacy", None);
                 let mut a = snap.settings.analytics.clone();
                 let before = a.clone();
-                ui.switch(&mut a.enabled, "Record traffic per program");
+                ui.switch(&mut a.enabled, super::i18n::tr("Record traffic per program"));
                 ui.row().w_fill().gap(12).children(|ui| {
                     field_w(ui, None, "Keep daily history (days)", |ui| {
                         ui.number_input(&mut a.retention_days, 1..=365).w_fill();
@@ -1120,12 +1123,12 @@ impl LoneShield {
                         ui.number_input(&mut a.total_daily_mb, 0..=10_000_000).w_fill();
                     });
                 });
-                ui.switch(&mut a.spike_alerts, "Alert when a program suddenly uses far more bandwidth than usual");
+                ui.switch(&mut a.spike_alerts, super::i18n::tr("Alert when a program suddenly uses far more bandwidth than usual"));
                 if a != before {
                     self.update_settings(|s| s.analytics = a.clone());
                 }
                 hint(ui, "Only program names and byte counts are stored, never sites. Nothing is uploaded. Hourly detail is kept for 7 days.");
-                if ui.button("Clear all statistics").small().danger().clicked() {
+                if ui.button(super::i18n::tr("Clear all statistics")).small().danger().clicked() {
                     clear = true;
                 }
             });
@@ -1166,11 +1169,11 @@ impl LoneShield {
                         hint(ui, format_args!("measured now {m} kbit/s"));
                     }
                     let mut on = l.enabled;
-                    if ui.switch(&mut on, "").aria_label("Enabled").changed() {
+                    if ui.switch(&mut on, super::i18n::tr("")).aria_label(super::i18n::tr("Enabled")).changed() {
                         l.enabled = on;
                         changed = Some(Vec::new());
                     }
-                    if ui.button("Remove").icon(IconName::Close).icon_only().small().ghost().tooltip("Remove").clicked() {
+                    if ui.button(super::i18n::tr("Remove")).icon(IconName::Close).icon_only().small().ghost().tooltip(super::i18n::tr("Remove")).clicked() {
                         remove = Some(i);
                     }
                 });
@@ -1180,13 +1183,13 @@ impl LoneShield {
                 changed = Some(Vec::new());
             }
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut self.adv.limit_program).placeholder("program.exe").w_fill();
+                ui.text_input(&mut self.adv.limit_program).placeholder(super::i18n::tr("program.exe")).w_fill();
                 if self.adv.limit_kbps == 0 {
                     self.adv.limit_kbps = 1000;
                 }
                 ui.number_input(&mut self.adv.limit_kbps, 64..=10_000_000).w(140);
                 hint(ui, "kbit/s");
-                if ui.button("Add limit").small().disabled(self.adv.limit_program.trim().is_empty()).clicked() {
+                if ui.button(super::i18n::tr("Add limit")).small().disabled(self.adv.limit_program.trim().is_empty()).clicked() {
                     match crate::model::program_name(&self.adv.limit_program) {
                         Ok(p) => {
                             list.retain(|l| l.program != p);
@@ -1199,7 +1202,7 @@ impl LoneShield {
                 }
             });
             if let Some(Err(e)) = &state {
-                ui.alert(e).danger().title("Windows refused the limits");
+                ui.alert(e).danger().title(super::i18n::tr("Windows refused the limits"));
             }
             if !snap.elevated {
                 hint(ui, "Limits need administrator rights.");
@@ -1232,12 +1235,12 @@ impl LoneShield {
         kit::page(ui, 18.0, |ui| {
             let mut choose = false;
             kit::header(ui, "Backup & restore", "Encrypted backups of your LoneShield setup, to restore here or on another computer.", |ui| {
-                if ui.button("Restore from file").icon(IconName::FolderOpen).outline().clicked() {
+                if ui.button(super::i18n::tr("Restore from file")).icon(IconName::FolderOpen).outline().clicked() {
                     choose = true;
                 }
             });
             if choose {
-                ui.show_file_dialog("backup-open", cpui::FileDialog::open_file().title("Choose a LoneShield backup").filter("LoneShield backup", &[crate::backup::EXTENSION]));
+                ui.show_file_dialog("backup-open", cpui::FileDialog::open_file().title(super::i18n::tr("Choose a LoneShield backup")).filter(super::i18n::tr("LoneShield backup"), &[crate::backup::EXTENSION]));
             }
             if let Some(p) = ui.file_dialog_result("backup-open").and_then(|p| p.first()).cloned() {
                 open_file = Some(p);
@@ -1269,9 +1272,9 @@ impl LoneShield {
                 hint(ui, "Encrypted with XChaCha20-Poly1305; the key comes from your password through Argon2id. LoneShield does not keep the password: without it the backup cannot be opened.");
                 let mismatch = !self.adv.pw2.is_empty() && self.adv.pw != self.adv.pw2;
                 if mismatch {
-                    ui.text("The passwords differ").text_sm().text_color(RED);
+                    ui.text(super::i18n::tr("The passwords differ")).text_sm().text_color(RED);
                 }
-                if ui.button("Create backup…").icon(IconName::Save).primary().loading(self.is_busy("backup")).disabled(self.adv.cats.is_empty() || self.adv.pw.chars().count() < 8 || mismatch || self.adv.pw2.is_empty()).clicked() {
+                if ui.button(super::i18n::tr("Create backup…")).icon(IconName::Save).primary().loading(self.is_busy("backup")).disabled(self.adv.cats.is_empty() || self.adv.pw.chars().count() < 8 || mismatch || self.adv.pw2.is_empty()).clicked() {
                     create = true;
                 }
             });
@@ -1291,10 +1294,10 @@ impl LoneShield {
                                 Err(e) => drop(ui.text(e).text_sm().text_color(RED)),
                             }
                         });
-                        if ui.button("Restore").small().outline().disabled(f.header.is_err()).clicked() {
+                        if ui.button(super::i18n::tr("Restore")).small().outline().disabled(f.header.is_err()).clicked() {
                             open_file = Some(f.path.clone());
                         }
-                        if ui.button("Delete").icon(IconName::Trash).icon_only().small().ghost().tooltip("Delete").clicked() {
+                        if ui.button(super::i18n::tr("Delete")).icon(IconName::Trash).icon_only().small().ghost().tooltip(super::i18n::tr("Delete")).clicked() {
                             delete = Some(f.path.clone());
                         }
                     });
@@ -1305,7 +1308,7 @@ impl LoneShield {
                 card_title(ui, "Automatic backups", None);
                 let mut b = snap.settings.backup.clone();
                 let before = b.clone();
-                ui.switch(&mut b.auto, "Back up automatically");
+                ui.switch(&mut b.auto, super::i18n::tr("Back up automatically"));
                 ui.row().w_fill().gap(12).children(|ui| {
                     field_w(ui, None, "Every (days)", |ui| {
                         ui.number_input(&mut b.every_days, 1..=90).w_fill();
@@ -1314,10 +1317,10 @@ impl LoneShield {
                         ui.number_input(&mut b.keep, 1..=100).w_fill();
                     });
                 });
-                ui.field("Folder (empty: Documents\\LoneShield Backups)").children(|ui| {
+                ui.field(super::i18n::tr("Folder (empty: Documents\\LoneShield Backups)")).children(|ui| {
                     ui.text_input(&mut b.folder).w_fill();
                 });
-                ui.switch(&mut b.before_changes, "Also back up before a restore, a rule pack update or deleting a profile");
+                ui.switch(&mut b.before_changes, super::i18n::tr("Also back up before a restore, a rule pack update or deleting a profile"));
                 if b != before {
                     self.update_settings(|s| {
                         let (key, salt, last) = (s.backup.key.clone(), s.backup.salt.clone(), s.backup.last_auto);
@@ -1331,7 +1334,7 @@ impl LoneShield {
                     field_w(ui, None, if b.key.is_some() { "Change the password of automatic backups" } else { "Password for automatic backups" }, |ui| {
                         ui.text_input(&mut self.adv.auto_pw).password().w_fill();
                     });
-                    if ui.button("Set").loading(self.is_busy("autopw")).disabled(self.adv.auto_pw.chars().count() < 8).clicked() {
+                    if ui.button(super::i18n::tr("Set")).loading(self.is_busy("autopw")).disabled(self.adv.auto_pw.chars().count() < 8).clicked() {
                         let pw = zeroize::Zeroizing::new(std::mem::take(&mut self.adv.auto_pw));
                         let ctx = self.ctx.clone();
                         self.spawn("autopw", async move {
@@ -1348,7 +1351,7 @@ impl LoneShield {
                     hint(ui, format_args!("Last automatic backup: {}", format_time(Some(t))));
                 }
                 divider(ui);
-                if ui.button("Undo the last restore").small().ghost().tooltip("Loads the copy of your setup LoneShield saved just before the last restore").clicked() {
+                if ui.button(super::i18n::tr("Undo the last restore")).small().ghost().tooltip(super::i18n::tr("Loads the copy of your setup LoneShield saved just before the last restore")).clicked() {
                     match features::undo_restore(&self.ctx) {
                         Ok(()) => self.toast_ok("Your setup from before the last restore is back"),
                         Err(e) => self.toast_err(e),
@@ -1359,7 +1362,7 @@ impl LoneShield {
         if create {
             let name = format!("LoneShield-{}.{}", chrono::Local::now().format("%Y%m%d-%H%M"), crate::backup::EXTENSION);
             let _ = std::fs::create_dir_all(&folder);
-            ui.show_file_dialog("backup-save", cpui::FileDialog::save_file().title("Save the backup").directory(folder.clone()).file_name(name).filter("LoneShield backup", &[crate::backup::EXTENSION]));
+            ui.show_file_dialog("backup-save", cpui::FileDialog::save_file().title(super::i18n::tr("Save the backup")).directory(folder.clone()).file_name(name).filter(super::i18n::tr("LoneShield backup"), &[crate::backup::EXTENSION]));
             self.adv.pending_backup = Some((self.adv.cats.clone(), std::mem::take(&mut self.adv.pw)));
             self.adv.pw2.clear();
         }
@@ -1414,10 +1417,10 @@ impl LoneShield {
                                 verify = Some(path.clone());
                             }
                         });
-                        if ui.button("Verify and open").primary().loading(self.busy.contains("unlock")).disabled(self.adv.restore_pw.is_empty()).clicked() {
+                        if ui.button(super::i18n::tr("Verify and open")).primary().loading(self.busy.contains("unlock")).disabled(self.adv.restore_pw.is_empty()).clicked() {
                             verify = Some(path.clone());
                         }
-                        if ui.button("Cancel").ghost().clicked() {
+                        if ui.button(super::i18n::tr("Cancel")).ghost().clicked() {
                             cancel = true;
                         }
                     });
@@ -1430,11 +1433,11 @@ impl LoneShield {
                 panel(ui).border(1, GREEN.alpha(0.5)).children(|ui| {
                     card_title(ui, "Restore · 2. Choose and review", Some(&path.display().to_string()));
                     ui.alert(format_args!("Integrity verified: made {} by LoneShield {}.", format_time(Some(header.created)), header.app_version)).success();
-                    ui.text("What to restore").font_semibold();
+                    ui.text(super::i18n::tr("What to restore")).font_semibold();
                     ui.grid(300).w_fill().gap(6).children(|ui| {
                         for (c, n) in &summary {
                             let mut on = cats.contains(c);
-                            if ui.checkbox(&mut on, format!("{} ({n})", c.label())).changed() {
+                            if ui.checkbox(&mut on, format!("{} ({n})", super::i18n::tr_dynamic(c.label()))).changed() {
                                 if on {
                                     cats.push(*c);
                                 } else {
@@ -1444,8 +1447,8 @@ impl LoneShield {
                         }
                     });
                     ui.segmented(replace).children(|g| {
-                        g.item(false, "Merge: keep what is here, add what is new");
-                        g.item(true, "Replace the chosen parts");
+                        g.item(false, super::i18n::tr("Merge: keep what is here, add what is new"));
+                        g.item(true, super::i18n::tr("Replace the chosen parts"));
                     });
                     let list = |ui: &mut Ui<'_>, title: &str, items: &[String], color| {
                         if !items.is_empty() {
@@ -1461,14 +1464,14 @@ impl LoneShield {
                     list(ui, "Cannot be restored", &plan.skipped, RED);
                     list(ui, "Notes", &plan.notes, TEXT_MUTED);
                     if snap.running() {
-                        ui.alert("Disconnect before restoring.").warning();
+                        ui.alert(super::i18n::tr("Disconnect before restoring.")).warning();
                     }
                     hint(ui, "Before anything changes, LoneShield keeps a protected copy of your current setup, so you can undo the restore.");
                     ui.row().gap(8).children(|ui| {
-                        if ui.button("Restore").primary().disabled(cats.is_empty() || snap.running()).clicked() {
+                        if ui.button(super::i18n::tr("Restore")).primary().disabled(cats.is_empty() || snap.running()).clicked() {
                             apply = Some(plan.clone());
                         }
-                        if ui.button("Cancel").ghost().clicked() {
+                        if ui.button(super::i18n::tr("Cancel")).ghost().clicked() {
                             cancel = true;
                         }
                     });

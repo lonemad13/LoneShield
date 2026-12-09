@@ -53,30 +53,30 @@ fn clock(ms: u64) -> String {
 
 fn kind_label(k: RuleKind) -> &'static str {
     match k {
-        RuleKind::Domain => "Domain",
-        RuleKind::DomainSuffix => "Domain suffix",
-        RuleKind::Ip => "IP address",
-        RuleKind::Cidr => "CIDR range",
-        RuleKind::ProcessName => "Program (.exe)",
+        RuleKind::Domain => super::i18n::tr("Domain"),
+        RuleKind::DomainSuffix => super::i18n::tr("Domain suffix"),
+        RuleKind::Ip => super::i18n::tr("IP address"),
+        RuleKind::Cidr => super::i18n::tr("CIDR range"),
+        RuleKind::ProcessName => super::i18n::tr("Program (.exe)"),
     }
 }
 
 pub(crate) fn mode_label(mode: Mode) -> &'static str {
     match mode {
-        Mode::Vpn => "VPN",
-        Mode::Gaming => "Gaming",
-        Mode::Proxy => "Proxy",
+        Mode::Vpn => super::i18n::tr("VPN"),
+        Mode::Gaming => super::i18n::tr("Gaming"),
+        Mode::Proxy => super::i18n::tr("Proxy"),
     }
 }
 
 /// Colour and label of the tunnel state.
 pub(crate) fn state_look(state: &str) -> (Color, &'static str) {
     match state {
-        "connected" => (GREEN, "Connected"),
-        "starting" => (AMBER, "Connecting"),
-        "stopping" => (AMBER, "Stopping"),
-        "error" => (RED, "Error"),
-        _ => (TEXT_FAINT, "Disconnected"),
+        "connected" => (GREEN, super::i18n::tr("Connected")),
+        "starting" => (AMBER, super::i18n::tr("Connecting")),
+        "stopping" => (AMBER, super::i18n::tr("Stopping")),
+        "error" => (RED, super::i18n::tr("Error")),
+        _ => (TEXT_FAINT, super::i18n::tr("Disconnected")),
     }
 }
 
@@ -99,7 +99,7 @@ pub(crate) fn field_w(ui: &mut Ui<'_>, width: Option<f32>, label: &str, f: impl 
         None => column.w_fill(),
     };
     column.children(|ui| {
-        ui.field(label).children(|ui| f(ui));
+        ui.field(super::i18n::tr_dynamic(label)).children(|ui| f(ui));
     });
 }
 
@@ -113,6 +113,9 @@ impl LoneShield {
 
     pub(crate) fn sidebar(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
         ui.row().w(kit::SIDEBAR_W).h_fill().children(|ui| {
+            if super::i18n::is_persian() {
+                ui.column().w(1).h_fill().bg(BORDER_SOFT).children(|_| {});
+            }
             ui.column().w_fill().h_fill().px(12).pt(20).pb(16).gap(4).bg(BG).children(|ui| {
                 ui.row().gap(12).items_center().px(7).pb(21).children(|ui| {
                     ui.row().w(44).h(44).rounded(14).bg(SURFACE).border(1, kit::BRAND.alpha(0.42)).center().overflow_hidden().children(|ui| match &self.logo {
@@ -121,10 +124,10 @@ impl LoneShield {
                     });
                     ui.column().gap(2).children(|ui| {
                         ui.row().gap(0).items_center().children(|ui| {
-                            ui.text("Lone").text_size(19).font_bold().text_color(kit::SILVER);
-                            ui.text("Shield").text_size(19).font_extrabold().text_color(kit::BRAND_LIGHT);
+                            ui.text(super::i18n::tr("Lone")).text_size(19).font_bold().text_color(kit::SILVER);
+                            ui.text(super::i18n::tr("Shield")).text_size(19).font_extrabold().text_color(kit::BRAND_LIGHT);
                         });
-                        ui.text("SECURE ROUTING").text_size(10).font_semibold().text_color(TEXT_MUTED);
+                        ui.text(super::i18n::tr("SECURE ROUTING")).text_size(10).font_semibold().text_color(TEXT_MUTED);
                     });
                 });
                 // The tree scrolls on its own, so the status card below stays visible.
@@ -139,7 +142,7 @@ impl LoneShield {
                         ui.row().w(20).h(20).rounded(10).bg(color.alpha(0.13)).center().children(|ui| dot(ui, color, 7.0));
                         tag(ui, label, if color == TEXT_FAINT { TEXT_MUTED } else { color });
                     });
-                    ui.text(name.unwrap_or_else(|| "No server selected".into())).font_semibold().text_color(kit::SILVER).truncate();
+                    ui.text(name.unwrap_or_else(|| super::i18n::tr("No server selected").to_string())).font_semibold().text_color(kit::SILVER).truncate();
                     ui.row().w_fill().justify_between().children(|ui| {
                         hint(ui, mode_label(snap.settings.mode));
                         if let Some(ms) = snap.tunnel.latency_ms {
@@ -153,7 +156,7 @@ impl LoneShield {
                 let mut quit = false;
                 ui.row().w_fill().items_center().justify_between().pt(12).pl(7).children(|ui| {
                     ui.text(format_args!("v{}", env!("CARGO_PKG_VERSION"))).text_sm().text_color(TEXT_FAINT);
-                    if ui.button("Quit").icon(IconName::Power).small().ghost().tooltip("Disconnect and close LoneShield").clicked() {
+                    if ui.button(super::i18n::tr("Quit")).icon(IconName::Power).small().ghost().tooltip(super::i18n::tr("Disconnect and close LoneShield")).clicked() {
                         quit = true;
                     }
                 });
@@ -166,15 +169,17 @@ impl LoneShield {
                 }
                 let confirmed = ui
                     .alert_dialog("quit", "Quit LoneShield?")
-                    .description("You are connected. LoneShield disconnects and your normal network comes back.")
-                    .confirm("Quit")
+                    .description(super::i18n::tr("You are connected. LoneShield disconnects and your normal network comes back."))
+                    .confirm(super::i18n::tr("Quit"))
                     .danger()
                     .confirmed();
                 if confirmed {
                     self.request_quit();
                 }
             });
-            ui.column().w(1).h_fill().bg(BORDER_SOFT).children(|_| {});
+            if !super::i18n::is_persian() {
+                ui.column().w(1).h_fill().bg(BORDER_SOFT).children(|_| {});
+            }
         });
     }
 
@@ -192,7 +197,7 @@ impl LoneShield {
         kit::page(ui, 28.0, |ui| {
             kit::header(ui, "Your connection", "A clear view of your privacy and connection status.", |_| {});
             if let Some(err) = &t.error {
-                ui.alert(err).danger().title("Connection problem");
+                ui.alert(err).danger().title(super::i18n::tr("Connection problem"));
             }
             ui.column().w_fill().p(24).gap(18).bg(SURFACE.mix(kit::BRAND, 0.055)).border(1, kit::BRAND.alpha(0.38)).rounded(20).children(|ui| {
                 let (color, state) = state_look(&t.state);
@@ -218,7 +223,7 @@ impl LoneShield {
 
                 if !running {
                     ui.row().w_fill().gap(10).items_center().pt(16).children(|ui| {
-                        ui.text("Server").w(72).text_color(TEXT_MUTED).font_semibold();
+                        ui.text(super::i18n::tr("Server")).w(72).text_color(TEXT_MUTED).font_semibold();
                         let mut options: Vec<(String, String)> =
                             vec![(String::new(), "Choose a server".into())];
                         options.extend(snap.profiles.iter().map(|p| {
@@ -234,7 +239,7 @@ impl LoneShield {
                     if snap.profiles.is_empty() {
                         ui.row().w_fill().justify_between().items_center().pt(12).children(|ui| {
                             hint(ui, "Import a server or subscription to get started.");
-                            if ui.button("Add server").primary().small().clicked() {
+                            if ui.button(super::i18n::tr("Add server")).primary().small().clicked() {
                                 self.page = super::Page::Servers;
                             }
                         });
@@ -250,7 +255,7 @@ impl LoneShield {
                             "Choose a server to connect."
                         });
                         if snap.dataset.in_use.is_none()
-                            && ui.button("Download routing data").outline().small().loading(self.is_busy("datasets")).clicked()
+                            && ui.button(super::i18n::tr("Download routing data")).outline().small().loading(self.is_busy("datasets")).clicked()
                         {
                             let ctx = self.ctx.clone();
                             let app = self.app.clone();
@@ -275,23 +280,23 @@ impl LoneShield {
                     inset(ui).w_fill().children(|ui| {
                         ui.row().gap(8).items_center().children(|ui| {
                             dot(ui, DIRECT, 8.0);
-                            ui.text("Direct").font_semibold();
+                            ui.text(super::i18n::tr("Direct")).font_semibold();
                         });
                         hint(ui, "Iranian destinations");
                     });
                     inset(ui).w_fill().children(|ui| {
                         ui.row().gap(8).items_center().children(|ui| {
                             dot(ui, PROXY, 8.0);
-                            ui.text("Via server").font_semibold();
+                            ui.text(super::i18n::tr("Via server")).font_semibold();
                         });
                         hint(ui, "Other destinations");
                     });
                 });
                 ui.row().w_fill().gap(8).pt(4).children(|ui| {
-                    if ui.button("Manage servers").outline().small().clicked() {
+                    if ui.button(super::i18n::tr("Manage servers")).outline().small().clicked() {
                         self.page = super::Page::Servers;
                     }
-                    if ui.button("Connection settings").ghost().small().clicked() {
+                    if ui.button(super::i18n::tr("Connection settings")).ghost().small().clicked() {
                         self.page = super::Page::Settings;
                     }
                 });
@@ -316,7 +321,7 @@ impl LoneShield {
             kit::header(ui, "Dashboard", "Your connection, live traffic and what is using the tunnel.", |_| {});
 
             if let Some(err) = &t.error {
-                ui.alert(err).danger().title("Connection problem");
+                ui.alert(err).danger().title(super::i18n::tr("Connection problem"));
             }
             if !running {
                 let checks = [
@@ -329,7 +334,7 @@ impl LoneShield {
                     ui.row().w_fill().gap(12).px(16).py(13).bg(AMBER.alpha(0.08)).border(1, AMBER.alpha(0.3)).rounded(11).children(|ui| {
                         ui.icon(IconName::Warning).text_color(AMBER);
                         ui.column().w_fill().gap(4).children(|ui| {
-                            ui.text("Before you connect").font_semibold();
+                            ui.text(super::i18n::tr("Before you connect")).font_semibold();
                             for (ok, done, todo) in checks {
                                 ui.row().gap(8).items_center().children(|ui| {
                                     if ok {
@@ -376,7 +381,7 @@ impl LoneShield {
             let fraction = if total > 0 { direct as f32 / total as f32 } else { 0.0 };
             panel(ui).children(|ui| {
                 ui.row().w_fill().items_center().justify_between().children(|ui| {
-                    ui.text("Routing split").text_size(16).font_bold();
+                    ui.text(super::i18n::tr("Routing split")).text_size(16).font_bold();
                     ui.text(format_args!("{} direct  ·  {} proxied", format_bytes(direct), format_bytes(proxied))).mono().text_sm().text_color(TEXT_MUTED);
                 });
                 ui.canvas(Sizing::FILL, 14).paint(|p| {
@@ -439,7 +444,7 @@ impl LoneShield {
                             Some(p) => {
                                 ui.row().gap(6).items_center().children(|ui| {
                                     ui.text(&p.name).text_color(TEXT_MUTED).truncate();
-                                    ui.text("·").text_color(TEXT_FAINT);
+                                    ui.text(super::i18n::tr("·")).text_color(TEXT_FAINT);
                                     ui.text(format_args!("{}:{}", p.server, p.port)).mono().text_sm().text_color(TEXT_MUTED).truncate();
                                 });
                             }
@@ -464,10 +469,10 @@ impl LoneShield {
                     let mut chosen = mode;
                     let mut changed = false;
                     ui.row().disabled(running).children(|ui| {
-                        changed = ui.segmented(&mut chosen).aria_label("Mode").children(|g| {
-                            g.item(Mode::Vpn, "VPN").icon(IconName::Shield);
-                            g.item(Mode::Gaming, "Gaming").icon(IconName::Play);
-                            g.item(Mode::Proxy, "Proxy").icon(IconName::Link);
+                        changed = ui.segmented(&mut chosen).aria_label(super::i18n::tr("Mode")).children(|g| {
+                            g.item(Mode::Vpn, super::i18n::tr("VPN")).icon(IconName::Shield);
+                            g.item(Mode::Gaming, super::i18n::tr("Gaming")).icon(IconName::Play);
+                            g.item(Mode::Proxy, super::i18n::tr("Proxy")).icon(IconName::Link);
                         });
                     });
                     if changed && chosen != mode && self.update_settings(|s| s.mode = chosen) && chosen == Mode::Gaming {
@@ -506,7 +511,7 @@ impl LoneShield {
                             ui.row().w_fill().gap(12).items_center().children(|ui| {
                                 ui.column().w_fill().gap(2).children(|ui| {
                                     ui.row().gap(6).items_center().children(|ui| {
-                                        ui.text("SOCKS5 and HTTP proxy at");
+                                        ui.text(super::i18n::tr("SOCKS5 and HTTP proxy at"));
                                         ui.text(&address).mono().font_semibold();
                                     });
                                     hint(ui, if running {
@@ -515,7 +520,7 @@ impl LoneShield {
                                         "Opens when you connect. Change the port in Settings."
                                     });
                                 });
-                                if ui.button("Copy").icon(IconName::Copy).small().outline().clicked() {
+                                if ui.button(super::i18n::tr("Copy")).icon(IconName::Copy).small().outline().clicked() {
                                     ui.copy_text(address.clone());
                                     self.toast_ok("Proxy address copied");
                                 }
@@ -540,8 +545,8 @@ impl LoneShield {
         let mut open = false;
         panel(ui).children(|ui| {
             ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text("Server groups").text_size(16).font_bold();
-                if ui.button("Manage").small().ghost().clicked() {
+                ui.text(super::i18n::tr("Server groups")).text_size(16).font_bold();
+                if ui.button(super::i18n::tr("Manage")).small().ghost().clicked() {
                     open = true;
                 }
             });
@@ -582,7 +587,7 @@ impl LoneShield {
         panel(ui).children(|ui| {
             card_title(ui, "Applications", running.then_some(format!("{} active", t.apps.len())).as_deref());
             if !running {
-                ui.empty("Not connected").icon(IconName::Monitor).description("Connect to see which programs use the tunnel and which route they take.");
+                ui.empty(super::i18n::tr("Not connected")).icon(IconName::Monitor).description(super::i18n::tr("Connect to see which programs use the tunnel and which route they take."));
                 return;
             }
             if t.apps.is_empty() {
@@ -590,13 +595,13 @@ impl LoneShield {
                 return;
             }
             let columns = [
-                TableColumn::new("Program").w_fill(),
-                TableColumn::new("Route").w(72),
-                TableColumn::new("Direct / Proxy").w(104),
-                TableColumn::new("Upload").w(72),
-                TableColumn::new("Download").w(76),
-                TableColumn::new("Sites").w(98),
-                TableColumn::new("Rule").w(188),
+                TableColumn::new(super::i18n::tr("Program")).w_fill(),
+                TableColumn::new(super::i18n::tr("Route")).w(72),
+                TableColumn::new(super::i18n::tr("Direct / Proxy")).w(104),
+                TableColumn::new(super::i18n::tr("Upload")).w(72),
+                TableColumn::new(super::i18n::tr("Download")).w(76),
+                TableColumn::new(super::i18n::tr("Sites")).w(98),
+                TableColumn::new(super::i18n::tr("Rule")).w(188),
             ];
             let rules = &snap.rules;
             let expanded = self.expanded_app.clone();
@@ -610,7 +615,7 @@ impl LoneShield {
                 row.text(format_bytes(a.down)).mono().text_sm();
                 row.cell(|ui| {
                     if a.hosts.is_empty() {
-                        ui.text("—").text_color(TEXT_FAINT);
+                        ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT);
                         return;
                     }
                     let open = expanded.as_deref() == Some(a.name.as_str());
@@ -618,7 +623,7 @@ impl LoneShield {
                         .button(format_args!("Sites ({})", a.hosts.len()))
                         .icon_end(if open { IconName::ChevronUp } else { IconName::ChevronDown })
                         .small()
-                        .tooltip("Show the sites this program reaches");
+                        .tooltip(super::i18n::tr("Show the sites this program reaches"));
                     let b = if open { b.outline() } else { b.ghost() };
                     if b.clicked() {
                         toggle_sites = Some(a.name.clone());
@@ -626,22 +631,22 @@ impl LoneShield {
                 });
                 row.cell(|ui| {
                     if a.name == "Unknown" {
-                        ui.text("—").text_color(TEXT_FAINT);
+                        ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT);
                         return;
                     }
                     let existing = rules.iter().find(|r| r.kind == RuleKind::ProcessName && r.value == a.name.to_lowercase());
                     ui.row().gap(6).items_center().children(|ui| match existing {
                         Some(r) => {
                             tag(ui, if r.action == RouteAction::Direct { "Always direct" } else { "Always proxy" }, if r.action == RouteAction::Direct { DIRECT } else { PROXY });
-                            if ui.button("Reset").small().ghost().clicked() {
+                            if ui.button(super::i18n::tr("Reset")).small().ghost().clicked() {
                                 action = Some((a.name.clone(), None));
                             }
                         }
                         None => {
-                            if ui.button("Always direct").small().ghost().clicked() {
+                            if ui.button(super::i18n::tr("Always direct")).small().ghost().clicked() {
                                 action = Some((a.name.clone(), Some(RouteAction::Direct)));
                             }
-                            if ui.button("Always proxy").small().ghost().clicked() {
+                            if ui.button(super::i18n::tr("Always proxy")).small().ghost().clicked() {
                                 action = Some((a.name.clone(), Some(RouteAction::Proxy)));
                             }
                         }
@@ -659,16 +664,16 @@ impl LoneShield {
                                 ui.text(format_args!("Sites used by {}", app.name)).font_semibold();
                                 hint(ui, format_args!("Actions here apply only to this site inside {}.", app.name));
                             });
-                            if ui.button("Close").icon(IconName::Close).ghost().small().clicked() {
+                            if ui.button(super::i18n::tr("Close")).icon(IconName::Close).ghost().small().clicked() {
                                 toggle_sites = Some(app.name.clone());
                             }
                         });
                         let site_columns = [
-                            TableColumn::new("Site").w_fill(),
-                            TableColumn::new("Route").w(76),
-                            TableColumn::new("Open").w(56),
-                            TableColumn::new("Download").w(86),
-                            TableColumn::new("Rule for this program").w(212),
+                            TableColumn::new(super::i18n::tr("Site")).w_fill(),
+                            TableColumn::new(super::i18n::tr("Route")).w(76),
+                            TableColumn::new(super::i18n::tr("Open")).w(56),
+                            TableColumn::new(super::i18n::tr("Download")).w(86),
+                            TableColumn::new(super::i18n::tr("Rule for this program")).w(212),
                         ];
                         let height = kit::table_height(ui, app.hosts.len());
                         ui.table(&site_columns, app.hosts.len()).h(height).show(|row, i| {
@@ -679,7 +684,7 @@ impl LoneShield {
                             row.text(format_bytes(h.down)).mono().text_sm();
                             row.cell(|ui| {
                                 if h.host == "unknown" {
-                                    ui.text("—").text_color(TEXT_FAINT);
+                                    ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT);
                                     return;
                                 }
                                 let (_, value) = site_rule(&h.host);
@@ -687,15 +692,15 @@ impl LoneShield {
                                 ui.row().gap(6).items_center().children(|ui| match existing {
                                     Some(r) => {
                                         tag(ui, if r.action == RouteAction::Direct { "Always direct" } else { "Always proxy" }, if r.action == RouteAction::Direct { DIRECT } else { PROXY });
-                                        if ui.button("Reset").small().ghost().clicked() {
+                                        if ui.button(super::i18n::tr("Reset")).small().ghost().clicked() {
                                             site_action = Some((app.name.clone(), h.host.clone(), None));
                                         }
                                     }
                                     None => {
-                                        if ui.button("Direct").small().ghost().clicked() {
+                                        if ui.button(super::i18n::tr("Direct")).small().ghost().clicked() {
                                             site_action = Some((app.name.clone(), h.host.clone(), Some(RouteAction::Direct)));
                                         }
-                                        if ui.button("Proxy").small().ghost().clicked() {
+                                        if ui.button(super::i18n::tr("Proxy")).small().ghost().clicked() {
                                             site_action = Some((app.name.clone(), h.host.clone(), Some(RouteAction::Proxy)));
                                         }
                                     }
@@ -756,10 +761,10 @@ impl LoneShield {
         inset(ui).children(|ui| {
             ui.row().w_fill().gap(12).items_center().children(|ui| {
                 ui.column().w_fill().gap(2).children(|ui| {
-                    ui.text("Games that bypass LoneShield").font_semibold();
+                    ui.text(super::i18n::tr("Games that bypass LoneShield")).font_semibold();
                     hint(ui, "Their traffic and DNS leave unchanged, so a game booster or gaming DNS keeps working.");
                 });
-                if ui.button("Add game").icon(IconName::Plus).small().outline().disabled(running).clicked() {
+                if ui.button(super::i18n::tr("Add game")).icon(IconName::Plus).small().outline().disabled(running).clicked() {
                     open = true;
                 }
             });
@@ -771,7 +776,7 @@ impl LoneShield {
                         ui.key(g, |ui| {
                             ui.row().gap(2).pl(10).pr(2).h(26).bg(kit::MUTED).rounded(7).items_center().children(|ui| {
                                 ui.text(g).mono().text_sm();
-                                if ui.button("Remove").icon(IconName::Close).icon_only().small().ghost().disabled(running).tooltip("Remove").clicked() {
+                                if ui.button(super::i18n::tr("Remove")).icon(IconName::Close).icon_only().small().ghost().disabled(running).tooltip(super::i18n::tr("Remove")).clicked() {
                                     remove = Some(g.clone());
                                 }
                             });
@@ -799,11 +804,11 @@ impl LoneShield {
         let mut browse = false;
         let mut refresh = false;
         let loading = self.is_busy("programs");
-        ui.dialog("add-game").title("Add a game").children(|ui| {
+        ui.dialog("add-game").title(super::i18n::tr("Add a game")).children(|ui| {
             hint(ui, "Pick the game while it runs, choose its .exe file, or type its name.");
             ui.row().w_fill().justify_between().items_center().children(|ui| {
-                ui.text("Running now").font_semibold();
-                if ui.button("Refresh").icon(IconName::Refresh).small().ghost().loading(loading).clicked() {
+                ui.text(super::i18n::tr("Running now")).font_semibold();
+                if ui.button(super::i18n::tr("Refresh")).icon(IconName::Refresh).small().ghost().loading(loading).clicked() {
                     refresh = true;
                 }
             });
@@ -818,7 +823,7 @@ impl LoneShield {
                     let p = available[i];
                     ui.row().w_fill().h_fill().gap(8).items_center().children(|ui| {
                         ui.text(p).mono().w_fill().truncate();
-                        if ui.button("Add").small().clicked() {
+                        if ui.button(super::i18n::tr("Add")).small().clicked() {
                             add = Some(p.clone());
                         }
                     });
@@ -826,11 +831,11 @@ impl LoneShield {
             }
             divider(ui);
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut self.game_input).placeholder("game.exe").w_fill();
-                if ui.button("Add").disabled(self.game_input.trim().is_empty()).clicked() {
+                ui.text_input(&mut self.game_input).placeholder(super::i18n::tr("game.exe")).w_fill();
+                if ui.button(super::i18n::tr("Add")).disabled(self.game_input.trim().is_empty()).clicked() {
                     add = Some(self.game_input.clone());
                 }
-                if ui.button("Choose file…").icon(IconName::FolderOpen).clicked() {
+                if ui.button(super::i18n::tr("Choose file…")).icon(IconName::FolderOpen).clicked() {
                     browse = true;
                 }
             });
@@ -839,7 +844,7 @@ impl LoneShield {
             self.load_programs();
         }
         if browse {
-            ui.show_file_dialog("game-exe", cpui::FileDialog::open_file().title("Choose the game").filter("Programs", &["exe"]));
+            ui.show_file_dialog("game-exe", cpui::FileDialog::open_file().title(super::i18n::tr("Choose the game")).filter(super::i18n::tr("Programs"), &["exe"]));
         }
         if let Some(path) = ui.file_dialog_result("game-exe").and_then(|p| p.first()).cloned() {
             add = Some(path.to_string_lossy().into_owned());
@@ -869,13 +874,13 @@ impl LoneShield {
             let mut best = false;
             let busy_tests = self.is_busy("tests");
             kit::header(ui, "Servers", "Your proxy configurations. Relay delay measures a real request through each one.", |ui| {
-                if ui.button("Import").icon(IconName::Plus).outline().clicked() {
+                if ui.button(super::i18n::tr("Import")).icon(IconName::Plus).outline().clicked() {
                     open_import = true;
                 }
-                if ui.button("Test all").icon(IconName::Timer).outline().loading(busy_tests).disabled(snap.profiles.is_empty()).clicked() {
+                if ui.button(super::i18n::tr("Test all")).icon(IconName::Timer).outline().loading(busy_tests).disabled(snap.profiles.is_empty()).clicked() {
                     test_all = true;
                 }
-                if ui.button("Use fastest").icon(IconName::Zap).primary().disabled(running || snap.profiles.is_empty() || busy_tests).clicked() {
+                if ui.button(super::i18n::tr("Use fastest")).icon(IconName::Zap).primary().disabled(running || snap.profiles.is_empty() || busy_tests).clicked() {
                     best = true;
                 }
             });
@@ -894,15 +899,15 @@ impl LoneShield {
             panel(ui).children(|ui| {
                 card_title(ui, "All servers", Some(&format!("{} servers", snap.profiles.len())));
                 if snap.profiles.is_empty() {
-                    ui.empty("No servers yet").icon(IconName::Server).description("Import share links, a V2Ray JSON file or a subscription.");
+                    ui.empty(super::i18n::tr("No servers yet")).icon(IconName::Server).description(super::i18n::tr("Import share links, a V2Ray JSON file or a subscription."));
                     return;
                 }
                 let columns = [
-                    TableColumn::new("Name").w_fill(),
-                    TableColumn::new("Protocol").w(108),
-                    TableColumn::new("Address").w(180),
-                    TableColumn::new("Relay delay").w(96),
-                    TableColumn::new("").w(186),
+                    TableColumn::new(super::i18n::tr("Name")).w_fill(),
+                    TableColumn::new(super::i18n::tr("Protocol")).w(108),
+                    TableColumn::new(super::i18n::tr("Address")).w(180),
+                    TableColumn::new(super::i18n::tr("Relay delay")).w(96),
+                    TableColumn::new(super::i18n::tr("")).w(186),
                 ];
                 let mut use_id = None;
                 let mut test_id = None;
@@ -931,21 +936,21 @@ impl LoneShield {
                             ui.text(format_args!("{ms} ms")).mono().text_sm().font_semibold().text_color(delay_color(*ms));
                         }
                         Some(Err(e)) => {
-                            ui.text("failed").text_sm().text_color(RED).tooltip(e.as_str());
+                            ui.text(super::i18n::tr("failed")).text_sm().text_color(RED).tooltip(e.as_str());
                         }
                         None => {
-                            ui.text("—").text_color(TEXT_FAINT);
+                            ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT);
                         }
                     });
                     row.cell(|ui| {
                         ui.row().gap(4).items_center().children(|ui| {
-                            if ui.button("Use").small().outline().disabled(running || is_active).clicked() {
+                            if ui.button(super::i18n::tr("Use")).small().outline().disabled(running || is_active).clicked() {
                                 use_id = Some(p.id.clone());
                             }
-                            if ui.button("Test").small().ghost().loading(busy.contains(&format!("test:{}", p.id))).clicked() {
+                            if ui.button(super::i18n::tr("Test")).small().ghost().loading(busy.contains(&format!("test:{}", p.id))).clicked() {
                                 test_id = Some(p.id.clone());
                             }
-                            let more = ui.button("More").icon_end(IconName::ChevronDown).small().ghost().response();
+                            let more = ui.button(super::i18n::tr("More")).icon_end(IconName::ChevronDown).small().ghost().response();
                             let locked = running && is_active;
                             ui.dropdown_menu(&more).children(|ui| {
                                 if ui.menu_item("Edit").icon(IconName::Edit).disabled(locked).clicked() {
@@ -988,8 +993,8 @@ impl LoneShield {
             let name = self.pending_delete.as_ref().map(|p| p.name.clone()).unwrap_or_default();
             let confirmed = ui
                 .alert_dialog("delete", format_args!("Delete \"{name}\"?"))
-                .description("The server is removed from LoneShield. This cannot be undone.")
-                .confirm("Delete")
+                .description(super::i18n::tr("The server is removed from LoneShield. This cannot be undone."))
+                .confirm(super::i18n::tr("Delete"))
                 .danger()
                 .confirmed();
             if confirmed {
@@ -1009,8 +1014,8 @@ impl LoneShield {
             let adding = self.is_busy("sub-add");
             let mut add = false;
             ui.row().w_fill().gap(8).children(|ui| {
-                ui.text_input(&mut self.sub_name).placeholder("Name").w(180);
-                ui.text_input(&mut self.sub_url).placeholder("https://provider.example/sub").w_fill();
+                ui.text_input(&mut self.sub_name).placeholder(super::i18n::tr("Name")).w(180);
+                ui.text_input(&mut self.sub_url).placeholder(super::i18n::tr("https://provider.example/sub")).w_fill();
                 if ui
                     .button("Add")
                     .icon(IconName::Plus)
@@ -1040,11 +1045,11 @@ impl LoneShield {
                 return;
             }
             let columns = [
-                TableColumn::new("Name").w_fill(),
-                TableColumn::new("Servers").w(80),
-                TableColumn::new("Updated").w(140),
-                TableColumn::new("Status").w(84),
-                TableColumn::new("").w(160),
+                TableColumn::new(super::i18n::tr("Name")).w_fill(),
+                TableColumn::new(super::i18n::tr("Servers")).w(80),
+                TableColumn::new(super::i18n::tr("Updated")).w(140),
+                TableColumn::new(super::i18n::tr("Status")).w(84),
+                TableColumn::new(super::i18n::tr("")).w(160),
             ];
             let mut refresh = None;
             let mut remove = None;
@@ -1064,10 +1069,10 @@ impl LoneShield {
                 });
                 row.cell(|ui| {
                     ui.row().gap(4).children(|ui| {
-                        if ui.button("Refresh").small().outline().loading(busy.contains(&format!("sub:{}", s.id))).disabled(running).clicked() {
+                        if ui.button(super::i18n::tr("Refresh")).small().outline().loading(busy.contains(&format!("sub:{}", s.id))).disabled(running).clicked() {
                             refresh = Some(s.id.clone());
                         }
-                        if ui.button("Remove").small().ghost().disabled(running).clicked() {
+                        if ui.button(super::i18n::tr("Remove")).small().ghost().disabled(running).clicked() {
                             remove = Some(s.id.clone());
                         }
                     });
@@ -1096,14 +1101,14 @@ impl LoneShield {
 
     fn import_dialog(&mut self, ui: &mut Ui<'_>) {
         let mut import = false;
-        ui.dialog("import").title("Import servers").children(|ui| {
+        ui.dialog("import").title(super::i18n::tr("Import servers")).children(|ui| {
             hint(ui, "Paste vless://, vmess://, trojan:// or ss:// links, a V2Ray JSON document, or a base64 subscription body.");
-            ui.text_input(&mut self.import_text).multiline(8).placeholder("One link per line").w_fill();
+            ui.text_input(&mut self.import_text).multiline(8).placeholder(super::i18n::tr("One link per line")).w_fill();
             for e in &self.import_errors {
                 ui.text(e).text_sm().text_color(RED);
             }
             ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                if ui.button("Import").primary().disabled(self.import_text.trim().is_empty()).clicked() {
+                if ui.button(super::i18n::tr("Import")).primary().disabled(self.import_text.trim().is_empty()).clicked() {
                     import = true;
                 }
             });
@@ -1129,7 +1134,7 @@ impl LoneShield {
         let mut close = false;
         if let Some(p) = self.edit.as_mut() {
             ui.dialog("edit").title(format_args!("Edit {}", p.name)).children(|ui| {
-                ui.field("Name").children(|ui| {
+                ui.field(super::i18n::tr("Name")).children(|ui| {
                     ui.text_input(&mut p.name).w_fill();
                 });
                 ui.row().w_fill().gap(12).children(|ui| {
@@ -1142,13 +1147,13 @@ impl LoneShield {
                 });
                 if matches!(p.protocol, crate::model::Protocol::Vless | crate::model::Protocol::Vmess) {
                     let mut uuid = p.uuid.clone().unwrap_or_default();
-                    ui.field("UUID").children(|ui| {
+                    ui.field(super::i18n::tr("UUID")).children(|ui| {
                         ui.text_input(&mut uuid).w_fill();
                     });
                     p.uuid = Some(uuid);
                 } else {
                     let mut password = p.password.clone().unwrap_or_default();
-                    ui.field("Password").children(|ui| {
+                    ui.field(super::i18n::tr("Password")).children(|ui| {
                         ui.text_input(&mut password).password().w_fill();
                     });
                     p.password = Some(password);
@@ -1177,19 +1182,19 @@ impl LoneShield {
                         p.transport.path = Some(path).filter(|s| !s.is_empty());
                     }
                 });
-                ui.switch(&mut p.tls.enabled, "TLS");
+                ui.switch(&mut p.tls.enabled, super::i18n::tr("TLS"));
                 if p.tls.enabled {
                     let mut sni = p.tls.server_name.clone().unwrap_or_default();
-                    ui.field("SNI").children(|ui| {
+                    ui.field(super::i18n::tr("SNI")).children(|ui| {
                         ui.text_input(&mut sni).w_fill();
                     });
                     p.tls.server_name = Some(sni).filter(|s| !s.is_empty());
                 }
                 ui.row().w_fill().justify_end().gap(8).children(|ui| {
-                    if ui.button("Cancel").ghost().clicked() {
+                    if ui.button(super::i18n::tr("Cancel")).ghost().clicked() {
                         close = true;
                     }
-                    if ui.button("Save").primary().clicked() {
+                    if ui.button(super::i18n::tr("Save")).primary().clicked() {
                         save = true;
                     }
                 });
@@ -1246,7 +1251,7 @@ impl LoneShield {
                     }
                 });
                 let mut priority = snap.settings.rule_priority.clone();
-                let options = [(RulePriority::AfterIran, "Your rules run after the Iranian rules"), (RulePriority::BeforeIran, "Your rules run before the Iranian rules")];
+                let options = [(RulePriority::AfterIran, super::i18n::tr("Your rules run after the Iranian rules")), (RulePriority::BeforeIran, super::i18n::tr("Your rules run before the Iranian rules"))];
                 ui.column().w(340).children(|ui| {
                     if ui.select(&mut priority, &options).w_fill().changed() {
                         self.update_settings(|s| s.rule_priority = priority.clone());
@@ -1258,13 +1263,13 @@ impl LoneShield {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
                     ui.text(format_args!("Custom rules ({})", draft.len())).text_size(16).font_bold();
                     ui.row().gap(6).children(|ui| {
-                        if ui.button("Copy as JSON").ghost().small().icon(IconName::Copy).clicked() {
+                        if ui.button(super::i18n::tr("Copy as JSON")).ghost().small().icon(IconName::Copy).clicked() {
                             if let Ok(json) = crate::routing::export_rules(&draft) {
                                 ui.copy_text(json);
                                 self.toast_ok("Rules copied to the clipboard");
                             }
                         }
-                        if ui.button("Import").ghost().small().icon(IconName::Download).clicked() {
+                        if ui.button(super::i18n::tr("Import")).ghost().small().icon(IconName::Download).clicked() {
                             ui.open_dialog("rules-import");
                         }
                     });
@@ -1285,13 +1290,13 @@ impl LoneShield {
                         _ => "example.com",
                     };
                     ui.text_input(&mut self.new_rule_value).placeholder(placeholder).w_fill();
-                    let actions = [(RouteAction::Direct, "Direct"), (RouteAction::Proxy, "Proxy")];
+                    let actions = [(RouteAction::Direct, super::i18n::tr("Direct")), (RouteAction::Proxy, super::i18n::tr("Proxy"))];
                     ui.select(&mut self.new_rule_action, &actions).w(120);
                     if self.new_rule_action == RouteAction::Proxy {
                         let vias = super::advanced::via_options(snap);
-                        ui.select(&mut self.new_rule_via, &vias).w(200).tooltip("Which server carries it");
+                        ui.select(&mut self.new_rule_via, &vias).w(200).tooltip(super::i18n::tr("Which server carries it"));
                     }
-                    if ui.button("Add").icon(IconName::Plus).primary().disabled(self.new_rule_value.trim().is_empty()).clicked() {
+                    if ui.button(super::i18n::tr("Add")).icon(IconName::Plus).primary().disabled(self.new_rule_value.trim().is_empty()).clicked() {
                         draft.push(CustomRule {
                             id: String::new(),
                             kind: self.new_rule_kind,
@@ -1309,12 +1314,12 @@ impl LoneShield {
                     hint(ui, "No custom rules yet.");
                 } else {
                     let columns = [
-                        TableColumn::new("Type").w(140),
-                        TableColumn::new("Value").w_fill(),
-                        TableColumn::new("Route").w(80),
-                        TableColumn::new("Server").w(190),
-                        TableColumn::new("On").w(64),
-                        TableColumn::new("").w(130),
+                        TableColumn::new(super::i18n::tr("Type")).w(140),
+                        TableColumn::new(super::i18n::tr("Value")).w_fill(),
+                        TableColumn::new(super::i18n::tr("Route")).w(80),
+                        TableColumn::new(super::i18n::tr("Server")).w(190),
+                        TableColumn::new(super::i18n::tr("On")).w(64),
+                        TableColumn::new(super::i18n::tr("")).w(130),
                     ];
                     let mut remove = None;
                     let mut toggled = None;
@@ -1336,7 +1341,7 @@ impl LoneShield {
                         row.cell(|ui| route_tag(ui, if r.action == RouteAction::Direct { "DIRECT" } else { "PROXY" }));
                         row.cell(|ui| {
                             if r.action == RouteAction::Direct {
-                                ui.text("—").text_color(TEXT_FAINT);
+                                ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT);
                             } else {
                                 let mut via = r.via.clone();
                                 if ui.select(&mut via, &vias).w_fill().changed() {
@@ -1346,20 +1351,20 @@ impl LoneShield {
                         });
                         row.cell(|ui| {
                             let mut on = r.enabled;
-                            if ui.switch(&mut on, "").aria_label("Enabled").changed() {
+                            if ui.switch(&mut on, super::i18n::tr("")).aria_label(super::i18n::tr("Enabled")).changed() {
                                 toggled = Some((i, on));
                             }
                         });
                         row.cell(|ui| {
                             ui.row().gap(2).children(|ui| {
                                 let testable = !matches!(r.kind, RuleKind::Cidr);
-                                if ui.button("Test").small().ghost().disabled(!testable).tooltip("Open the route simulator for what this rule names").clicked() {
+                                if ui.button(super::i18n::tr("Test")).small().ghost().disabled(!testable).tooltip(super::i18n::tr("Open the route simulator for what this rule names")).clicked() {
                                     test = Some(match r.kind {
                                         RuleKind::ProcessName => (Some(r.value.clone()), "example.com".to_string()),
                                         _ => (r.program.clone(), r.value.clone()),
                                     });
                                 }
-                                if ui.button("Remove").small().ghost().clicked() {
+                                if ui.button(super::i18n::tr("Remove")).small().ghost().clicked() {
                                     remove = Some(i);
                                 }
                             });
@@ -1392,12 +1397,12 @@ impl LoneShield {
                         hint(ui, if running { "Rules apply on the next connect." } else { "" });
                     }
                     ui.row().gap(8).children(|ui| {
-                        if ui.button("Discard").ghost().disabled(!dirty).clicked() {
+                        if ui.button(super::i18n::tr("Discard")).ghost().disabled(!dirty).clicked() {
                             self.rules_draft = None;
                             dirty = false;
                             draft = snap.rules.clone();
                         }
-                        if ui.button("Save rules").primary().disabled(!dirty).clicked() {
+                        if ui.button(super::i18n::tr("Save rules")).primary().disabled(!dirty).clicked() {
                             let ctx = self.ctx.clone();
                             let rules = draft.clone();
                             if let Some(saved) = self.run(async move { commands::save_rules(&ctx, rules).await }) {
@@ -1415,9 +1420,9 @@ impl LoneShield {
             let ds = &snap.dataset;
             panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("Iranian rule-set").text_size(16).font_bold();
+                    ui.text(super::i18n::tr("Iranian rule-set")).text_size(16).font_bold();
                     let updating = self.is_busy("dataset");
-                    if ui.button("Update now").icon(IconName::Refresh).outline().loading(updating).disabled(running).clicked() {
+                    if ui.button(super::i18n::tr("Update now")).icon(IconName::Refresh).outline().loading(updating).disabled(running).clicked() {
                         let ctx = self.ctx.clone();
                         let app = self.app.clone();
                         self.spawn("dataset", async move {
@@ -1438,17 +1443,17 @@ impl LoneShield {
                     }
                 });
                 if ds.in_use.is_none() {
-                    ui.alert("Connecting is blocked until a rule-set is available.").warning();
+                    ui.alert(super::i18n::tr("Connecting is blocked until a rule-set is available.")).warning();
                 }
             });
 
             // Import rules dialog
             let mut import = false;
-            ui.dialog("rules-import").title("Import rules").children(|ui| {
+            ui.dialog("rules-import").title(super::i18n::tr("Import rules")).children(|ui| {
                 hint(ui, "Paste a rules file exported from LoneShield.");
                 ui.text_input(&mut self.rules_import).multiline(7).w_fill();
                 ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button("Import").primary().disabled(self.rules_import.trim().is_empty()).clicked() {
+                    if ui.button(super::i18n::tr("Import")).primary().disabled(self.rules_import.trim().is_empty()).clicked() {
                         import = true;
                     }
                 });
@@ -1490,7 +1495,7 @@ impl LoneShield {
         ui.column().fill().px(kit::PAGE_PX).pt(30).pb(28).gap(16).children(|ui| {
             let mut clear = false;
             kit::header(ui, "Connection logs", "Every connection, the route it took and how long it lasted. Credentials never appear here.", |ui| {
-                if ui.button("Clear").outline().icon(IconName::Trash).clicked() {
+                if ui.button(super::i18n::tr("Clear")).outline().icon(IconName::Trash).clicked() {
                     clear = true;
                 }
             });
@@ -1502,16 +1507,16 @@ impl LoneShield {
             // Filters: what to show, then which route (routes only apply to connections).
             ui.row().w_fill().gap(12).items_center().children(|ui| {
                 ui.segmented(&mut self.log_kind).children(|g| {
-                    g.item(Some("connection"), "Connections");
-                    g.item(Some("system"), "App events");
-                    g.item(Some("singbox"), "Core output");
-                    g.item(None, "All");
+                    g.item(Some("connection"), super::i18n::tr("Connections"));
+                    g.item(Some("system"), super::i18n::tr("App events"));
+                    g.item(Some("singbox"), super::i18n::tr("Core output"));
+                    g.item(None, super::i18n::tr("All"));
                 });
                 if route_filter_on {
                     ui.segmented(&mut self.log_route).children(|g| {
-                        g.item(None, "Any route");
-                        g.item(Some("DIRECT"), "Direct");
-                        g.item(Some("PROXY"), "Proxy");
+                        g.item(None, super::i18n::tr("Any route"));
+                        g.item(Some("DIRECT"), super::i18n::tr("Direct"));
+                        g.item(Some("PROXY"), super::i18n::tr("Proxy"));
                     });
                 }
                 ui.spacer();
@@ -1530,7 +1535,7 @@ impl LoneShield {
                     _ => ("No entries", "Events appear here as LoneShield works."),
                 };
                 panel(ui).h_fill().center().children(|ui| {
-                    ui.empty(title).icon(IconName::List).description(text);
+                    ui.empty(super::i18n::tr_dynamic(&title)).icon(IconName::List).description(super::i18n::tr_dynamic(&text));
                 });
                 return;
             }
@@ -1554,7 +1559,7 @@ impl LoneShield {
                             ui.text(clock(e.ts)).mono().text_sm().text_color(TEXT_MUTED).w(70);
                             ui.row().w(64).children(|ui| match e.route.as_str() {
                                 "DIRECT" | "PROXY" => route_tag(ui, &e.route),
-                                _ => drop(ui.text("—").text_color(TEXT_FAINT)),
+                                _ => drop(ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT)),
                             });
                             let main = if e.host.is_empty() { e.message.as_str() } else { e.host.as_str() };
                             if e.kind == "connection" {
@@ -1604,11 +1609,11 @@ impl LoneShield {
                 // At the top, so it is seen without scrolling to the end.
                 ui.row().w_fill().gap(12).px(16).py(10).items_center().bg(AMBER.alpha(0.08)).border(1, AMBER.alpha(0.3)).rounded(11).children(|ui| {
                     ui.icon(IconName::Warning).text_color(AMBER);
-                    ui.text("You have unsaved changes").w_fill();
-                    if ui.button("Discard").ghost().small().clicked() {
+                    ui.text(super::i18n::tr("You have unsaved changes")).w_fill();
+                    if ui.button(super::i18n::tr("Discard")).ghost().small().clicked() {
                         draft = snap.settings.clone();
                     }
-                    if ui.button("Save settings").primary().small().clicked() {
+                    if ui.button(super::i18n::tr("Save settings")).primary().small().clicked() {
                         save_now = Some(draft.clone());
                     }
                 });
@@ -1618,8 +1623,8 @@ impl LoneShield {
                 card_title(ui, "Interface", None);
                 field_w(ui, Some(230.0), "Interface mode", |ui| {
                     let modes = [
-                        (InterfaceMode::Simple, "Default — simple"),
-                        (InterfaceMode::Advanced, "Advanced"),
+                        (InterfaceMode::Simple, super::i18n::tr("Default — simple")),
+                        (InterfaceMode::Advanced, super::i18n::tr("Advanced")),
                     ];
                     ui.select(&mut draft.interface_mode, &modes).w_fill();
                 });
@@ -1630,9 +1635,9 @@ impl LoneShield {
                 });
                 field_w(ui, Some(230.0), "Connection mode", |ui| {
                     let modes = [
-                        (Mode::Vpn, "VPN — whole device"),
-                        (Mode::Gaming, "Gaming — selected games bypass"),
-                        (Mode::Proxy, "Proxy — local apps only"),
+                    (Mode::Vpn, super::i18n::tr("VPN — whole device")),
+                    (Mode::Gaming, super::i18n::tr("Gaming — selected games bypass")),
+                    (Mode::Proxy, super::i18n::tr("Proxy — local apps only")),
                     ];
                     ui.select(&mut draft.mode, &modes).w_fill().disabled(running);
                 });
@@ -1647,21 +1652,21 @@ impl LoneShield {
             panel(ui).children(|ui| {
                 card_title(ui, "Protection", None);
                 let mut ks = snap.settings.kill_switch;
-                if ui.switch(&mut ks, "Kill switch").changed() {
+                if ui.switch(&mut ks, super::i18n::tr("Kill switch")).changed() {
                     let mut s = snap.settings.clone();
                     s.kill_switch = ks;
                     save_now = Some(s);
                 }
                 hint(ui, "While connected, block all traffic that does not go through the tunnel. Firewall defaults are restored when you disconnect.");
                 if let Some(err) = &snap.tunnel.kill_switch_error {
-                    ui.alert(err).danger().title("Kill switch could not be enabled");
+                    ui.alert(err).danger().title(super::i18n::tr("Kill switch could not be enabled"));
                 } else if snap.kill_switch_active {
-                    ui.alert("Traffic outside the tunnel is blocked.").success().title("Kill switch is active");
+                    ui.alert(super::i18n::tr("Traffic outside the tunnel is blocked.")).success().title(super::i18n::tr("Kill switch is active"));
                 } else if snap.settings.kill_switch {
-                    ui.alert("It activates when you connect.").title("Kill switch is on");
+                    ui.alert(super::i18n::tr("It activates when you connect.")).title(super::i18n::tr("Kill switch is on"));
                 }
                 if snap.kill_switch_active && !running {
-                    if ui.button("Unlock network").danger().clicked() {
+                    if ui.button(super::i18n::tr("Unlock network")).danger().clicked() {
                         let ctx = self.ctx.clone();
                         let app = self.app.clone();
                         if self.run(async move { commands::unlock_network(&ctx, app).await }).is_some() {
@@ -1672,7 +1677,7 @@ impl LoneShield {
                 }
                 divider(ui);
                 let mut auto = snap.settings.autostart;
-                if ui.switch(&mut auto, "Start with Windows").changed() {
+                if ui.switch(&mut auto, super::i18n::tr("Start with Windows")).changed() {
                     let mut s = snap.settings.clone();
                     s.autostart = auto;
                     save_now = Some(s);
@@ -1680,12 +1685,12 @@ impl LoneShield {
                 hint(ui, "Starts at sign-in with administrator rights, minimised to the tray.");
                 divider(ui);
                 field_w(ui, Some(220.0), "Interface language", |ui| {
-                    let languages = [("en".to_string(), "English"), ("fa".to_string(), "فارسی")];
+                    let languages = [("en".to_string(), super::i18n::tr("English")), ("fa".to_string(), super::i18n::tr("فارسی"))];
                     ui.select(&mut draft.language, &languages).w_fill();
                 });
                 hint(ui, "Language preference is kept with your settings.");
                 let mut failover = draft.auto_failover;
-                if ui.switch(&mut failover, "Automatic server failover").changed() {
+                if ui.switch(&mut failover, super::i18n::tr("Automatic server failover")).changed() {
                     draft.auto_failover = failover;
                 }
                 hint(ui, "Automatically move to a reachable server when the current relay fails.");
@@ -1697,18 +1702,18 @@ impl LoneShield {
                 hint(ui, "Iranian domains use the direct resolver; \"auto\" uses your network's own DNS (router or ISP), which can resolve every Iranian site. Other domains use the proxy resolver through the tunnel. Otherwise resolvers must be IP addresses.");
                 ui.row().w_fill().gap(12).children(|ui| {
                     field_w(ui, None, "Direct resolver", |ui| {
-                        ui.text_input(&mut draft.direct_dns).placeholder("auto").w_fill();
+                        ui.text_input(&mut draft.direct_dns).placeholder(super::i18n::tr("auto")).w_fill();
                     });
                     field_w(ui, None, "Proxy resolver", |ui| {
                         ui.text_input(&mut draft.proxy_dns).w_fill();
                     });
                     field_w(ui, Some(200.0), "Proxy transport", |ui| {
-                        let options = [(DnsProxyType::Tls, "DNS over TLS"), (DnsProxyType::Udp, "UDP")];
+                        let options = [(DnsProxyType::Tls, super::i18n::tr("DNS over TLS")), (DnsProxyType::Udp, super::i18n::tr("UDP"))];
                         ui.select(&mut draft.proxy_dns_type, &options).w_fill();
                     });
                 });
                 if crate::singbox_config::IPV6_SUPPORTED {
-                    ui.switch(&mut draft.ipv6, "IPv6 through the tunnel");
+                    ui.switch(&mut draft.ipv6, super::i18n::tr("IPv6 through the tunnel"));
                 } else {
                     hint(ui, "IPv6 is turned off for now: the tunnel uses IPv4 only.");
                 }
@@ -1719,9 +1724,9 @@ impl LoneShield {
                 card_title(ui, "sing-box core", None);
                 ui.row().w_fill().gap(8).items_end().children(|ui| {
                     field_w(ui, None, "Path to sing-box.exe", |ui| {
-                        ui.text_input(&mut draft.singbox_path).placeholder("Empty: use the copy installed with LoneShield").w_fill();
+                        ui.text_input(&mut draft.singbox_path).placeholder(super::i18n::tr("Empty: use the copy installed with LoneShield")).w_fill();
                     });
-                    if ui.button("Check").outline().loading(self.is_busy("singbox")).clicked() {
+                    if ui.button(super::i18n::tr("Check")).outline().loading(self.is_busy("singbox")).clicked() {
                         let ctx = self.ctx.clone();
                         self.spawn("singbox", async move { commands::check_singbox(&ctx).await.map(Done::SingBox) });
                     }
@@ -1734,17 +1739,17 @@ impl LoneShield {
                         ui.text(format_args!("Using {p}")).mono().text_sm().text_color(TEXT_MUTED);
                     }
                     (None, None) => {
-                        ui.alert("sing-box.exe was not found.").danger();
+                        ui.alert(super::i18n::tr("sing-box.exe was not found.")).danger();
                     }
                 }
                 ui.row().w_fill().gap(12).children(|ui| {
                     field_w(ui, Some(200.0), "Log level", |ui| {
                         let levels = [
-                            ("trace".to_string(), "Trace"),
-                            ("debug".to_string(), "Debug"),
-                            ("info".to_string(), "Info"),
-                            ("warn".to_string(), "Warning"),
-                            ("error".to_string(), "Error"),
+                            ("trace".to_string(), super::i18n::tr("Trace")),
+                            ("debug".to_string(), super::i18n::tr("Debug")),
+                            ("info".to_string(), super::i18n::tr("Info")),
+                            ("warn".to_string(), super::i18n::tr("Warning")),
+                            ("error".to_string(), super::i18n::tr("Error")),
                         ];
                         ui.select(&mut draft.log_level, &levels).w_fill();
                     });
@@ -1771,23 +1776,23 @@ impl LoneShield {
             // Rule-set sources
             panel(ui).children(|ui| {
                 card_title(ui, "Rule-set sources", None);
-                ui.field("GeoIP (Iran)").children(|ui| {
+                ui.field(super::i18n::tr("GeoIP (Iran)")).children(|ui| {
                     ui.text_input(&mut draft.geoip_url).w_fill();
                 });
-                ui.field("Geosite (Iranian domains)").children(|ui| {
+                ui.field(super::i18n::tr("Geosite (Iranian domains)")).children(|ui| {
                     ui.text_input(&mut draft.geosite_url).w_fill();
                 });
-                ui.switch(&mut draft.auto_update_datasets, "Update daily");
+                ui.switch(&mut draft.auto_update_datasets, super::i18n::tr("Update daily"));
             });
 
             // Updates
             panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
                     ui.column().gap(2).children(|ui| {
-                        ui.text("Updates").text_size(16).font_bold();
+                        ui.text(super::i18n::tr("Updates")).text_size(16).font_bold();
                         hint(ui, format_args!("LoneShield {}", env!("CARGO_PKG_VERSION")));
                     });
-                    if ui.button("Check for updates").icon(IconName::Refresh).outline().loading(self.is_busy("update")).clicked() {
+                    if ui.button(super::i18n::tr("Check for updates")).icon(IconName::Refresh).outline().loading(self.is_busy("update")).clicked() {
                         let ctx = self.ctx.clone();
                         self.spawn("update", async move { commands::check_update(&ctx).await.map(Done::Update) });
                     }
@@ -1801,12 +1806,12 @@ impl LoneShield {
                             if running { "; you are disconnected first" } else { "" }
                         ))
                         .success()
-                        .title("Update available");
+                        .title(super::i18n::tr("Update available"));
                         ui.row().gap(8).items_center().children(|ui| {
-                            if info.installer_url.is_some() && ui.button("Update now").icon(IconName::Download).primary().loading(self.is_busy("install")).clicked() {
+                            if info.installer_url.is_some() && ui.button(super::i18n::tr("Update now")).icon(IconName::Download).primary().loading(self.is_busy("install")).clicked() {
                                 install = true;
                             }
-                            if ui.button("Release notes").link().clicked() {
+                            if ui.button(super::i18n::tr("Release notes")).link().clicked() {
                                 let _ = std::process::Command::new("explorer").arg(&info.url).spawn();
                             }
                         });
@@ -1822,7 +1827,7 @@ impl LoneShield {
                 }
                 divider(ui);
                 let mut auto = snap.settings.auto_update;
-                if ui.switch(&mut auto, "Install updates automatically").changed() {
+                if ui.switch(&mut auto, super::i18n::tr("Install updates automatically")).changed() {
                     let mut s = snap.settings.clone();
                     s.auto_update = auto;
                     save_now = Some(s);
@@ -1838,16 +1843,16 @@ impl LoneShield {
                 panel(ui).children(|ui| {
                     card_title(ui, "Essentials", None);
                     let mut autostart = draft.autostart;
-                    if ui.switch(&mut autostart, "Start with Windows").changed() {
+                    if ui.switch(&mut autostart, super::i18n::tr("Start with Windows")).changed() {
                         draft.autostart = autostart;
                     }
                     let mut auto_update = draft.auto_update;
-                    if ui.switch(&mut auto_update, "Install updates automatically").changed() {
+                    if ui.switch(&mut auto_update, super::i18n::tr("Install updates automatically")).changed() {
                         draft.auto_update = auto_update;
                     }
                     hint(ui, "Automatic updates are installed at start-up while disconnected.");
                     ui.row().w_fill().pt(10).children(|ui| {
-                        if ui.button("Check for updates").icon(IconName::Refresh).outline().loading(self.is_busy("update")).clicked() {
+                        if ui.button(super::i18n::tr("Check for updates")).icon(IconName::Refresh).outline().loading(self.is_busy("update")).clicked() {
                             let ctx = self.ctx.clone();
                             self.spawn("update", async move { commands::check_update(&ctx).await.map(Done::Update) });
                         }
@@ -1882,7 +1887,7 @@ impl LoneShield {
 fn history_card(ui: &mut Ui<'_>, snap: &Snap) {
     panel(ui).children(|ui| {
         ui.row().w_fill().items_center().justify_between().children(|ui| {
-            ui.text("Last 7 days").text_size(16).font_bold();
+            ui.text(super::i18n::tr("Last 7 days")).text_size(16).font_bold();
             ui.row().gap(16).items_center().children(|ui| {
                 for (label, color) in [("Direct", DIRECT), ("Proxy", PROXY)] {
                     ui.row().gap(6).items_center().children(|ui| {

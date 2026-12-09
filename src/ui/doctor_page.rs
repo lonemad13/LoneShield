@@ -58,7 +58,7 @@ impl LoneShield {
         kit::page(ui, 20.0, |ui| {
             let mut scan = false;
             kit::header(ui, "LoneShield Doctor", "Finds what is wrong with your connection, explains it, and fixes what it safely can.", |ui| {
-                if ui.button("Scan now").icon(IconName::Wrench).primary().loading(scanning).clicked() {
+                if ui.button(super::i18n::tr("Scan now")).icon(IconName::Wrench).primary().loading(scanning).clicked() {
                     scan = true;
                 }
             });
@@ -78,7 +78,7 @@ impl LoneShield {
             match &self.doctor {
                 None if !scanning => {
                     panel(ui).children(|ui| {
-                        ui.empty("Not scanned yet").icon(IconName::Wrench).description("Run a scan: LoneShield checks your network, DNS, the core, your server, the tunnel adapter and routing, then explains anything wrong.");
+                        ui.empty(super::i18n::tr("Not scanned yet")).icon(IconName::Wrench).description(super::i18n::tr("Run a scan: LoneShield checks your network, DNS, the core, your server, the tunnel adapter and routing, then explains anything wrong."));
                     });
                 }
                 None => {}
@@ -89,7 +89,7 @@ impl LoneShield {
                             ui.row().w_fill().gap(12).items_center().children(|ui| {
                                 icon_tile(ui, IconName::ShieldCheck, GREEN, 40.0);
                                 ui.column().w_fill().gap(2).children(|ui| {
-                                    ui.text("No problems found").text_size(17).font_bold();
+                                    ui.text(super::i18n::tr("No problems found")).text_size(17).font_bold();
                                     hint(ui, format_args!("{} checks at {}; {} warnings that need nothing from you.", report.checks.len(), format_time(Some(report.finished_at)), report.count(Status::Warning)));
                                 });
                             });
@@ -110,7 +110,7 @@ impl LoneShield {
                                 });
                                 ui.text(&issue.explanation);
                                 ui.row().gap(6).children(|ui| {
-                                    ui.text("Impact:").text_sm().font_semibold().text_color(TEXT_MUTED);
+                                    ui.text(super::i18n::tr("Impact:")).text_sm().font_semibold().text_color(TEXT_MUTED);
                                     ui.text(&issue.impact).text_sm().text_color(TEXT_MUTED);
                                 });
                                 if let Some(g) = &issue.guidance {
@@ -123,9 +123,9 @@ impl LoneShield {
                                 }
                                 if let Some((text, gone)) = self.fix_results.get(&issue.key) {
                                     if *gone {
-                                        ui.alert(text).success().title("Fixed");
+                                        ui.alert(text).success().title(super::i18n::tr("Fixed"));
                                     } else {
-                                        ui.alert(text).warning().title("Done, but the problem is still detected");
+                                        ui.alert(text).warning().title(super::i18n::tr("Done, but the problem is still detected"));
                                     }
                                 }
                                 if !issue.fixes.is_empty() {
@@ -160,7 +160,7 @@ impl LoneShield {
                 card_title(ui, "Continuous monitoring", Some("Always on while LoneShield runs"));
                 hint(ui, "LoneShield watches the connection and the server's answers in the background, records problems below and notifies you.");
                 let mut on = snap.settings.auto_reconnect;
-                if ui.switch(&mut on, "Reconnect automatically after an unexpected drop").changed() {
+                if ui.switch(&mut on, super::i18n::tr("Reconnect automatically after an unexpected drop")).changed() {
                     self.update_settings(|s| s.auto_reconnect = on);
                 }
                 hint(ui, "One attempt on the same server; you are told whether it worked. Saved in the active profile.");
@@ -169,8 +169,8 @@ impl LoneShield {
             // History
             panel(ui).children(|ui| {
                 ui.row().w_fill().justify_between().items_center().children(|ui| {
-                    ui.text("History").text_size(16).font_bold();
-                    if !history.is_empty() && ui.button("Clear finished").small().ghost().clicked() {
+                    ui.text(super::i18n::tr("History")).text_size(16).font_bold();
+                    if !history.is_empty() && ui.button(super::i18n::tr("Clear finished")).small().ghost().clicked() {
                         self.ctx.doctor.clear();
                     }
                 });
@@ -178,7 +178,7 @@ impl LoneShield {
                     hint(ui, "No problems recorded yet.");
                     return;
                 }
-                let columns = [TableColumn::new("Detected").w(140), TableColumn::new("Problem").w_fill(), TableColumn::new("Severity").w(90), TableColumn::new("Status").w(120), TableColumn::new("Actions").w(220)];
+                let columns = [TableColumn::new(super::i18n::tr("Detected")).w(140), TableColumn::new(super::i18n::tr("Problem")).w_fill(), TableColumn::new(super::i18n::tr("Severity")).w(90), TableColumn::new(super::i18n::tr("Status")).w(120), TableColumn::new(super::i18n::tr("Actions")).w(220)];
                 let rows = history.len().min(40);
                 let height = kit::table_height(ui, rows);
                 ui.table(&columns, rows).h(height).show(|row, i| {
@@ -204,7 +204,7 @@ impl LoneShield {
 
             // Confirmation of repairs that interrupt the connection or change settings.
             let (title, what) = self.pending_fix.as_ref().map(|(_, f)| (f.label.clone(), f.what_happens.clone())).unwrap_or_default();
-            if ui.alert_dialog("doctor-fix", format_args!("{title}?")).description(what).confirm("Continue").confirmed() {
+            if ui.alert_dialog("doctor-fix", format_args!("{title}?")).description(what).confirm(super::i18n::tr("Continue")).confirmed() {
                 if let Some((issue, fix)) = self.pending_fix.take() {
                     self.run_fix(issue, fix);
                 }
@@ -226,10 +226,10 @@ impl LoneShield {
             let mut scan = false;
             let mut export = false;
             kit::header(ui, "Network Diagnostics", "Tests and measurements of your network, DNS, proxy, tunnel adapter, routing and IPv4/IPv6.", |ui| {
-                if ui.button("Export report").icon(IconName::Save).outline().disabled(report.is_none() || scanning).loading(self.is_busy("export")).clicked() {
+                if ui.button(super::i18n::tr("Export report")).icon(IconName::Save).outline().disabled(report.is_none() || scanning).loading(self.is_busy("export")).clicked() {
                     export = true;
                 }
-                if ui.button("Run full scan").icon(IconName::Compass).primary().loading(scanning).clicked() {
+                if ui.button(super::i18n::tr("Run full scan")).icon(IconName::Compass).primary().loading(scanning).clicked() {
                     scan = true;
                 }
             });
@@ -244,7 +244,7 @@ impl LoneShield {
             }
             if let Some(text) = self.report_text.take() {
                 let name = format!("LoneShield-diagnostics-{}.txt", chrono::Local::now().format("%Y%m%d-%H%M"));
-                ui.show_file_dialog("diag-save", cpui::FileDialog::save_file().title("Save the diagnostic report").file_name(name).filter("Text", &["txt"]));
+                ui.show_file_dialog("diag-save", cpui::FileDialog::save_file().title(super::i18n::tr("Save the diagnostic report")).file_name(name).filter(super::i18n::tr("Text"), &["txt"]));
                 self.pending_report = Some(text);
             }
             if let Some(path) = ui.file_dialog_result("diag-save").and_then(|p| p.first()).cloned() {
@@ -261,7 +261,7 @@ impl LoneShield {
             let Some(report) = report else {
                 if !scanning {
                     panel(ui).children(|ui| {
-                        ui.empty("No results yet").icon(IconName::Compass).description("Run a full scan. It takes about half a minute and does not interrupt your connection.");
+                        ui.empty(super::i18n::tr("No results yet")).icon(IconName::Compass).description(super::i18n::tr("Run a full scan. It takes about half a minute and does not interrupt your connection."));
                     });
                 }
                 return;
@@ -275,7 +275,7 @@ impl LoneShield {
                     tag_neutral(ui, &format!("{} n/a", report.count(Status::NotApplicable)));
                 });
                 hint(ui, format_args!("Tunnel was {} during the scan. Took {:.1} s.", report.tunnel_state, (report.finished_at - report.started_at) as f64 / 1000.0));
-                if report.count(Status::Failed) + report.count(Status::Warning) > 0 && ui.button("Explain and fix with Doctor").icon(IconName::Wrench).small().outline().clicked() {
+                if report.count(Status::Failed) + report.count(Status::Warning) > 0 && ui.button(super::i18n::tr("Explain and fix with Doctor")).icon(IconName::Wrench).small().outline().clicked() {
                     let issues = features::doctor_issues(&self.ctx, &report);
                     for i in &issues {
                         self.ctx.doctor.report(i, "scan");
@@ -298,7 +298,7 @@ impl LoneShield {
                     let (icon, color) = status_look(worst);
                     ui.row().w_fill().gap(10).items_center().children(|ui| {
                         icon_tile(ui, icon, color, 28.0);
-                        ui.text(cat.label()).text_size(16).font_bold();
+                        ui.text(super::i18n::tr_dynamic(cat.label())).text_size(16).font_bold();
                     });
                     for c in checks {
                         let (icon, color) = status_look(c.status);

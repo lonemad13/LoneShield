@@ -37,10 +37,10 @@ impl LoneShield {
             let mut open_new = false;
             let mut open_import = false;
             kit::header(ui, "Profiles", "Each profile keeps its own server, mode, rules, DNS and connection behaviour.", |ui| {
-                if ui.button("Import").icon(IconName::Download).outline().clicked() {
+                if ui.button(super::i18n::tr("Import")).icon(IconName::Download).outline().clicked() {
                     open_import = true;
                 }
-                if ui.button("New profile").icon(IconName::Plus).primary().clicked() {
+                if ui.button(super::i18n::tr("New profile")).icon(IconName::Plus).primary().clicked() {
                     open_new = true;
                 }
             });
@@ -108,7 +108,7 @@ impl LoneShield {
                                 }
                                 if !is_active {
                                     let mut sel = p.server_id.clone().unwrap_or_default();
-                                    let mut options: Vec<(String, String)> = vec![(String::new(), "Keep the current server".into())];
+                                    let mut options: Vec<(String, String)> = vec![(String::new(), super::i18n::tr("Keep the current server").into())];
                                     options.extend(snap.profiles.iter().map(|s| (s.id.clone(), s.name.clone())));
                                     if ui.select(&mut sel, &options).w_fill().changed() {
                                         act = Some(Act::Server(p.id.clone(), Some(sel.clone()).filter(|s| !s.is_empty())));
@@ -121,7 +121,7 @@ impl LoneShield {
                                     act = Some(Act::Activate(p.id.clone()));
                                 }
                                 ui.spacer();
-                                let more = ui.button("More").icon_end(IconName::ChevronDown).small().ghost().response();
+                                let more = ui.button(super::i18n::tr("More")).icon_end(IconName::ChevronDown).small().ghost().response();
                                 ui.dropdown_menu(&more).children(|ui| {
                                     if ui.menu_item("Rename").icon(IconName::Edit).clicked() {
                                         act = Some(Act::Edit(p.clone()));
@@ -156,24 +156,24 @@ impl LoneShield {
 
             // New profile
             let mut create = false;
-            ui.dialog("profile-new").title("New profile").children(|ui| {
+            ui.dialog("profile-new").title(super::i18n::tr("New profile")).children(|ui| {
                 hint(ui, "It starts from your current configuration; a scenario adds its own choices on top.");
-                ui.field("Name").children(|ui| {
-                    ui.text_input(&mut self.new_profile_name).placeholder("Work").w_fill();
+                ui.field(super::i18n::tr("Name")).children(|ui| {
+                    ui.text_input(&mut self.new_profile_name).placeholder(super::i18n::tr("Work")).w_fill();
                 });
                 let kinds = [
-                    (ProfileKind::Custom, "Custom: exactly as now"),
-                    (ProfileKind::General, "General"),
-                    (ProfileKind::Gaming, "Gaming"),
-                    (ProfileKind::Development, "Development"),
-                    (ProfileKind::Privacy, "Privacy"),
+                    (ProfileKind::Custom, super::i18n::tr("Custom: exactly as now")),
+                    (ProfileKind::General, super::i18n::tr("General")),
+                    (ProfileKind::Gaming, super::i18n::tr("Gaming")),
+                    (ProfileKind::Development, super::i18n::tr("Development")),
+                    (ProfileKind::Privacy, super::i18n::tr("Privacy")),
                 ];
-                ui.field("Scenario").children(|ui| {
+                ui.field(super::i18n::tr("Scenario")).children(|ui| {
                     ui.select(&mut self.new_profile_kind, &kinds).w_fill();
                 });
                 hint(ui, crate::profiles::description(self.new_profile_kind));
                 ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button("Create").primary().disabled(self.new_profile_name.trim().is_empty()).clicked() {
+                    if ui.button(super::i18n::tr("Create")).primary().disabled(self.new_profile_name.trim().is_empty()).clicked() {
                         create = true;
                     }
                 });
@@ -191,15 +191,15 @@ impl LoneShield {
             // Rename
             let mut save_edit = false;
             if let Some((_, name, desc)) = self.profile_edit.as_mut() {
-                ui.dialog("profile-edit").title("Rename profile").children(|ui| {
-                    ui.field("Name").children(|ui| {
+                ui.dialog("profile-edit").title(super::i18n::tr("Rename profile")).children(|ui| {
+                    ui.field(super::i18n::tr("Name")).children(|ui| {
                         ui.text_input(name).w_fill();
                     });
-                    ui.field("Description").children(|ui| {
+                    ui.field(super::i18n::tr("Description")).children(|ui| {
                         ui.text_input(desc).multiline(3).w_fill();
                     });
                     ui.row().w_fill().justify_end().children(|ui| {
-                        if ui.button("Save").primary().clicked() {
+                        if ui.button(super::i18n::tr("Save")).primary().clicked() {
                             save_edit = true;
                         }
                     });
@@ -219,11 +219,11 @@ impl LoneShield {
 
             // Import
             let mut import = false;
-            ui.dialog("profile-import").title("Import a profile").children(|ui| {
+            ui.dialog("profile-import").title(super::i18n::tr("Import a profile")).children(|ui| {
                 hint(ui, "Paste a profile copied from LoneShield. Profile files never contain server credentials.");
                 ui.text_input(&mut self.profile_import).multiline(8).w_fill();
                 ui.row().w_fill().justify_end().children(|ui| {
-                    if ui.button("Import").primary().disabled(self.profile_import.trim().is_empty()).clicked() {
+                    if ui.button(super::i18n::tr("Import")).primary().disabled(self.profile_import.trim().is_empty()).clicked() {
                         import = true;
                     }
                 });
@@ -245,8 +245,8 @@ impl LoneShield {
             let switch_name = self.pending_profile_switch.as_ref().and_then(|id| snap.usage_profiles.iter().find(|p| &p.id == id)).map(|p| p.name.clone()).unwrap_or_default();
             if ui
                 .alert_dialog("profile-switch", format_args!("Switch to {switch_name}?"))
-                .description("LoneShield disconnects, applies the profile and connects again. Your connection drops for a few seconds.")
-                .confirm("Switch and reconnect")
+                .description(super::i18n::tr("LoneShield disconnects, applies the profile and connects again. Your connection drops for a few seconds."))
+                .confirm(super::i18n::tr("Switch and reconnect"))
                 .confirmed()
             {
                 if let Some(id) = self.pending_profile_switch.take() {
@@ -256,8 +256,8 @@ impl LoneShield {
             let del_name = self.pending_profile_delete.as_ref().map(|p| p.name.clone()).unwrap_or_default();
             if ui
                 .alert_dialog("profile-delete", format_args!("Delete \"{del_name}\"?"))
-                .description("The profile and its settings are removed. Your servers are not affected.")
-                .confirm("Delete")
+                .description(super::i18n::tr("The profile and its settings are removed. Your servers are not affected."))
+                .confirm(super::i18n::tr("Delete"))
                 .danger()
                 .confirmed()
             {

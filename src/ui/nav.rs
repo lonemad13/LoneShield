@@ -25,7 +25,7 @@ pub const SECTIONS: &[Section] = &[
 ];
 
 impl Page {
-    pub fn label(self) -> &'static str {
+    fn english_label(self) -> &'static str {
         match self {
             Page::Dashboard => "Dashboard",
             Page::Profiles => "Profiles",
@@ -51,6 +51,10 @@ impl Page {
             Page::Settings => "Settings",
             Page::Backup => "Backup & restore",
         }
+    }
+
+    pub fn label(self) -> &'static str {
+        super::i18n::tr(self.english_label())
     }
 
     pub fn icon(self) -> IconName {
@@ -158,7 +162,7 @@ pub fn search(q: &str) -> Vec<(Page, String)> {
     }
     let mut out = Vec::new();
     for p in Page::all() {
-        if p.label().to_lowercase().contains(&q) {
+        if p.label().to_lowercase().contains(&q) || p.english_label().to_lowercase().contains(&q) {
             out.push((p, p.label().to_string()));
         } else if let Some(k) = keywords(p).iter().find(|k| k.contains(&q)) {
             out.push((p, format!("{} › {k}", p.label())));
@@ -174,7 +178,13 @@ thread_local! {
 
 /// Set before a page is built; `kit::header` shows it above the title.
 pub fn set_crumb(page: Page) {
-    let text = page.section().map(|s| format!("{} › {}", s.label, page.label()));
+    let text = page.section().map(|s| {
+        if super::i18n::is_persian() {
+            format!("{} ‹ {}", page.label(), super::i18n::tr(s.label))
+        } else {
+            format!("{} › {}", super::i18n::tr(s.label), page.label())
+        }
+    });
     CRUMB.with(|c| *c.borrow_mut() = text);
 }
 
@@ -185,17 +195,17 @@ pub fn crumb() -> Option<String> {
 impl LoneShield {
     pub(crate) fn nav_tree(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
         if snap.settings.interface_mode == InterfaceMode::Simple {
-            ui.sidebar_label("Main");
-            ui.sidebar_item(&mut self.page, Page::Dashboard, "Connect").icon(IconName::Home);
-            ui.sidebar_item(&mut self.page, Page::Servers, "Servers").icon(IconName::Server);
-            ui.sidebar_label("App");
-            ui.sidebar_item(&mut self.page, Page::Settings, "Settings").icon(IconName::Settings);
+            ui.sidebar_label(super::i18n::tr("Main"));
+            ui.sidebar_item(&mut self.page, Page::Dashboard, super::i18n::tr("Connect")).icon(IconName::Home);
+            ui.sidebar_item(&mut self.page, Page::Servers, super::i18n::tr("Servers")).icon(IconName::Server);
+            ui.sidebar_label(super::i18n::tr("App"));
+            ui.sidebar_item(&mut self.page, Page::Settings, super::i18n::tr("Settings")).icon(IconName::Settings);
             return;
         }
         let mut go: Option<Page> = None;
         let mut toggle: Option<&'static str> = None;
         let mut pin: Option<(Page, bool)> = None;
-        ui.text_input(&mut self.nav_search).placeholder("Search pages and settings").w_fill();
+        ui.text_input(&mut self.nav_search).placeholder(super::i18n::tr("Search pages and settings")).w_fill();
         let results = search(&self.nav_search);
         if !self.nav_search.trim().is_empty() {
             if results.is_empty() {
@@ -208,10 +218,10 @@ impl LoneShield {
             }
             ui.row().h(6).children(|_| {});
         }
-        ui.sidebar_item(&mut self.page, Page::Dashboard, "Dashboard").icon(IconName::Home);
+        ui.sidebar_item(&mut self.page, Page::Dashboard, Page::Dashboard.label()).icon(IconName::Home);
         let pins: Vec<Page> = snap.settings.nav_pins.iter().filter_map(|k| Page::from_key(k)).collect();
         if !pins.is_empty() {
-            ui.sidebar_label("Pinned");
+            ui.sidebar_label(super::i18n::tr("Pinned"));
             for p in &pins {
                 ui.sidebar_item(&mut self.page, *p, p.label()).icon(p.icon());
             }
@@ -222,10 +232,10 @@ impl LoneShield {
             // A section heading: left-aligned like the sidebar labels, the whole row toggles it.
             let ((), header) = ui.row().w_fill().h(30).px(10).gap(8).items_center().rounded(7).children_with_response(|ui| {
                 ui.icon(s.icon).size(14).text_color(TEXT_MUTED);
-                ui.text(s.label).text_sm().font_semibold().text_color(TEXT_MUTED).w_fill();
-                ui.icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(14).text_color(TEXT_FAINT);
+                ui.text(super::i18n::tr(s.label)).text_sm().font_semibold().text_color(TEXT_MUTED).w_fill();
+                ui.icon(if open { IconName::ChevronDown } else if super::i18n::is_persian() { IconName::ChevronLeft } else { IconName::ChevronRight }).size(14).text_color(TEXT_FAINT);
             });
-            ui.tooltip(&header, if open { "Collapse" } else { "Expand" });
+            ui.tooltip(&header, super::i18n::tr(if open { "Collapse" } else { "Expand" }));
             if header.clicked() {
                 toggle = Some(s.key);
             }

@@ -3,6 +3,7 @@
 //! CPU renderer; shadows are kept for floating layers only (menus, dialogs, toasts).
 
 use cpui::{Color, IconName, Theme, Ui};
+use super::i18n::{self, tr_dynamic};
 
 /// Brand colors sampled from the LoneShield shield mark.
 pub const BRAND: Color = Color::hex(0x922dff);
@@ -108,15 +109,39 @@ pub fn hidden_bar(ui: &mut Ui<'_>, f: impl FnOnce(&mut Ui<'_>, f32)) {
 
 /// Page title and description, with actions on the right.
 pub fn header(ui: &mut Ui<'_>, title: &str, description: &str, actions: impl FnOnce(&mut Ui<'_>)) {
+    let persian = i18n::is_persian();
+    let align = if persian { cpui::Align::End } else { cpui::Align::Start };
     ui.row().w_fill().gap(16).items_center().children(|ui| {
-        ui.column().w_fill().gap(4).children(|ui| {
-            if let Some(c) = super::nav::crumb() {
-                ui.text(c).text_sm().text_color(TEXT_FAINT);
-            }
-            ui.text(title).text_size(29).font_extrabold();
-            ui.text(description).text_color(TEXT_MUTED).text_size(14);
-        });
-        ui.row().gap(8).items_center().children(|ui| actions(ui));
+        if persian {
+            header_actions(ui, actions);
+            header_title(ui, title, description, align);
+        } else {
+            header_title(ui, title, description, align);
+            header_actions(ui, actions);
+        }
+    });
+}
+
+fn header_title(ui: &mut Ui<'_>, title: &str, description: &str, align: cpui::Align) {
+    ui.column().w_fill().gap(4).children(|ui| {
+        if let Some(c) = super::nav::crumb() {
+            ui.text(tr_dynamic(&c)).w_fill().text_align(align).text_sm().text_color(TEXT_FAINT);
+        }
+        ui.text(tr_dynamic(title)).w_fill().text_align(align).text_size(29).font_extrabold();
+        ui.text(tr_dynamic(description)).w_fill().text_align(align).text_color(TEXT_MUTED).text_size(14);
+    });
+}
+
+fn header_actions(ui: &mut Ui<'_>, actions: impl FnOnce(&mut Ui<'_>)) {
+    ui.row().gap(8).items_center().children(|ui| {
+        actions(ui);
+        let persian = i18n::is_persian();
+        let (label, tooltip) = if persian { ("EN", "Switch to English") } else { ("FA", "Switch to Persian") };
+        let button = ui.button(label).outline().small();
+        let button = if persian { button.icon_end(IconName::Globe) } else { button.icon(IconName::Globe) };
+        if button.aria_label(tr_dynamic(tooltip)).tooltip(tr_dynamic(tooltip)).clicked() {
+            i18n::request_language_toggle();
+        }
     });
 }
 
@@ -133,9 +158,9 @@ pub fn inset<'u, 'a>(ui: &'u mut Ui<'a>) -> cpui::Container<'u, 'a> {
 /// Card heading with an optional note on the right.
 pub fn card_title(ui: &mut Ui<'_>, title: &str, note: Option<&str>) {
     ui.row().w_fill().items_center().justify_between().children(|ui| {
-        ui.text(title).text_size(17).font_bold();
+        ui.text(tr_dynamic(title)).text_size(17).font_bold();
         if let Some(n) = note {
-            ui.text(n).text_sm().text_color(TEXT_MUTED);
+            ui.text(tr_dynamic(n)).text_sm().text_color(TEXT_MUTED);
         }
     });
 }
@@ -143,14 +168,14 @@ pub fn card_title(ui: &mut Ui<'_>, title: &str, note: Option<&str>) {
 /// A tinted pill in `color`.
 pub fn tag(ui: &mut Ui<'_>, text: &str, color: Color) {
     ui.row().px(10).h(24).items_center().bg(color.alpha(0.14)).border(1, color.alpha(0.16)).rounded(8).children(|ui| {
-        ui.text(text).text_sm().font_semibold().text_color(color);
+        ui.text(tr_dynamic(text)).text_sm().font_semibold().text_color(color);
     });
 }
 
 /// A neutral pill.
 pub fn tag_neutral(ui: &mut Ui<'_>, text: &str) {
     ui.row().px(10).h(24).items_center().bg(MUTED).rounded(8).children(|ui| {
-        ui.text(text).text_sm().font_semibold().text_color(TEXT_MUTED);
+        ui.text(tr_dynamic(text)).text_sm().font_semibold().text_color(TEXT_MUTED);
     });
 }
 
@@ -191,7 +216,7 @@ pub fn icon_tile(ui: &mut Ui<'_>, icon: IconName, color: Color, size: f32) {
 pub fn stat(ui: &mut Ui<'_>, icon: IconName, color: Color, label: &str, value: &str, unit: &str, mono: bool) {
     ui.column().w_fill().p(19).gap(11).bg(SURFACE).border(1, BORDER).rounded(17).children(|ui| {
         icon_tile(ui, icon, color, 38.0);
-        ui.text(label).text_sm().text_color(TEXT_MUTED);
+        ui.text(tr_dynamic(label)).text_sm().text_color(TEXT_MUTED);
         ui.row().h(34).gap(4).items_baseline().children(|ui| {
             if mono {
                 ui.text(value).mono().text_size(18).font_bold();
@@ -212,5 +237,5 @@ pub fn table_height(ui: &Ui<'_>, rows: usize) -> f32 {
 
 /// A muted line of help text.
 pub fn hint(ui: &mut Ui<'_>, text: impl std::fmt::Display) {
-    ui.text(text).text_sm().text_color(TEXT_MUTED);
+    ui.text(tr_dynamic(&text.to_string())).text_sm().text_color(TEXT_MUTED);
 }

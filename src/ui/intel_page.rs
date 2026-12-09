@@ -39,7 +39,7 @@ impl LoneShield {
         kit::page(ui, 20.0, |ui| {
             let mut analyze = false;
             kit::header(ui, "Intelligence", "Server quality from real measurements, and the best server for what you are doing.", |ui| {
-                if ui.button("Analyze servers").icon(IconName::Sparkle).primary().loading(analyzing).disabled(snap.profiles.is_empty()).clicked() {
+                if ui.button(super::i18n::tr("Analyze servers")).icon(IconName::Sparkle).primary().loading(analyzing).disabled(snap.profiles.is_empty()).clicked() {
                     analyze = true;
                 }
             });
@@ -52,20 +52,26 @@ impl LoneShield {
 
             panel(ui).children(|ui| {
                 ui.row().w_fill().gap(12).items_center().children(|ui| {
-                    ui.text("Optimize for").font_semibold();
+                    ui.text(super::i18n::tr("Optimize for")).font_semibold();
                     let mut choice = self.scenario;
-                    let profile_label = format!("Active profile ({})", Scenario::for_profile(snap.active_usage_profile().map(|p| p.kind).unwrap_or_default()).label());
+                    let profile_kind = super::i18n::tr_dynamic(Scenario::for_profile(snap.active_usage_profile().map(|p| p.kind).unwrap_or_default()).label());
+                    let profile_label = format!("{} ({profile_kind})", super::i18n::tr("Active profile"));
                     let changed = ui.segmented(&mut choice).children(|g| {
                         g.item(None, profile_label.as_str());
                         for s in Scenario::ALL {
-                            g.item(Some(s), s.label());
+                            let label = super::i18n::tr_dynamic(s.label());
+                            g.item(Some(s), label.as_str());
                         }
                     });
                     if changed {
                         self.scenario = choice;
                     }
                 });
-                hint(ui, format_args!("{} servers are judged on {}.", scenario.label(), scenario.focus()));
+                if super::i18n::is_persian() {
+                    hint(ui, format!("سرورها برای {} بر اساس {} ارزیابی می‌شوند.", super::i18n::tr_dynamic(scenario.label()), super::i18n::tr_dynamic(scenario.focus())));
+                } else {
+                    hint(ui, format!("{} servers are judged on {}.", scenario.label(), scenario.focus()));
+                }
             });
 
             // Recommendation
@@ -73,11 +79,11 @@ impl LoneShield {
                 card_title(ui, "Recommendation", None);
                 match &recommended {
                     None => {
-                        ui.empty("No recommendation yet").icon(IconName::Sparkle).description(if snap.profiles.is_empty() {
+                        ui.empty(super::i18n::tr("No recommendation yet")).icon(IconName::Sparkle).description(super::i18n::tr_dynamic(if snap.profiles.is_empty() {
                             "Add servers first."
                         } else {
                             "There are not enough recent measurements. Analyze your servers, or stay connected for a while: LoneShield measures the server in use every 15 seconds."
-                        });
+                        }));
                     }
                     Some(r) => {
                         let v = r.score.unwrap_or(0);
@@ -97,12 +103,12 @@ impl LoneShield {
                                     m.attempts
                                 ));
                                 for n in &r.notes {
-                                    ui.text(n).text_sm().text_color(AMBER);
+                                    ui.text(super::i18n::tr_dynamic(n)).text_sm().text_color(AMBER);
                                 }
                             });
                             if in_use {
                                 tag(ui, "In use", GREEN);
-                            } else if ui.button(if snap.running() { "Switch (reconnects)" } else { "Use this server" }).primary().loading(self.is_busy("switch")).clicked() {
+                            } else if ui.button(super::i18n::tr(if snap.running() { "Switch (reconnects)" } else { "Use this server" })).primary().loading(self.is_busy("switch")).clicked() {
                                 switch_to = Some(r.server_id.clone());
                             }
                         });
@@ -132,7 +138,7 @@ impl LoneShield {
                         });
                     });
                 }
-                if insights.iter().any(|i| i.tone == "warning") && ui.button("Investigate with Doctor").icon(IconName::Wrench).small().outline().clicked() {
+                if insights.iter().any(|i| i.tone == "warning") && ui.button(super::i18n::tr("Investigate with Doctor")).icon(IconName::Wrench).small().outline().clicked() {
                     self.page = super::Page::Doctor;
                     self.start_doctor_scan();
                 }
@@ -140,20 +146,26 @@ impl LoneShield {
 
             // Scores
             panel(ui).children(|ui| {
-                card_title(ui, "Server quality", Some(&format!("{} scores", scenario.label())));
+                let scenario_label = super::i18n::tr_dynamic(scenario.label());
+                let scores_note = if super::i18n::is_persian() {
+                    format!("{} {scenario_label}", super::i18n::tr("scores"))
+                } else {
+                    format!("{scenario_label} scores")
+                };
+                card_title(ui, "Server quality", Some(&scores_note));
                 if scores.is_empty() {
                     hint(ui, "No servers yet.");
                     return;
                 }
                 let columns = [
-                    TableColumn::new("Server").w_fill(),
-                    TableColumn::new("Score").w(96),
-                    TableColumn::new("Latency").w(68),
-                    TableColumn::new("Jitter").w(56),
-                    TableColumn::new("Loss").w(48),
-                    TableColumn::new("Uptime").w(60),
-                    TableColumn::new("Download").w(88),
-                    TableColumn::new("").w(150),
+                    TableColumn::new(super::i18n::tr("Server")).w_fill(),
+                    TableColumn::new(super::i18n::tr("Score")).w(96),
+                    TableColumn::new(super::i18n::tr("Latency")).w(68),
+                    TableColumn::new(super::i18n::tr("Jitter")).w(56),
+                    TableColumn::new(super::i18n::tr("Loss")).w(48),
+                    TableColumn::new(super::i18n::tr("Uptime")).w(60),
+                    TableColumn::new(super::i18n::tr("Download")).w(88),
+                    TableColumn::new(super::i18n::tr("")).w(150),
                 ];
                 let busy = &self.busy;
                 let selected = self.history_server.clone();
@@ -173,9 +185,9 @@ impl LoneShield {
                     row.cell(|ui| match s.score {
                         Some(v) => {
                             let conf = match s.confidence {
-                                Confidence::High => "high confidence",
-                                Confidence::Medium => "medium confidence",
-                                Confidence::Low => "low confidence",
+                                Confidence::High => super::i18n::tr("high confidence"),
+                                Confidence::Medium => super::i18n::tr("medium confidence"),
+                                Confidence::Low => super::i18n::tr("low confidence"),
                             };
                             let tip = if s.notes.is_empty() { conf.to_string() } else { format!("{conf} · {}", s.notes.join(" · ")) };
                             ui.row().gap(6).items_center().children(|ui| {
@@ -187,11 +199,11 @@ impl LoneShield {
                                 });
                             });
                         }
-                        None => drop(ui.text("no data").text_sm().text_color(TEXT_FAINT).tooltip(s.notes.join(" · ").as_str())),
+                        None => drop(ui.text(super::i18n::tr("no data")).text_sm().text_color(TEXT_FAINT).tooltip(s.notes.join(" · ").as_str())),
                     });
                     row.cell(|ui| match m.median_ms {
                         Some(ms) => drop(ui.text(format_args!("{ms} ms")).mono().text_sm().text_color(delay_color(ms as u64))),
-                        None => drop(ui.text("—").text_color(TEXT_FAINT)),
+                        None => drop(ui.text(super::i18n::tr("—")).text_color(TEXT_FAINT)),
                     });
                     row.text(m.jitter_ms.map(|j| format!("{j} ms")).unwrap_or_else(|| "—".into())).mono().text_sm().text_color(TEXT_MUTED);
                     row.text(m.loss.map(|l| format!("{:.0}%", l * 100.0)).unwrap_or_else(|| "—".into())).mono().text_sm().text_color(TEXT_MUTED);
@@ -209,10 +221,10 @@ impl LoneShield {
                     });
                     row.cell(|ui| {
                         ui.row().gap(4).children(|ui| {
-                            if ui.button("Speed test").small().ghost().loading(busy.contains(&format!("speed:{}", s.server_id))).tooltip("Downloads up to 25 MB and uploads 4 MB through this server").clicked() {
+                            if ui.button(super::i18n::tr("Speed test")).small().ghost().loading(busy.contains(&format!("speed:{}", s.server_id))).tooltip(super::i18n::tr("Downloads up to 25 MB and uploads 4 MB through this server")).clicked() {
                                 speed = Some(s.server_id.clone());
                             }
-                            let b = ui.button("History").small();
+                            let b = ui.button(super::i18n::tr("History")).small();
                             if (if selected.as_deref() == Some(s.server_id.as_str()) { b.outline() } else { b.ghost() }).clicked() {
                                 history = Some(s.server_id.clone());
                             }
@@ -234,7 +246,7 @@ impl LoneShield {
             panel(ui).children(|ui| {
                 card_title(ui, "Automatic optimization", None);
                 let mut on = snap.settings.auto_switch_server;
-                if ui.switch(&mut on, "Switch to the recommended server when the current one stops answering").changed() {
+                if ui.switch(&mut on, super::i18n::tr("Switch to the recommended server when the current one stops answering")).changed() {
                     self.update_settings(|s| s.auto_switch_server = on);
                 }
                 hint(ui, "When on: if three test requests in a row (45 seconds) get no answer while connected, LoneShield reconnects through the recommended server, if it has fresh measurements, and notifies you. Nothing else is ever changed automatically. Saved in the active profile.");

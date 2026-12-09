@@ -233,7 +233,7 @@ impl GroupStrategy {
         match self {
             GroupStrategy::Failover => "Failover",
             GroupStrategy::Auto => "Automatic",
-            GroupStrategy::Fixed => "Fixed",
+            GroupStrategy::Fixed => "Fixed priority",
         }
     }
 }

@@ -270,7 +270,7 @@ impl LoneShield {
         // Tooltip with the action's full name.
         if let Some(i) = over_item {
             if let Some(act) = actions.get(i) {
-                ui.tooltip(&canvas, act.label());
+                ui.tooltip(&canvas, super::i18n::tr_dynamic(act.label()));
             }
         } else if over_hub && !open {
             let tip = match (t.state.as_str(), t.profile_name.as_deref()) {

@@ -97,7 +97,7 @@ impl LoneShield {
                 ui.row().w_fill().gap(12).items_center().children(|ui| {
                     icon_tile(ui, IconName::Share, if open { GREEN } else { DIRECT }, 40.0);
                     ui.column().w_fill().gap(2).children(|ui| {
-                        ui.text("Share this connection").text_size(17).font_bold();
+                        ui.text(super::i18n::tr("Share this connection")).text_size(17).font_bold();
                         hint(ui, match (s.lan_share, open) {
                             (_, true) => format!("Open to devices on this network, port {open_port}"),
                             (true, false) if connected => "On, but this connection started without it: reconnect to share".into(),
@@ -110,7 +110,7 @@ impl LoneShield {
                     }
                 });
                 let mut on = s.lan_share;
-                if ui.switch(&mut on, "Share on the local network").changed() {
+                if ui.switch(&mut on, super::i18n::tr("Share on the local network")).changed() {
                     let mut n = s.clone();
                     n.lan_share = on;
                     if on && n.lan_password.is_empty() {
@@ -129,7 +129,7 @@ impl LoneShield {
                     });
                     ui.column().w_fill().gap(6).children(|ui| {
                         let mut auth = s.lan_auth;
-                        if ui.switch(&mut auth, "Require a user name and password").changed() {
+                        if ui.switch(&mut auth, super::i18n::tr("Require a user name and password")).changed() {
                             let mut n = s.clone();
                             n.lan_auth = auth;
                             if auth && n.lan_password.is_empty() {
@@ -142,16 +142,16 @@ impl LoneShield {
                 if s.lan_auth {
                     inset(ui).gap(6).children(|ui| {
                         ui.row().w_fill().gap(10).items_center().children(|ui| {
-                            ui.text("User name").text_sm().font_semibold().w(100);
+                            ui.text(super::i18n::tr("User name")).text_sm().font_semibold().w(100);
                             ui.text(&s.lan_user).mono().text_sm().w_fill();
                         });
                         ui.row().w_fill().gap(10).items_center().children(|ui| {
-                            ui.text("Password").text_sm().font_semibold().w(100);
+                            ui.text(super::i18n::tr("Password")).text_sm().font_semibold().w(100);
                             ui.text(if s.lan_password.is_empty() { "—" } else { &s.lan_password }).mono().text_sm().w_fill();
-                            if ui.button("Copy").icon(IconName::Copy).small().ghost().disabled(s.lan_password.is_empty()).clicked() {
+                            if ui.button(super::i18n::tr("Copy")).icon(IconName::Copy).small().ghost().disabled(s.lan_password.is_empty()).clicked() {
                                 ui.copy_text(s.lan_password.clone());
                             }
-                            if ui.button("New password").icon(IconName::Refresh).small().ghost().clicked() {
+                            if ui.button(super::i18n::tr("New password")).icon(IconName::Refresh).small().ghost().clicked() {
                                 let mut n = s.clone();
                                 n.lan_password = new_password();
                                 change = Some(n);
@@ -159,13 +159,13 @@ impl LoneShield {
                         });
                     });
                 } else {
-                    ui.alert("Anyone on this network can use your server and its data allowance. Turn this off only on a network you trust.").warning();
+                    ui.alert(super::i18n::tr("Anyone on this network can use your server and its data allowance. Turn this off only on a network you trust.")).warning();
                 }
                 // The running session shares differently from what is saved now.
                 let differs = connected && (open != s.lan_share || (open && open_port != s.lan_port));
                 if differs {
                     ui.row().gap(10).items_center().children(|ui| {
-                        if ui.button("Reconnect to apply").icon(IconName::Refresh).primary().small().loading(self.is_busy("tunnel")).clicked() {
+                        if ui.button(super::i18n::tr("Reconnect to apply")).icon(IconName::Refresh).primary().small().loading(self.is_busy("tunnel")).clicked() {
                             reconnect = true;
                         }
                         hint(ui, "Sharing settings take effect when LoneShield connects.");
@@ -187,9 +187,9 @@ impl LoneShield {
                     ui.row().w_fill().gap(20).items_start().children(|ui| {
                         qr(ui, &link, 168.0);
                         ui.column().w_fill().gap(8).children(|ui| {
-                            ui.text("Scan with a proxy app on the phone").font_semibold();
+                            ui.text(super::i18n::tr("Scan with a proxy app on the phone")).font_semibold();
                             hint(ui, "v2rayNG, NekoBox or Hiddify import this QR code as a SOCKS5 server. Then connect in that app.");
-                            ui.text("Or set it up by hand").font_semibold();
+                            ui.text(super::i18n::tr("Or set it up by hand")).font_semibold();
                             inset(ui).gap(6).children(|ui| {
                                 for (k, v) in [("HTTP proxy", format!("{ip}:{}", s.lan_port)), ("SOCKS5 proxy", format!("{ip}:{}", s.lan_port))] {
                                     ui.row().w_fill().gap(10).children(|ui| {
@@ -203,13 +203,13 @@ impl LoneShield {
                             } else {
                                 "On a phone: Wi-Fi settings → this network → Proxy → Manual, with the HTTP address above."
                             });
-                            if ui.button("Copy link").icon(IconName::Copy).small().outline().clicked() {
+                            if ui.button(super::i18n::tr("Copy link")).icon(IconName::Copy).small().outline().clicked() {
                                 ui.copy_text(link.clone());
                             }
                         });
                     });
                     if ip.starts_with("169.254.") {
-                        ui.alert("This PC has no address from a router, so other devices cannot reach it.").warning();
+                        ui.alert(super::i18n::tr("This PC has no address from a router, so other devices cannot reach it.")).warning();
                     }
                 });
 
@@ -219,7 +219,7 @@ impl LoneShield {
                         hint(ui, if open { "No device has connected yet." } else { "Devices that connect show up here while sharing is on." });
                         return;
                     }
-                    let columns = [TableColumn::new("Device").w_fill(), TableColumn::new("Open").w(70), TableColumn::new("Connections").w(100), TableColumn::new("Data").w(160), TableColumn::new("Last active").w(130)];
+                    let columns = [TableColumn::new(super::i18n::tr("Device")).w_fill(), TableColumn::new(super::i18n::tr("Open")).w(70), TableColumn::new(super::i18n::tr("Connections")).w(100), TableColumn::new(super::i18n::tr("Data")).w(160), TableColumn::new(super::i18n::tr("Last active")).w(130)];
                     let height = kit::table_height(ui, devices.len());
                     ui.table(&columns, devices.len()).h(height).show(|row, i| {
                         let d = &devices[i];
