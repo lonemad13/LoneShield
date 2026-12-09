@@ -412,6 +412,17 @@ impl Mode {
     }
 }
 
+/// How much of LoneShield's feature set the main interface exposes.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceMode {
+    /// Connection, server selection and essential settings only.
+    #[default]
+    Simple,
+    /// Full navigation and all diagnostics, routing and monitoring tools.
+    Advanced,
+}
+
 /// Normalises a program name such as "Game.exe" or a full path to "game.exe".
 pub fn program_name(input: &str) -> Result<String, String> {
     let name = input.trim().rsplit(['\\', '/']).next().unwrap_or("").trim().to_ascii_lowercase();
@@ -440,6 +451,9 @@ pub const FALLBACK_DIRECT_DNS: &str = "217.218.155.155";
 #[serde(rename_all = "camelCase")]
 #[serde(default)]
 pub struct Settings {
+    /// Interface density. Old settings files start in the simpler view.
+    #[serde(default)]
+    pub interface_mode: InterfaceMode,
     /// Absolute path to sing-box.exe. Empty means the app-data default location.
     #[serde(default)]
     pub singbox_path: String,
@@ -623,6 +637,7 @@ pub fn default_quick_actions() -> Vec<QuickAction> {
 impl Default for Settings {
     fn default() -> Self {
         Settings {
+            interface_mode: InterfaceMode::Simple,
             singbox_path: String::new(),
             direct_dns: AUTO_DNS.into(),
             proxy_dns: "1.1.1.1".into(),

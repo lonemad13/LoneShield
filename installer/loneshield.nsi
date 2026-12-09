@@ -1,6 +1,6 @@
 ; LoneShield installer (NSIS, Modern UI 2).
 ; Build from the repository root:
-;   makensis /DVERSION=1.2.0 installer\loneshield.nsi
+;   makensis /DVERSION=1.2.5 installer\loneshield.nsi
 ; Expects target\release\loneshield.exe and dist\bin\ (sing-box files).
 ;
 ; Upgrades in place: the folder of an earlier LoneShield (or SmartRoute) install is reused, and the
@@ -10,7 +10,7 @@ Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "1.2.0"
+  !define VERSION "1.2.5"
 !endif
 !define APPNAME "LoneShield"
 !define UNINSTROOT "Software\Microsoft\Windows\CurrentVersion\Uninstall"

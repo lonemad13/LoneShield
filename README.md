@@ -43,6 +43,7 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 
 ### Features
 
+- Choose **Default** for a focused connection screen with server selection and essential settings, or **Advanced** to show the full tools and navigation.
 - Import share links (`vless://`, `vmess://`, `trojan://`, `ss://`), V2Ray/Xray JSON and base64 subscription bodies.
 - Subscriptions, refreshed every 6 hours; a failed refresh keeps the existing servers.
 - Relay-delay test for each server (a real request through the proxy) and a "Use fastest" button.
@@ -91,7 +92,7 @@ Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools wit
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
-makensis /DVERSION=1.2.0 installer\loneshield.nsi  # dist\LoneShield_1.2.0_x64-setup.exe
+makensis /DVERSION=1.2.5 installer\loneshield.nsi  # dist\LoneShield_1.2.5_x64-setup.exe
 ```
 
 `cargo test` needs an elevated terminal, because the binary carries the administrator manifest; in a normal terminal, set `__COMPAT_LAYER=RunAsInvoker` for the run.
@@ -148,6 +149,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 
 ### امکانات
 
+- از تنظیمات بین رابط **پیش‌فرض** (اتصال، انتخاب سرور و تنظیمات ضروری) و رابط **پیشرفته** با همه ابزارها و صفحه‌ها انتخاب کنید.
 - وارد کردن لینک‌های اشتراک (`vless://`، `vmess://`، `trojan://`، `ss://`)، JSON به سبک V2Ray/Xray و متن اشتراک base64.
 - اشتراک‌ها هر ۶ ساعت بروزرسانی می‌شوند؛ اگر بروزرسانی خطا بدهد، سرورهای قبلی حفظ می‌شوند.
 - تست تأخیر رله برای هر سرور (درخواست واقعی از طریق پروکسی) و دکمه «سریع‌ترین».
@@ -196,7 +198,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 ```powershell
 cargo build --release                          # target\release\loneshield.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
-makensis /DVERSION=1.2.0 installer\loneshield.nsi  # dist\LoneShield_1.2.0_x64-setup.exe
+makensis /DVERSION=1.2.5 installer\loneshield.nsi  # dist\LoneShield_1.2.5_x64-setup.exe
 ```
 
 اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد؛ در ترمینال معمولی، متغیر `__COMPAT_LAYER=RunAsInvoker` را برای اجرا تنظیم کنید.

@@ -3,6 +3,7 @@
 
 use super::kit::{hint, TEXT_FAINT, TEXT_MUTED};
 use super::{Page, LoneShield, Snap};
+use crate::model::InterfaceMode;
 use cpui::{IconName, Ui};
 use std::cell::RefCell;
 
@@ -183,6 +184,14 @@ pub fn crumb() -> Option<String> {
 
 impl LoneShield {
     pub(crate) fn nav_tree(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        if snap.settings.interface_mode == InterfaceMode::Simple {
+            ui.sidebar_label("Main");
+            ui.sidebar_item(&mut self.page, Page::Dashboard, "Connect").icon(IconName::Home);
+            ui.sidebar_item(&mut self.page, Page::Servers, "Servers").icon(IconName::Server);
+            ui.sidebar_label("App");
+            ui.sidebar_item(&mut self.page, Page::Settings, "Settings").icon(IconName::Settings);
+            return;
+        }
         let mut go: Option<Page> = None;
         let mut toggle: Option<&'static str> = None;
         let mut pin: Option<(Page, bool)> = None;

@@ -1189,6 +1189,11 @@ impl App for LoneShield {
         if self.splash_page(ui) {
             return;
         }
+        if snap.settings.interface_mode == crate::model::InterfaceMode::Simple
+            && !matches!(self.page, Page::Dashboard | Page::Servers | Page::Settings)
+        {
+            self.page = Page::Dashboard;
+        }
         self.maybe_fetch_ip(&snap);
         if snap.tunnel.state == "connected" {
             // Live speeds and app usage change every second while connected.

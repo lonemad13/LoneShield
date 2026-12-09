@@ -5,7 +5,7 @@ use super::kit::{self, card_title, dot, hint, icon_tile, inset, panel, route_tag
 use super::kit::{AMBER, BG, BORDER_SOFT, DIRECT, GREEN, GREEN_TEXT, MIXED, PROXY, RED, SURFACE, TEXT_FAINT, TEXT_MUTED};
 use super::{Done, LoneShield, Snap};
 use crate::commands;
-use crate::model::{CustomRule, DnsProxyType, Mode, RouteAction, RuleKind, RulePriority, Settings};
+use crate::model::{CustomRule, DnsProxyType, InterfaceMode, Mode, RouteAction, RuleKind, RulePriority, Settings};
 use cpui::{Color, IconName, Rect, Sizing, TableColumn, Ui};
 use std::sync::Arc;
 
@@ -173,7 +173,113 @@ impl LoneShield {
 
     // ---------------------------------------------------------------- dashboard
 
+    fn simple_dashboard(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        let running = snap.running();
+        let t = &snap.tunnel;
+        let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
+        let can_connect = active.is_some()
+            && (snap.elevated || !snap.settings.mode.uses_tun())
+            && snap.singbox.is_some()
+            && snap.dataset.in_use.is_some();
+
+        kit::page(ui, 28.0, |ui| {
+            kit::header(ui, "Connect", "Choose a server, then connect.", |_| {});
+            if let Some(err) = &t.error {
+                ui.alert(err).danger().title("Connection problem");
+            }
+            panel(ui).children(|ui| {
+                let (color, state) = state_look(&t.state);
+                ui.row().w_fill().gap(12).items_center().children(|ui| {
+                    dot(ui, color, 10.0);
+                    ui.column().w_fill().gap(3).children(|ui| {
+                        ui.text(state).text_size(20).font_bold().text_color(color);
+                        ui.text(active.map(|p| p.name.as_str()).unwrap_or("No server selected"))
+                            .text_color(TEXT_MUTED).truncate();
+                    });
+                    let label = if running { "Disconnect" } else { "Connect" };
+                    let button = ui.button(label).icon(IconName::Power).large();
+                    let button = if running { button.danger() } else { button.primary() };
+                    if button.loading(self.is_busy("tunnel"))
+                        .disabled(t.state == "stopping" || (!running && !can_connect))
+                        .clicked()
+                    {
+                        self.toggle_tunnel(running);
+                    }
+                });
+
+                if !running {
+                    ui.row().w_fill().gap(10).items_center().pt(16).children(|ui| {
+                        ui.text("Server").w(70).text_color(TEXT_MUTED);
+                        let mut options: Vec<(String, String)> =
+                            vec![(String::new(), "Choose a server".into())];
+                        options.extend(snap.profiles.iter().map(|p| {
+                            (p.id.clone(), format!("{}  ·  {}:{}", p.name, p.server, p.port))
+                        }));
+                        let mut selected = snap.active.clone().unwrap_or_default();
+                        if ui.select(&mut selected, &options).w_fill().changed() {
+                            let ctx = self.ctx.clone();
+                            let id = if selected.is_empty() { None } else { Some(selected) };
+                            self.run(async move { commands::set_active_profile(&ctx, id).await });
+                        }
+                    });
+                    if snap.profiles.is_empty() {
+                        ui.row().w_fill().justify_between().items_center().pt(12).children(|ui| {
+                            hint(ui, "Import a server or subscription to get started.");
+                            if ui.button("Add server").primary().small().clicked() {
+                                self.page = super::Page::Servers;
+                            }
+                        });
+                    }
+                    if !can_connect && !snap.profiles.is_empty() {
+                        hint(ui, if !snap.elevated && snap.settings.mode.uses_tun() {
+                            "Run LoneShield as administrator to start a system tunnel."
+                        } else if snap.singbox.is_none() {
+                            "The sing-box core is missing. Check its location in Settings."
+                        } else if snap.dataset.in_use.is_none() {
+                            "Iranian routing data is needed before you can connect."
+                        } else {
+                            "Choose a server to connect."
+                        });
+                        if snap.dataset.in_use.is_none()
+                            && ui.button("Download routing data").outline().small().loading(self.is_busy("datasets")).clicked()
+                        {
+                            let ctx = self.ctx.clone();
+                            let app = self.app.clone();
+                            self.spawn("datasets", async move {
+                                commands::update_datasets(&ctx, app).await.map(|_| Done::Toast("Routing data is ready".into()))
+                            });
+                        }
+                    }
+                } else {
+                    ui.row().w_fill().gap(18).pt(14).children(|ui| {
+                        hint(ui, format_args!("Mode: {}", mode_label(snap.settings.mode)));
+                        if let Some(ms) = t.latency_ms {
+                            hint(ui, format_args!("Latency: {ms} ms"));
+                        }
+                    });
+                }
+            });
+
+            panel(ui).children(|ui| {
+                card_title(ui, "How routing works", None);
+                hint(ui, "Iranian destinations go direct. Other traffic uses your selected server.");
+                ui.row().w_fill().gap(8).pt(10).children(|ui| {
+                    if ui.button("Manage servers").outline().small().clicked() {
+                        self.page = super::Page::Servers;
+                    }
+                    if ui.button("Connection settings").ghost().small().clicked() {
+                        self.page = super::Page::Settings;
+                    }
+                });
+            });
+        });
+    }
+
     pub(crate) fn dashboard(&mut self, ui: &mut Ui<'_>, snap: &Snap) {
+        if snap.settings.interface_mode == InterfaceMode::Simple {
+            self.simple_dashboard(ui, snap);
+            return;
+        }
         let running = snap.running();
         let t = &snap.tunnel;
         let active = snap.active.as_ref().and_then(|id| snap.profiles.iter().find(|p| &p.id == id));
@@ -1467,7 +1573,7 @@ impl LoneShield {
         let mut save_now: Option<Settings> = None;
 
         kit::page(ui, 20.0, |ui| {
-            kit::header(ui, "Settings", "Protection, DNS, the sing-box core and updates.", |_| {});
+            kit::header(ui, "Settings", "Choose how much of LoneShield you want to see.", |_| {});
 
             let dirty = draft != snap.settings;
             if dirty {
@@ -1484,6 +1590,35 @@ impl LoneShield {
                 });
             }
 
+            panel(ui).children(|ui| {
+                card_title(ui, "Interface", None);
+                field_w(ui, Some(230.0), "Interface mode", |ui| {
+                    let modes = [
+                        (InterfaceMode::Simple, "Default — simple"),
+                        (InterfaceMode::Advanced, "Advanced"),
+                    ];
+                    ui.select(&mut draft.interface_mode, &modes).w_fill();
+                });
+                hint(ui, if draft.interface_mode == InterfaceMode::Simple {
+                    "Default mode keeps connection, server selection and essential settings up front."
+                } else {
+                    "Advanced mode shows all routing, network, monitoring and diagnostic tools."
+                });
+                field_w(ui, Some(230.0), "Connection mode", |ui| {
+                    let modes = [
+                        (Mode::Vpn, "VPN — whole device"),
+                        (Mode::Gaming, "Gaming — selected games bypass"),
+                        (Mode::Proxy, "Proxy — local apps only"),
+                    ];
+                    ui.select(&mut draft.mode, &modes).w_fill().disabled(running);
+                });
+                hint(ui, "VPN is the recommended choice for most people.");
+                if draft.interface_mode == InterfaceMode::Simple && draft.mode == Mode::Gaming {
+                    hint(ui, "To choose which games bypass the tunnel, switch to Advanced mode.");
+                }
+            });
+
+            if draft.interface_mode == InterfaceMode::Advanced {
             // Protection
             panel(ui).children(|ui| {
                 card_title(ui, "Protection", None);
@@ -1675,16 +1810,43 @@ impl LoneShield {
                 });
             });
 
-            self.quick_settings(ui, snap);
+            } else {
+                panel(ui).children(|ui| {
+                    card_title(ui, "Essentials", None);
+                    let mut autostart = draft.autostart;
+                    if ui.switch(&mut autostart, "Start with Windows").changed() {
+                        draft.autostart = autostart;
+                    }
+                    let mut auto_update = draft.auto_update;
+                    if ui.switch(&mut auto_update, "Install updates automatically").changed() {
+                        draft.auto_update = auto_update;
+                    }
+                    hint(ui, "Automatic updates are installed at start-up while disconnected.");
+                    ui.row().w_fill().pt(10).children(|ui| {
+                        if ui.button("Check for updates").icon(IconName::Refresh).outline().loading(self.is_busy("update")).clicked() {
+                            let ctx = self.ctx.clone();
+                            self.spawn("update", async move { commands::check_update(&ctx).await.map(Done::Update) });
+                        }
+                    });
+                });
+            }
+
+            if draft.interface_mode == InterfaceMode::Advanced {
+                self.quick_settings(ui, snap);
+            }
         });
 
         if let Some(s) = save_now {
+            let load_games = s.mode == Mode::Gaming && snap.settings.mode != Mode::Gaming;
             let ctx = self.ctx.clone();
             let app = self.app.clone();
             if self.run(async move { commands::save_settings(&ctx, app, s).await }).is_some() {
                 self.settings_draft = None;
                 self.slow = None;
                 self.toast_ok("Settings saved");
+                if load_games {
+                    self.load_programs();
+                }
                 return;
             }
         }

@@ -144,7 +144,7 @@ pub fn collect(d: &Persisted, cats: &[Category]) -> Value {
             Category::Apps => json!({ "games": s.games, "bandwidthLimits": s.bandwidth_limits }),
             Category::Packs => json!({ "packs": d.rule_packs, "sources": d.pack_sources }),
             Category::Preferences => json!({
-                "mode": s.mode, "killSwitch": s.kill_switch, "logLevel": s.log_level, "mtu": s.mtu, "proxyPort": s.proxy_port,
+                "interfaceMode": s.interface_mode, "mode": s.mode, "killSwitch": s.kill_switch, "logLevel": s.log_level, "mtu": s.mtu, "proxyPort": s.proxy_port,
                 "autoUpdate": s.auto_update, "autoUpdateDatasets": s.auto_update_datasets, "geoipUrl": s.geoip_url, "geositeUrl": s.geosite_url,
                 "language": s.language, "maskDestinations": s.mask_destinations, "autoSwitchServer": s.auto_switch_server, "autoReconnect": s.auto_reconnect,
                 "analytics": s.analytics
@@ -456,6 +456,7 @@ pub fn plan(current: &Persisted, payload: &Value, cats: &[Category], mode: Mode)
             };
         }
         field!("mode", mode);
+        field!("interfaceMode", interface_mode);
         field!("killSwitch", kill_switch);
         field!("logLevel", log_level);
         field!("mtu", mtu);
