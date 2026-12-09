@@ -62,6 +62,7 @@ Windows routes are global, so a game in Gaming mode still passes through the tun
 - **Intelligence**: scores servers from real measurements (latency, jitter, loss, uptime, speed tests) for the scenario you are in, so a steady server beats a fast but unstable one for gaming. Recommendations, insights backed by numbers, 24-hour history, and an opt-in automatic switch when the server stops answering.
 - **Live Network Map**: programs → route (direct, proxy server, local) → destinations, live, with search, filters, zoom, pan and details for every node; site names can be shortened for privacy.
 - **Quick Actions**: global keyboard shortcuts with conflict detection, a Quick Actions palette, a mini always-on-top window, a richer tray menu (status, profiles, recent servers, recommended server) and Windows notifications you can choose.
+- **Floating bubble**: a small round button that floats above every window, shows the connection's state and ping, and fades while you work. Click it for a half-circle menu of your Quick Actions with the state in the middle; drag it anywhere, double-click to open RouteX, right-click to hide it. Turn it on in Settings.
 - **Network Diagnostics**: one-click scan of connectivity, DNS, proxy, TUN, routing and IPv4/IPv6 with pass/warning/fail results, timings, plain explanations and technical details; export a report without credentials, server addresses or subscription data.
 - **Internet health (Reality Check)**: whether the internet really works, layer by layer (name lookup, connection, TLS handshake, first byte, transfer) for Iranian and international sites, plus stability. Results are classified (offline, local only, domestic only, DNS or TLS failure, unstable, slow) with the reasons; a light check runs every 10 minutes.
 - **Networks**: recognises each network this PC joins (Wi-Fi, Ethernet, phone hotspot), its kind and, when you ask, its provider; shows how well each network has worked and switches to the profile you chose for it.
@@ -90,7 +91,7 @@ Requirements: Rust 1.89 or newer (MSVC toolchain), Visual Studio Build Tools wit
 ```powershell
 cargo build --release                          # target\release\routex.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # sing-box core for the installer
-makensis /DVERSION=0.6.0 installer\routex.nsi  # dist\RouteX_0.6.0_x64-setup.exe
+makensis /DVERSION=0.6.1 installer\routex.nsi  # dist\RouteX_0.6.1_x64-setup.exe
 ```
 
 `cargo test` needs an elevated terminal, because the binary carries the administrator manifest; in a normal terminal, set `__COMPAT_LAYER=RunAsInvoker` for the run.
@@ -166,6 +167,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 - **هوشمندی**: امتیاز سرورها از اندازه‌گیری واقعی (تأخیر، جیتر، از دست رفتن درخواست، پایداری، تست سرعت) بر اساس کاربری، پیشنهاد سرور، بینش‌های مستند و تاریخچه ۲۴ ساعته.
 - **نقشه زنده شبکه**: برنامه‌ها ← مسیر (مستقیم، سرور پروکسی، محلی) ← مقصدها، به‌صورت زنده با جستجو، فیلتر، زوم و جزئیات.
 - **اقدامات سریع**: میانبرهای سراسری کیبورد با تشخیص تداخل، پنل اقدامات سریع، پنجره کوچک همیشه‌رو، منوی کامل‌تر تری و اعلان‌های ویندوز.
+- **دکمه شناور**: یک دکمه گرد کوچک که همیشه روی همه پنجره‌ها می‌ماند، وضعیت اتصال و پینگ را نشان می‌دهد و وقتی کار می‌کنید کم‌رنگ می‌شود. با کلیک یک منوی نیم‌دایره از اقدامات سریع با وضعیت در وسط باز می‌شود؛ با کشیدن جابه‌جا می‌شود، با دابل‌کلیک RouteX باز می‌شود و با کلیک راست مخفی می‌شود. از تنظیمات روشنش کنید.
 - **عیب‌یابی شبکه**: بررسی یک‌کلیکی اتصال، DNS، پروکسی، TUN، مسیریابی و IPv4/IPv6 با نتیجه، زمان و توضیح، و خروجی گزارش بدون اطلاعات محرمانه.
 - **سلامت اینترنت (بررسی واقعی)**: اینکه اینترنت واقعاً کار می‌کند یا نه، لایه به لایه (پیدا کردن نام، اتصال، دست‌دهی TLS، اولین بایت، انتقال داده) برای سایت‌های ایرانی و خارجی، به‌اضافه پایداری. نتیجه با دلیل دسته‌بندی می‌شود (قطع، فقط شبکه محلی، فقط داخلی، خطای DNS یا TLS، ناپایدار، کند) و هر ۱۰ دقیقه یک بررسی سبک انجام می‌شود.
 - **شبکه‌ها**: هر شبکه‌ای که این کامپیوتر به آن وصل می‌شود (وای‌فای، اترنت، هات‌اسپات گوشی)، نوعش و در صورت درخواست شما سرویس‌دهنده‌اش را می‌شناسد؛ نشان می‌دهد هر شبکه چقدر خوب کار کرده و به پروفایلی که برایش انتخاب کرده‌اید سوئیچ می‌کند.
@@ -194,7 +196,7 @@ sing-box is licensed under GPL-3.0 and its licence file ships with the installer
 ```powershell
 cargo build --release                          # target\release\routex.exe
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin # هسته sing-box برای نصب‌کننده
-makensis /DVERSION=0.6.0 installer\routex.nsi  # dist\RouteX_0.6.0_x64-setup.exe
+makensis /DVERSION=0.6.1 installer\routex.nsi  # dist\RouteX_0.6.1_x64-setup.exe
 ```
 
 اجرای `cargo test` به ترمینال با دسترسی Administrator نیاز دارد، چون فایل اجرایی manifest ادمین دارد؛ در ترمینال معمولی، متغیر `__COMPAT_LAYER=RunAsInvoker` را برای اجرا تنظیم کنید.
