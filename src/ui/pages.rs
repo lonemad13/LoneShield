@@ -496,7 +496,6 @@ impl LoneShield {
                         self.page = super::Page::Servers;
                     }
                     });
-                });
 
                 divider(ui);
 
