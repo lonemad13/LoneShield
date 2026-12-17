@@ -6,7 +6,9 @@ pub mod logbook;
 
 use crate::core::datasets::{DatasetManager, DatasetMeta, DatasetStatus};
 use crate::core::diagnostics::{run_quick_diagnostics, DiagnosticsReport};
-use crate::core::probe::{measure_relay_delay, measure_speed, SpeedResult};
+use crate::core::probe::{
+    measure_batch_relay_delays, measure_relay_delay, measure_speed, SpeedResult,
+};
 use crate::core::singbox::TUN_ADAPTER_NAME;
 use crate::core::{
     compute_config_fingerprint, ConnectionState, CoreSupervisor, TunnelSnapshot,
@@ -29,7 +31,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::mpsc;
 
 enum SideEffect {
     SetAutostart(bool),
@@ -1085,85 +1087,51 @@ impl AppController {
         let Ok((sb, dns, frag, iface)) = self.resolve_probe_env().await else {
             return 0;
         };
-        let sem = Arc::new(Semaphore::new(4));
-        let mut handles = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            let Ok(permit) = sem.clone().acquire_owned().await else {
-                break;
-            };
-            let c = Arc::clone(self);
-            let sb = sb.clone();
-            let dns = dns.clone();
-            let iface = iface.clone();
-            handles.push(tokio::spawn(async move {
-                let _p = permit;
-                let res = measure_relay_delay(
-                    &sb,
-                    &c.paths.runtime_dir,
-                    &node,
-                    &dns,
-                    frag,
-                    iface.as_deref(),
-                )
-                .await;
-                let ok = res.is_ok();
+        let c = Arc::clone(self);
+        let results = measure_batch_relay_delays(
+            &sb,
+            &self.paths.runtime_dir,
+            &nodes,
+            &dns,
+            frag,
+            iface.as_deref(),
+            move |id, latency| {
                 c.latencies
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(node.id, res.ok());
+                    .insert(id.to_string(), latency);
                 c.wake_ui();
-                ok
-            }));
-        }
-        let mut reachable = 0usize;
-        for h in handles {
-            if matches!(h.await, Ok(true)) {
-                reachable += 1;
-            }
-        }
-        reachable
+            },
+        )
+        .await;
+        results.into_iter().filter(|(_, ms)| ms.is_some()).count()
     }
 
     async fn find_fastest_from(self: &Arc<Self>, nodes: Vec<ServerNode>) -> Option<(String, u64)> {
         let Ok((sb, dns, frag, iface)) = self.resolve_probe_env().await else {
             return None;
         };
-        let sem = Arc::new(Semaphore::new(4));
-        let mut handles = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            let Ok(permit) = sem.clone().acquire_owned().await else {
-                break;
-            };
-            let c = Arc::clone(self);
-            let sb = sb.clone();
-            let dns = dns.clone();
-            let iface = iface.clone();
-            handles.push(tokio::spawn(async move {
-                let _p = permit;
-                let res = measure_relay_delay(
-                    &sb,
-                    &c.paths.runtime_dir,
-                    &node,
-                    &dns,
-                    frag,
-                    iface.as_deref(),
-                )
-                .await;
+        let c = Arc::clone(self);
+        let results = measure_batch_relay_delays(
+            &sb,
+            &self.paths.runtime_dir,
+            &nodes,
+            &dns,
+            frag,
+            iface.as_deref(),
+            move |id, latency| {
                 c.latencies
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .insert(node.id.clone(), res.as_ref().ok().copied());
-                res.ok().map(|ms| (node.id, ms))
-            }));
-        }
-        let mut best: Option<(String, u64)> = None;
-        for h in handles {
-            if let Ok(Some((id, ms))) = h.await {
-                if best.as_ref().is_none_or(|(_, bms)| ms < *bms) {
-                    best = Some((id, ms));
-                }
-            }
-        }
+                    .insert(id.to_string(), latency);
+                c.wake_ui();
+            },
+        )
+        .await;
+        let best = results
+            .into_iter()
+            .filter_map(|(id, ms)| ms.map(|v| (id, v)))
+            .min_by_key(|(_, ms)| *ms);
         self.wake_ui();
         best
     }

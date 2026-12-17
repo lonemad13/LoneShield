@@ -226,11 +226,23 @@ rules-import-title = درون‌ریزی قوانین JSON
 rules-import-placeholder = متن JSON قوانین LoneShield را اینجا بچسبانید…
 rules-imported-count = { $count } قانون درون‌ریزی شد
 
-# اشتراک‌گذاری روی شبکه محلی (LAN)
+# اشتراک‌گذاری روی شبکه محلی (LAN) و مرکز ابزارها
+tools-title = ابزارهای شبکه
+tools-subtitle = اشتراک اتصال روی شبکه محلی، عیب‌یابی سریع و تست نشت DNS، و مشاهده گزارش‌های زنده در یک صفحه.
+tools-expand = باز کردن
+tools-collapse = بستن
+tools-status-off = غیرفعال
+tools-status-ready = آماده
+tools-entries-count = { $count } مورد
 sharing-title = اشتراک شبکه محلی (LAN)
 sharing-subtitle = اتصال امن LoneShield را با گوشی، تبلت و کنسول بازی روی همین وای‌فای به اشتراک بگذارید.
 sharing-enable = فعال‌سازی اشتراک پروکسی در شبکه محلی
 sharing-enable-desc = پروکسی HTTP/SOCKS5 را روی 0.0.0.0 فعال کرده و هنگام اتصال قانون فایروال محدود به LocalSubnet باز می‌کند.
+sharing-guide-title = راهنمای اشتراک‌گذاری روی شبکه محلی
+sharing-guide-step1 = ۱. گوشی، تبلت یا کنسول بازی را به همان مودم یا وای‌فای این کامپیوتر متصل کنید.
+sharing-guide-step2 = ۲. اشتراک LAN را فعال کنید تا پروکسی محلی با دسترسی محدود به شبکه داخلی باز شود.
+sharing-guide-step3 = ۳. کد QR تولیدشده را با گوشی اسکن کنید یا آی‌پی و پورت نمایش‌داده‌شده را وارد نمایید.
+sharing-enable-now = فعال‌سازی اشتراک LAN
 sharing-port = پورت اشتراک LAN
 sharing-auth = نیاز به نام کاربری و رمز عبور
 sharing-user = نام کاربری
@@ -314,32 +326,33 @@ settings-tunnel-mode = حالت اتصال
 settings-routing-mode = حالت مسیریابی
 
 settings-section-protection = حفاظت و راه‌اندازی
-settings-kill-switch = کیل‌سوئیچ (مسدودسازی ترافیک خارج از تونل هنگام اتصال)
-settings-block-ipv6 = مسدودسازی نشت IPv6 در حالت TUN (جلوگیری از دور زدن تونل توسط IPv6 اپراتور)
-settings-unlock-network = باز کردن اضطراری شبکه
-settings-system-proxy = تنظیم خودکار پروکسی سیستم ویندوز در حالت پروکسی
-settings-autostart = اجرا هم‌زمان با ویندوز (در نوار اعلان)
+settings-kill-switch = کیل‌سوئیچ (مسدودسازی خارج از تونل)
+settings-block-ipv6 = مسدودسازی نشت IPv6 (حالت TUN)
+settings-unlock-network = باز کردن شبکه
+settings-system-proxy = تنظیم خودکار پروکسی سیستم
+settings-autostart = اجرا هم‌زمان با ویندوز
 settings-admin-required = نیازمند دسترسی Administrator
-settings-minimize-tray = ادامه اجرا در System Tray پس از بستن پنجره
-settings-global-hotkey = کلید میانبر سراسری (Ctrl+Alt+L برای اتصال و قطع سریع)
+settings-minimize-tray = ادامه اجرا در System Tray
+settings-global-hotkey = کلید میانبر (Ctrl+Alt+L)
 settings-hotkey-conflict = کلید میانبر Ctrl+Alt+L توسط برنامه دیگری اشغال شده است.
 settings-auto-failover = تعویض خودکار سرور هنگام قطعی
-settings-failover-threshold = تعداد خطای متوالی پیش از تعویض سرور
-settings-tls-fragment = تکه‌تکه‌سازی پیش‌فرض TLS (مقاومت در برابر فیلترینگ DPI)
+settings-failover-threshold = آستانه خطا پیش از تعویض
+settings-tls-fragment = تکه‌تکه‌سازی پیش‌فرض TLS (ضد DPI)
 
 settings-section-dns = تنظیمات DNS هوشمند
-settings-direct-dns = DNS مستقیم (سایت‌های ایرانی: IP یا "auto")
+settings-direct-dns = DNS مستقیم (ایران: IP یا "auto")
 settings-proxy-dns = DNS پروکسی (سایت‌های خارجی)
 settings-proxy-dns-proto = پروتکل DNS پروکسی
-settings-dns-private = حالت DNS خصوصی اکید (جلوگیری از ارسال نام سایت‌های خارجی به DNS ایران و مسمومیت DNS)
+settings-dns-private = DNS خصوصی اکید (ضد مسمومیت)
 
 settings-section-core = هسته sing-box و شبکه
 settings-singbox-path = مسیر سفارشی sing-box.exe (اختیاری)
-settings-check-core = بررسی هسته
+settings-check-core = بررسی
 settings-proxy-port = پورت حالت پروکسی محلی
 settings-mtu = مقدار MTU تونل (۱۲۸۰ تا ۹۰۰۰)
 settings-log-level = سطح لاگ هسته
-settings-expert-toggle = تنظیمات تخصصی (MTU، سطح لاگ، نشانی دیتاست)
+settings-expert-toggle = تنظیمات تخصصی (MTU، لاگ، دیتاست)
+settings-expert-title = تنظیمات تخصصی هسته و دیتاست
 
 settings-geoip-url = نشانی GeoIP ایران (HTTPS)
 settings-geosite-url = نشانی GeoSite ایران (HTTPS)

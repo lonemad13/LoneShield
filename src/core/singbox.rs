@@ -15,6 +15,8 @@ use std::net::IpAddr;
 pub const TUN_ADAPTER_NAME: &str = "LoneShield";
 pub const OUTBOUND_DIRECT: &str = "direct";
 pub const OUTBOUND_PROXY: &str = "proxy";
+pub const INBOUND_PROBE: &str = "probe-in";
+pub const PROBE_AUTH_USER: &str = "probe";
 const DNS_DIRECT: &str = "dns-direct";
 const DNS_PROXY: &str = "dns-proxy";
 pub const MAX_URLTEST_NODES: usize = 32;
@@ -28,6 +30,7 @@ pub struct CompileInput<'a> {
     pub resolved_direct_dns: &'a str,
     pub clash_api_port: u16,
     pub clash_api_secret: &'a str,
+    pub probe_port: Option<u16>,
 }
 
 /// Escapes an executable basename into a case-insensitive Windows `process_path_regex`
@@ -298,6 +301,20 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         inbounds.push(Value::Object(lan_in));
     }
 
+    // Optional loopback-only authenticated mixed inbound for accurate keep-alive 1-RTT latency checks.
+    if let Some(p_port) = input.probe_port {
+        inbounds.push(json!({
+            "type": "mixed",
+            "tag": INBOUND_PROBE,
+            "listen": "127.0.0.1",
+            "listen_port": p_port,
+            "users": [{
+                "username": PROBE_AUTH_USER,
+                "password": input.clash_api_secret
+            }]
+        }));
+    }
+
     // 2. Outbounds & Endpoints (single node OR native sing-box urltest auto-select)
     let mut outbounds = vec![json!({
         "type": "direct",
@@ -355,7 +372,7 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
                 "type": "urltest",
                 "tag": OUTBOUND_PROXY,
                 "outbounds": member_tags,
-                "url": "https://www.gstatic.com/generate_204",
+                "url": "http://www.gstatic.com/generate_204",
                 "interval": "3m",
                 "tolerance": 50,
                 "interrupt_exist_connections": false
@@ -551,6 +568,14 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         }));
     }
 
+    // Internal loopback latency probe always goes directly through the active proxy outbound.
+    if input.probe_port.is_some() {
+        route_rules.push(json!({
+            "inbound": [INBOUND_PROBE],
+            "outbound": OUTBOUND_PROXY
+        }));
+    }
+
     let mut rule_sets = Vec::new();
     match settings.routing_mode {
         RoutingMode::Smart => {
@@ -734,6 +759,100 @@ pub fn compile_probe_config(
         root["endpoints"] = Value::Array(endpoints);
     }
     Ok(root)
+}
+
+/// Builds ONE shared no-TUN sing-box config containing all valid `nodes` as distinct
+/// `srv-{idx}` outbounds routed by `auth_user` on a single authenticated loopback `mixed` inbound.
+/// Eliminates multi-process Windows Defender spawn storms and shares DNS cache across the batch!
+/// Returns `(config_json, Vec<(server_id, outbound_tag)>)` for every valid node included.
+pub fn compile_batch_probe_config(
+    nodes: &[ServerNode],
+    direct_dns: &str,
+    clash_port: u16,
+    mixed_port: u16,
+    secret: &str,
+    tls_fragment_default: bool,
+    physical_interface: Option<&str>,
+) -> Result<(Value, Vec<(String, String)>), String> {
+    let dns_ip = if direct_dns.parse::<IpAddr>().is_ok() {
+        direct_dns
+    } else {
+        crate::state::FALLBACK_DIRECT_DNS
+    };
+
+    let mut outbounds = vec![json!({ "type": "direct", "tag": OUTBOUND_DIRECT })];
+    let mut endpoints = Vec::new();
+    let mut users = Vec::new();
+    let mut rules = Vec::new();
+    let mut included: Vec<(String, String)> = Vec::new();
+
+    for (idx, node) in nodes.iter().enumerate() {
+        if validate_node_for_singbox(node).is_err() {
+            continue;
+        }
+        let tag = format!("srv-{idx}");
+        if emit_node_outbound(node, &tag, tls_fragment_default, &mut outbounds, &mut endpoints)
+            .is_err()
+        {
+            continue;
+        }
+        users.push(json!({
+            "username": tag,
+            "password": secret
+        }));
+        rules.push(json!({
+            "inbound": [INBOUND_PROBE],
+            "auth_user": [tag],
+            "outbound": tag
+        }));
+        included.push((node.id.clone(), tag));
+    }
+
+    if included.is_empty() {
+        return Err("No valid servers available for batch probe".into());
+    }
+
+    let mut route = Map::new();
+    if let Some(iface) = physical_interface.map(str::trim).filter(|s| !s.is_empty()) {
+        route.insert("default_interface".into(), json!(iface));
+    } else {
+        route.insert("auto_detect_interface".into(), json!(true));
+    }
+    route.insert("default_domain_resolver".into(), json!(DNS_DIRECT));
+    route.insert("rules".into(), Value::Array(rules));
+    route.insert("final".into(), json!(OUTBOUND_DIRECT));
+
+    let mut root = json!({
+        "log": { "level": "error" },
+        "dns": {
+            "servers": [
+                { "tag": DNS_DIRECT, "type": "udp", "server": dns_ip }
+            ],
+            "final": DNS_DIRECT,
+            "strategy": "ipv4_only"
+        },
+        "inbounds": [
+            {
+                "type": "mixed",
+                "tag": INBOUND_PROBE,
+                "listen": "127.0.0.1",
+                "listen_port": mixed_port,
+                "users": users
+            }
+        ],
+        "outbounds": outbounds,
+        "route": Value::Object(route),
+        "experimental": {
+            "clash_api": {
+                "external_controller": format!("127.0.0.1:{clash_port}"),
+                "secret": secret
+            }
+        }
+    });
+    if !endpoints.is_empty() {
+        root["endpoints"] = Value::Array(endpoints);
+    }
+    Ok((root, included))
 }
 
 fn emit_node_outbound(
@@ -1166,6 +1285,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
 
@@ -1194,6 +1314,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
         let route_rules = cfg["route"]["rules"].as_array().unwrap();
@@ -1230,6 +1351,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
         let proxy_out = cfg["outbounds"]
@@ -1259,6 +1381,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
         let out = &cfg["outbounds"][1];
@@ -1279,6 +1402,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
         assert!(cfg2["outbounds"][1].get("flow").is_none());
@@ -1305,6 +1429,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
         assert_eq!(cfg["endpoints"][0]["address"][0], "10.0.0.2/32");
@@ -1330,6 +1455,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
         let rules = cfg["route"]["rules"].as_array().unwrap();
@@ -1378,6 +1504,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
         assert_eq!(cfg["endpoints"][0]["type"], "wireguard");
@@ -1402,6 +1529,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
 
@@ -1439,6 +1567,7 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap();
 
@@ -1474,8 +1603,36 @@ mod tests {
             resolved_direct_dns: "217.218.155.155",
             clash_api_port: 19090,
             clash_api_secret: "secret",
+            probe_port: None,
         })
         .unwrap_err();
         assert!(err.contains("XHTTP"));
+    }
+
+    #[test]
+    fn batch_probe_config_routes_each_server_by_auth_user() {
+        let n1 = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        let n2 = parse_uri("trojan://pw2@b.example.com:443?sni=b.example.com#B", None).unwrap();
+        let bad = parse_uri(
+            "vless://11111111-2222-3333-4444-555555555555@x.example.com:443?type=xhttp&security=tls#XH",
+            None,
+        )
+        .unwrap();
+        let (cfg, included) = compile_batch_probe_config(
+            &[n1.clone(), bad, n2.clone()],
+            "217.218.155.155",
+            19090,
+            19091,
+            "sec",
+            false,
+            Some("Ethernet"),
+        )
+        .unwrap();
+        assert_eq!(included.len(), 2);
+        assert_eq!(included[0].0, n1.id);
+        assert_eq!(included[1].0, n2.id);
+        assert_eq!(cfg["route"]["default_interface"], "Ethernet");
+        assert_eq!(cfg["inbounds"][0]["users"].as_array().unwrap().len(), 2);
+        assert_eq!(cfg["route"]["rules"].as_array().unwrap().len(), 2);
     }
 }

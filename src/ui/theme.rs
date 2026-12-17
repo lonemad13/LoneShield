@@ -176,9 +176,9 @@ pub fn hero_gradient(connected: bool) -> Gradient {
 
 pub fn latency_color(ms: u64) -> Color {
     let p = palette();
-    if ms < 160 {
+    if ms < 350 {
         p.success
-    } else if ms < 400 {
+    } else if ms < 800 {
         p.warning
     } else {
         p.danger

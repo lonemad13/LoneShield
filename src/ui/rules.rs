@@ -1,13 +1,14 @@
-//! LoneShield v2.0 Rules Bento Page:
-//! Two-column top Bento (Routing Mode & Datasets | Instant Route Tester),
-//! 2x2 Built-in Rule Packs toggle grid, and localized Custom Rules editor.
+//! LoneShield v2.1 Static Symmetrical Rules Bento Page:
+//! Exact 50/50 equal-height top row (Routing Mode | Instant Route Tester),
+//! symmetrical 2×2 Built-in Rule Packs toggle grid, and full-height Custom Rules card
+//! with internal table scrolling only (zero outer page scroll).
 
 use crate::service::AppSnapshot;
 use crate::state::packs::{evaluate_route, RouteMatchReason, BUILTIN_PACKS};
 use crate::state::{new_id, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority};
 use crate::ui::components::{
-    action_color, action_label, card, card_header, inset, page_banner, page_container, pill,
-    reconnect_banner, rtl_dialog_actions, setting_row,
+    action_color, action_label, card, card_fill, card_header, inset, page_banner, pill,
+    reconnect_banner, rtl_dialog_actions, setting_row, static_page,
 };
 use crate::ui::locale::is_rtl;
 use crate::ui::{theme, LoneShieldApp};
@@ -18,7 +19,7 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
     let running = snap.tunnel.state.is_active();
     let rtl = is_rtl();
 
-    page_container(ui, |ui| {
+    static_page(ui, |ui| {
         page_banner(
             ui,
             t!("rules-title").to_string(),
@@ -49,133 +50,143 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
             });
         }
 
-        // TOP TWO-COLUMN BENTO ROW: Routing Mode & Priority | Instant Route Tester
-        ui.grid(420).gap(16).children(|ui| {
-            // 1. Routing Mode + Priority Card
-            card(ui, |ui| {
-                card_header(ui, t!("rules-mode-card").to_string(), None, |_| {});
-                let mut rmode = snap.persisted.settings.routing_mode;
-                let mut rmode_changed = false;
-                ui.row().disabled(running).children(|ui| {
-                    rmode_changed = ui.segmented(&mut rmode).children(|g| {
-                        g.item(RoutingMode::Smart, t!("routing-smart"));
-                        g.item(RoutingMode::Global, t!("routing-global"));
+        // ROW 1: Exact 50/50 equal-width, equal-height symmetrical row (Routing Mode | Route Tester)
+        ui.row()
+            .w_fill()
+            .gap(12)
+            .items_stretch()
+            .children(|ui| {
+                // 1. Routing Mode + Priority Card
+                card(ui, |ui| {
+                    card_header(ui, t!("rules-mode-card").to_string(), None, |_| {});
+                    let mut rmode = snap.persisted.settings.routing_mode;
+                    let mut rmode_changed = false;
+                    ui.row().disabled(running).children(|ui| {
+                        rmode_changed = ui.segmented(&mut rmode).children(|g| {
+                            g.item(RoutingMode::Smart, t!("routing-smart"));
+                            g.item(RoutingMode::Global, t!("routing-global"));
+                        });
                     });
-                });
-                if rmode_changed {
-                    app.update_settings(|s| s.routing_mode = rmode);
-                }
-                let desc = match rmode {
-                    RoutingMode::Smart => t!("routing-smart-desc"),
-                    RoutingMode::Global => t!("routing-global-desc"),
-                };
-                if rtl {
-                    ui.text(desc).text_sm().muted().text_align(Align::End);
-                } else {
-                    ui.text(desc).text_sm().muted();
-                }
+                    if rmode_changed {
+                        app.update_settings(|s| s.routing_mode = rmode);
+                    }
+                    let desc = match rmode {
+                        RoutingMode::Smart => t!("routing-smart-desc"),
+                        RoutingMode::Global => t!("routing-global-desc"),
+                    };
+                    if rtl {
+                        ui.text(desc).text_sm().muted().text_align(Align::End);
+                    } else {
+                        ui.text(desc).text_sm().muted();
+                    }
 
-                if snap.persisted.settings.routing_mode == RoutingMode::Smart {
-                    ui.separator();
-                    let mut priority = snap.persisted.settings.rule_priority;
-                    let opts = [
-                        (
-                            RulePriority::AfterIran,
-                            t!("rules-priority-after").to_string(),
-                        ),
-                        (
-                            RulePriority::BeforeIran,
-                            t!("rules-priority-before").to_string(),
-                        ),
-                    ];
-                    setting_row(ui, t!("rules-priority-label").to_string(), None, |ui| {
-                        if ui.select(&mut priority, &opts).disabled(running).changed() {
-                            app.update_settings(|s| s.rule_priority = priority);
-                        }
-                    });
-                }
-            });
-
-            // 2. Instant Route Tester Card
-            card(ui, |ui| {
-                card_header(
-                    ui,
-                    t!("rules-tester-card").to_string(),
-                    Some(t!("rules-tester-desc").to_string()),
-                    |_| {},
-                );
-                ui.row().w_fill().items_center().gap(8).children(|ui| {
-                    ui.text_input(&mut app.route_test_host)
-                        .placeholder(t!("rules-tester-host"))
-                        .w_fill();
-                    ui.text_input(&mut app.route_test_app)
-                        .placeholder(t!("rules-tester-app"))
-                        .w(170);
+                    if snap.persisted.settings.routing_mode == RoutingMode::Smart {
+                        ui.separator();
+                        let mut priority = snap.persisted.settings.rule_priority;
+                        let opts = [
+                            (
+                                RulePriority::AfterIran,
+                                t!("rules-priority-after").to_string(),
+                            ),
+                            (
+                                RulePriority::BeforeIran,
+                                t!("rules-priority-before").to_string(),
+                            ),
+                        ];
+                        setting_row(ui, t!("rules-priority-label").to_string(), None, |ui| {
+                            if ui.select(&mut priority, &opts).disabled(running).changed() {
+                                app.update_settings(|s| s.rule_priority = priority);
+                            }
+                        });
+                    }
                 });
-                if !app.route_test_host.trim().is_empty() || !app.route_test_app.trim().is_empty() {
-                    let s = &snap.persisted.settings;
-                    let res = evaluate_route(
-                        &app.route_test_host,
-                        if app.route_test_app.trim().is_empty() {
-                            None
-                        } else {
-                            Some(app.route_test_app.as_str())
-                        },
-                        s.tunnel_mode,
-                        s.block_ipv6_leaks,
-                        s.routing_mode,
-                        s.rule_priority,
-                        &snap.persisted.rules,
-                        &s.enabled_packs,
-                        &s.games,
+
+                // 2. Instant Route Tester Card
+                card(ui, |ui| {
+                    card_header(
+                        ui,
+                        t!("rules-tester-card").to_string(),
+                        Some(t!("rules-tester-desc").to_string()),
+                        |_| {},
                     );
-                    let reason_text = format_route_reason(&res.reason);
-                    inset(ui, |ui| {
-                        ui.row()
-                            .w_fill()
-                            .items_center()
-                            .justify_between()
-                            .gap(10)
-                            .children(|ui| {
-                                let draw_result = |ui: &mut Ui<'_>| {
-                                    ui.row().items_center().gap(8).children(|ui| {
-                                        if rtl {
-                                            pill(
-                                                ui,
-                                                action_label(res.action),
-                                                action_color(res.action),
-                                            );
-                                            ui.text(t!("rules-tester-result")).text_sm().muted();
-                                        } else {
-                                            ui.text(t!("rules-tester-result")).text_sm().muted();
-                                            pill(
-                                                ui,
-                                                action_label(res.action),
-                                                action_color(res.action),
-                                            );
-                                        }
-                                    });
-                                };
-                                let draw_reason = |ui: &mut Ui<'_>| {
-                                    let txt = ui.text(&reason_text).text_sm().muted();
-                                    if rtl {
-                                        txt.text_align(Align::Start);
-                                    }
-                                };
-                                if rtl {
-                                    draw_reason(ui);
-                                    draw_result(ui);
-                                } else {
-                                    draw_result(ui);
-                                    draw_reason(ui);
-                                }
-                            });
+                    ui.row().w_fill().items_center().gap(8).children(|ui| {
+                        ui.text_input(&mut app.route_test_host)
+                            .placeholder(t!("rules-tester-host"))
+                            .w_fill();
+                        ui.text_input(&mut app.route_test_app)
+                            .placeholder(t!("rules-tester-app"))
+                            .w(160);
                     });
-                }
+                    if !app.route_test_host.trim().is_empty()
+                        || !app.route_test_app.trim().is_empty()
+                    {
+                        let s = &snap.persisted.settings;
+                        let res = evaluate_route(
+                            &app.route_test_host,
+                            if app.route_test_app.trim().is_empty() {
+                                None
+                            } else {
+                                Some(app.route_test_app.as_str())
+                            },
+                            s.tunnel_mode,
+                            s.block_ipv6_leaks,
+                            s.routing_mode,
+                            s.rule_priority,
+                            &snap.persisted.rules,
+                            &s.enabled_packs,
+                            &s.games,
+                        );
+                        let reason_text = format_route_reason(&res.reason);
+                        inset(ui, |ui| {
+                            ui.row()
+                                .w_fill()
+                                .items_center()
+                                .justify_between()
+                                .gap(10)
+                                .children(|ui| {
+                                    let draw_result = |ui: &mut Ui<'_>| {
+                                        ui.row().items_center().gap(8).children(|ui| {
+                                            if rtl {
+                                                pill(
+                                                    ui,
+                                                    action_label(res.action),
+                                                    action_color(res.action),
+                                                );
+                                                ui.text(t!("rules-tester-result"))
+                                                    .text_sm()
+                                                    .muted();
+                                            } else {
+                                                ui.text(t!("rules-tester-result"))
+                                                    .text_sm()
+                                                    .muted();
+                                                pill(
+                                                    ui,
+                                                    action_label(res.action),
+                                                    action_color(res.action),
+                                                );
+                                            }
+                                        });
+                                    };
+                                    let draw_reason = |ui: &mut Ui<'_>| {
+                                        let txt = ui.text(&reason_text).text_sm().muted().truncate();
+                                        if rtl {
+                                            txt.text_align(Align::Start);
+                                        }
+                                    };
+                                    if rtl {
+                                        draw_reason(ui);
+                                        draw_result(ui);
+                                    } else {
+                                        draw_result(ui);
+                                        draw_reason(ui);
+                                    }
+                                });
+                        });
+                    }
+                });
             });
-        });
 
-        // 3. Built-in 1-Click Rule Packs (2x2 Bento Toggle Cards!)
+        // ROW 2: Built-in Rule Packs — exact 2×2 symmetrical equal-width, equal-height grid!
         card(ui, |ui| {
             card_header(
                 ui,
@@ -184,83 +195,93 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                 |_| {},
             );
             let enabled_packs = &snap.persisted.settings.enabled_packs;
-            ui.grid(380).gap(12).children(|ui| {
-                for pack in BUILTIN_PACKS {
-                    let mut is_on = enabled_packs.iter().any(|p| p == pack.id);
-                    let title = pack_display_name(pack.id);
-                    let desc = match pack.id {
-                        "adblock" => t!("pack-adblock-desc").to_string(),
-                        "ai" => t!("pack-ai-desc").to_string(),
-                        "dev" => t!("pack-dev-desc").to_string(),
-                        "gaming_stores" => t!("pack-gaming-desc").to_string(),
-                        _ => String::new(),
-                    };
-                    ui.column()
-                        .w_fill()
-                        .p(14)
-                        .gap(8)
-                        .bg(pal.surface_elevated)
-                        .border(
-                            1,
-                            if is_on {
-                                action_color(pack.action).alpha(0.55)
-                            } else {
-                                pal.border
-                            },
-                        )
-                        .rounded_md()
-                        .items_stretch()
-                        .children(|ui| {
-                            ui.row()
+            for chunk in BUILTIN_PACKS.chunks(2) {
+                ui.row()
+                    .w_fill()
+                    .gap(10)
+                    .items_stretch()
+                    .children(|ui| {
+                        for pack in chunk {
+                            let mut is_on = enabled_packs.iter().any(|p| p == pack.id);
+                            let title = pack_display_name(pack.id);
+                            let desc = match pack.id {
+                                "adblock" => t!("pack-adblock-desc").to_string(),
+                                "ai" => t!("pack-ai-desc").to_string(),
+                                "dev" => t!("pack-dev-desc").to_string(),
+                                "gaming_stores" => t!("pack-gaming-desc").to_string(),
+                                _ => String::new(),
+                            };
+                            ui.column()
                                 .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(10)
-                                .children(|ui| {
-                                    let draw_head = |ui: &mut Ui<'_>| {
-                                        ui.row().items_center().gap(8).children(|ui| {
-                                            ui.text(format!("{title} ({})", pack.suffixes.len()))
-                                                .font_semibold();
-                                            pill(
-                                                ui,
-                                                action_label(pack.action),
-                                                action_color(pack.action),
-                                            );
-                                        });
-                                    };
-                                    let mut draw_sw = |ui: &mut Ui<'_>| {
-                                        if ui.switch(&mut is_on, "").changed() {
-                                            if let Err(e) =
-                                                app.ctrl.toggle_rule_pack(pack.id, is_on)
-                                            {
-                                                ui.toast(e);
-                                            }
-                                        }
-                                    };
-                                    if rtl {
-                                        draw_sw(ui);
-                                        draw_head(ui);
+                                .p(11)
+                                .gap(5)
+                                .bg(pal.surface_elevated)
+                                .border(
+                                    1,
+                                    if is_on {
+                                        action_color(pack.action).alpha(0.55)
                                     } else {
-                                        draw_head(ui);
-                                        draw_sw(ui);
+                                        pal.border
+                                    },
+                                )
+                                .rounded_md()
+                                .items_stretch()
+                                .children(|ui| {
+                                    ui.row()
+                                        .w_fill()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(8)
+                                        .children(|ui| {
+                                            let draw_head = |ui: &mut Ui<'_>| {
+                                                ui.row().items_center().gap(7).children(|ui| {
+                                                    ui.text(format!(
+                                                        "{title} ({})",
+                                                        pack.suffixes.len()
+                                                    ))
+                                                    .font_semibold()
+                                                    .truncate();
+                                                    pill(
+                                                        ui,
+                                                        action_label(pack.action),
+                                                        action_color(pack.action),
+                                                    );
+                                                });
+                                            };
+                                            let mut draw_sw = |ui: &mut Ui<'_>| {
+                                                if ui.switch(&mut is_on, "").changed() {
+                                                    if let Err(e) =
+                                                        app.ctrl.toggle_rule_pack(pack.id, is_on)
+                                                    {
+                                                        ui.toast(e);
+                                                    }
+                                                }
+                                            };
+                                            if rtl {
+                                                draw_sw(ui);
+                                                draw_head(ui);
+                                            } else {
+                                                draw_head(ui);
+                                                draw_sw(ui);
+                                            }
+                                        });
+                                    let d = ui.text(&desc).text_sm().muted();
+                                    if rtl {
+                                        d.text_align(Align::End);
                                     }
                                 });
-                            let d = ui.text(&desc).text_sm().muted();
-                            if rtl {
-                                d.text_align(Align::End);
-                            }
-                        });
-                }
-            });
+                        }
+                    });
+            }
         });
 
-        // 4. Custom Rules Editor Card
+        // ROW 3: Full-height Custom Rules Editor Card (internal scroll only on the table!)
         let rules = snap.persisted.rules.clone();
         let mut remove_idx: Option<usize> = None;
         let mut toggle_idx: Option<usize> = None;
         let mut cycle_idx: Option<usize> = None;
 
-        card(ui, |ui| {
+        card_fill(ui, |ui| {
             card_header(
                 ui,
                 t!("rules-custom-card", count = rules.len()).to_string(),
@@ -316,9 +337,9 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                 if app.new_rule_kind != RuleKind::ProcessName {
                     ui.text_input(&mut app.new_rule_scope)
                         .placeholder(t!("rules-scope-placeholder"))
-                        .w(170);
+                        .w(160);
                 }
-                ui.select(&mut app.new_rule_action, &action_opts).w(110);
+                ui.select(&mut app.new_rule_action, &action_opts).w(108);
                 if ui
                     .button(t!("action-add"))
                     .icon(IconName::Plus)
@@ -359,61 +380,71 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
             }
 
             if rules.is_empty() {
-                ui.text(t!("rules-empty")).text_sm().muted();
+                ui.column()
+                    .fill()
+                    .items_center()
+                    .justify_center()
+                    .gap(6)
+                    .children(|ui| {
+                        ui.icon(IconName::GitBranch).text_color(pal.text_faint);
+                        ui.text(t!("rules-empty")).text_sm().muted();
+                    });
             } else {
-                let c_on = t!("rules-col-on").to_string();
-                let c_type = t!("rules-col-type").to_string();
-                let c_match = t!("rules-col-match").to_string();
-                let c_app = t!("rules-col-app").to_string();
-                let c_action = t!("rules-col-action").to_string();
-                let c_ops = t!("servers-col-actions").to_string();
-                let cols = [
-                    TableColumn::new(&c_on).w(48),
-                    TableColumn::new(&c_type).w(112),
-                    TableColumn::new(&c_match).w_fill(),
-                    TableColumn::new(&c_app).w(120),
-                    TableColumn::new(&c_action).w(110),
-                    TableColumn::new(&c_ops).w(84),
-                ];
-                ui.table(&cols, rules.len()).show(|row, idx| {
-                    let r = &rules[idx];
-                    row.cell(|ui| {
-                        let mut en = r.enabled;
-                        if ui.checkbox(&mut en, "").changed() {
-                            toggle_idx = Some(idx);
-                        }
-                    });
-                    row.text(match r.kind {
-                        RuleKind::Domain => t!("rules-kind-domain").to_string(),
-                        RuleKind::DomainSuffix => t!("rules-kind-suffix").to_string(),
-                        RuleKind::Ip => t!("rules-kind-ip").to_string(),
-                        RuleKind::Cidr => t!("rules-kind-cidr").to_string(),
-                        RuleKind::ProcessName => t!("rules-kind-process").to_string(),
-                    });
-                    row.text(&r.value);
-                    row.text(r.program.as_deref().unwrap_or("—"));
-                    row.cell(|ui| {
-                        if ui
-                            .button(action_label(r.action))
-                            .small()
-                            .outline()
-                            .clicked()
-                        {
-                            cycle_idx = Some(idx);
-                        }
-                    });
-                    row.cell(|ui| {
-                        if ui
-                            .button(t!("action-delete"))
-                            .icon(IconName::Trash)
-                            .icon_only()
-                            .ghost()
-                            .small()
-                            .tooltip(t!("action-delete"))
-                            .clicked()
-                        {
-                            remove_idx = Some(idx);
-                        }
+                ui.scroll().fill().children(|ui| {
+                    let c_on = t!("rules-col-on").to_string();
+                    let c_type = t!("rules-col-type").to_string();
+                    let c_match = t!("rules-col-match").to_string();
+                    let c_app = t!("rules-col-app").to_string();
+                    let c_action = t!("rules-col-action").to_string();
+                    let c_ops = t!("servers-col-actions").to_string();
+                    let cols = [
+                        TableColumn::new(&c_on).w(48),
+                        TableColumn::new(&c_type).w(112),
+                        TableColumn::new(&c_match).w_fill(),
+                        TableColumn::new(&c_app).w(120),
+                        TableColumn::new(&c_action).w(110),
+                        TableColumn::new(&c_ops).w(84),
+                    ];
+                    ui.table(&cols, rules.len()).show(|row, idx| {
+                        let r = &rules[idx];
+                        row.cell(|ui| {
+                            let mut en = r.enabled;
+                            if ui.checkbox(&mut en, "").changed() {
+                                toggle_idx = Some(idx);
+                            }
+                        });
+                        row.text(match r.kind {
+                            RuleKind::Domain => t!("rules-kind-domain").to_string(),
+                            RuleKind::DomainSuffix => t!("rules-kind-suffix").to_string(),
+                            RuleKind::Ip => t!("rules-kind-ip").to_string(),
+                            RuleKind::Cidr => t!("rules-kind-cidr").to_string(),
+                            RuleKind::ProcessName => t!("rules-kind-process").to_string(),
+                        });
+                        row.text(&r.value);
+                        row.text(r.program.as_deref().unwrap_or("—"));
+                        row.cell(|ui| {
+                            if ui
+                                .button(action_label(r.action))
+                                .small()
+                                .outline()
+                                .clicked()
+                            {
+                                cycle_idx = Some(idx);
+                            }
+                        });
+                        row.cell(|ui| {
+                            if ui
+                                .button(t!("action-delete"))
+                                .icon(IconName::Trash)
+                                .icon_only()
+                                .ghost()
+                                .small()
+                                .tooltip(t!("action-delete"))
+                                .clicked()
+                            {
+                                remove_idx = Some(idx);
+                            }
+                        });
                     });
                 });
             }

@@ -5,6 +5,7 @@
 pub mod components;
 pub mod dashboard;
 pub mod diagnostics;
+pub mod flags;
 pub mod locale;
 pub mod logs;
 pub mod rules;
@@ -19,7 +20,8 @@ use crate::core::singbox::TUN_ADAPTER_NAME;
 use crate::core::ConnectionState;
 use crate::service::{AppController, AppSnapshot};
 use crate::state::{AppSettings, Language, RuleAction, RuleKind, TunnelMode};
-use crate::ui::components::{pill, state_label};
+use crate::ui::components::{page_banner, pill, state_label, static_page};
+use crate::ui::flags::clean_server_label;
 use crate::ui::logs::{LogFilterKind, LogRouteFilter};
 use crate::ui::splash::{render_splash, SplashAction, SplashState};
 use crate::win::autostart::{self, RunningApp};
@@ -103,7 +105,7 @@ pub struct LoneShieldApp {
     pub rt: tokio::runtime::Runtime,
     pub page: Page,
     pub add_return_page: Page,
-    pub tool_tab: ToolTab,
+    pub open_tool: Option<ToolTab>,
     pub splash: SplashState,
     pub start_hidden: bool,
     started: bool,
@@ -226,7 +228,7 @@ impl LoneShieldApp {
             rt,
             page: Page::Home,
             add_return_page: Page::Servers,
-            tool_tab: ToolTab::Sharing,
+            open_tool: Some(ToolTab::Sharing),
             splash,
             start_hidden,
             started: false,
@@ -874,7 +876,7 @@ impl LoneShieldApp {
         let active_title = if snap.tunnel.auto_select_active {
             t!("tray-auto-fastest").to_string()
         } else {
-            snap.tunnel.server_name.clone()
+            clean_server_label(&snap.tunnel.server_name)
         };
         let status_text = if active && !active_title.is_empty() {
             format!("{} — {active_title}", state_label(snap.tunnel.state))
@@ -945,7 +947,11 @@ impl LoneShieldApp {
                 srv_menu = srv_menu.item(
                     TrayItem::new(
                         format!("srv:{}", node.id),
-                        format!("{} ({})", node.name, node.protocol.protocol_label()),
+                        format!(
+                            "{} ({})",
+                            clean_server_label(&node.name),
+                            node.protocol.protocol_label()
+                        ),
                     )
                     .checked(is_sel)
                     .disabled(transitioning),
@@ -984,7 +990,7 @@ impl LoneShieldApp {
 
         ui.row()
             .w_fill()
-            .h(58)
+            .h(54)
             .px(14)
             .bg(pal.topbar)
             .items_center()
@@ -1056,13 +1062,13 @@ impl LoneShieldApp {
 
                 let mut draw_utils = |ui: &mut Ui<'_>| {
                     ui.row().items_center().gap(5).children(|ui| {
-                        // Live compact latency pill when connected
+                        // Live compact latency pill when connected (color matches realistic thresholds!)
                         if snap.tunnel.state == ConnectionState::Connected {
-                            let label = match snap.tunnel.latency_ms {
-                                Some(ms) => format!("{ms} ms"),
-                                None => state_label(snap.tunnel.state),
+                            let (label, color) = match snap.tunnel.latency_ms {
+                                Some(ms) => (format!("{ms} ms"), theme::latency_color(ms)),
+                                None => (state_label(snap.tunnel.state), pal.success),
                             };
-                            pill(ui, label, pal.success);
+                            pill(ui, label, color);
                         }
 
                         if ui
@@ -1148,74 +1154,253 @@ impl LoneShieldApp {
         }
     }
 
+    /// Unified Single-Page Static Tools Hub with 3 Collapsible Accordion Panels:
+    /// LAN Sharing, Quick Diagnostics & DNS Leak Test, and Live Connection & System Logs.
     fn render_tools_hub(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
         let pal = theme::palette();
         let rtl = locale::is_rtl();
+        let all_collapsed = self.open_tool.is_none();
+        let log_total = self.ctrl.logs(None, None).len();
+        let diag_counts = self.diag_report.as_ref().map(|r| {
+            let pass = r.checks.iter().filter(|c| c.status == CheckStatus::Pass).count();
+            let warn = r.checks.iter().filter(|c| c.status == CheckStatus::Warn).count();
+            let fail = r.checks.iter().filter(|c| c.status == CheckStatus::Fail).count();
+            (pass, warn, fail)
+        });
+        let running_diag = self.is_busy("diagnostics");
+        let lan_on = snap.persisted.settings.lan_share;
+        let lan_port = snap.persisted.settings.lan_port;
+        let connected = snap.tunnel.state == ConnectionState::Connected;
+        let mut toggle_target: Option<ToolTab> = None;
 
-        ui.row()
-            .w_fill()
-            .px(24)
-            .pt(14)
-            .items_center()
-            .justify_between()
-            .children(|ui| {
-                let mut draw_subtabs = |ui: &mut Ui<'_>| {
-                    let tabs = [
-                        (ToolTab::Sharing, IconName::Wifi, t!("nav-sharing").to_string()),
-                        (
-                            ToolTab::Diagnostics,
-                            IconName::Zap,
-                            t!("nav-diagnostics").to_string(),
-                        ),
-                        (ToolTab::Logs, IconName::FileText, t!("nav-logs").to_string()),
-                    ];
-                    ui.row()
-                        .p(4)
-                        .gap(4)
-                        .bg(pal.surface)
-                        .border(1, pal.border)
-                        .rounded(10)
-                        .children(|ui| {
-                            if rtl {
-                                for (tab, icon, lbl) in tabs.iter().rev() {
-                                    let btn = ui.button(lbl).icon(*icon).small();
-                                    let resp = if self.tool_tab == *tab {
-                                        btn.primary()
-                                    } else {
-                                        btn.ghost()
-                                    };
-                                    if resp.clicked() {
-                                        self.tool_tab = *tab;
-                                    }
-                                }
-                            } else {
-                                for (tab, icon, lbl) in &tabs {
-                                    let btn = ui.button(lbl).icon(*icon).small();
-                                    let resp = if self.tool_tab == *tab {
-                                        btn.primary()
-                                    } else {
-                                        btn.ghost()
-                                    };
-                                    if resp.clicked() {
-                                        self.tool_tab = *tab;
-                                    }
-                                }
-                            }
-                        });
-                };
+        static_page(ui, |ui| {
+            page_banner(
+                ui,
+                t!("tools-title").to_string(),
+                t!("tools-subtitle").to_string(),
+                |_| {},
+            );
 
-                if rtl {
-                    ui.row().w_fill().children(|_| {});
-                    draw_subtabs(ui);
+            // Helper closure style via explicit blocks for the 3 accordion panels
+            // ── Panel 1: LAN Sharing ────────────────────────────────────────
+            {
+                let is_open = self.open_tool == Some(ToolTab::Sharing);
+                let col = if is_open || all_collapsed {
+                    ui.column().fill()
                 } else {
-                    draw_subtabs(ui);
-                }
-            });
+                    ui.column().w_fill()
+                };
+                col.p(14)
+                    .gap(10)
+                    .bg(pal.surface)
+                    .border(1, if is_open { pal.border_strong } else { pal.border })
+                    .rounded_lg()
+                    .items_stretch()
+                    .children(|ui| {
+                        let mut toggled = false;
+                        render_tool_accordion_header(
+                            ui,
+                            rtl,
+                            IconName::Wifi,
+                            if lan_on { pal.success } else { pal.primary_hover },
+                            t!("sharing-title").to_string(),
+                            if is_open || all_collapsed {
+                                Some(t!("sharing-subtitle").to_string())
+                            } else {
+                                None
+                            },
+                            is_open,
+                            |ui| {
+                                if lan_on {
+                                    pill(
+                                        ui,
+                                        format!("{}:{lan_port}", t!("dash-lan-on")),
+                                        pal.success,
+                                    );
+                                    if connected && snap.tunnel.lan_firewall_open {
+                                        pill(ui, t!("sharing-fw-open").to_string(), pal.route_direct);
+                                    }
+                                } else {
+                                    pill(ui, t!("tools-status-off").to_string(), pal.text_faint);
+                                }
+                                if is_open
+                                    && ui
+                                        .button(t!("action-refresh"))
+                                        .icon(IconName::Refresh)
+                                        .icon_only()
+                                        .outline()
+                                        .small()
+                                        .loading(self.is_busy("lan-ip"))
+                                        .tooltip(t!("action-refresh"))
+                                        .clicked()
+                                {
+                                    self.trigger_refresh_lan_ip();
+                                }
+                            },
+                            &mut toggled,
+                        );
+                        if toggled {
+                            toggle_target = Some(ToolTab::Sharing);
+                        }
+                        if is_open {
+                            ui.separator();
+                            sharing::render_sharing_body(ui, self, snap);
+                        }
+                    });
+            }
 
-        match self.tool_tab {
-            ToolTab::Sharing => sharing::render_sharing(ui, self, snap),
-            ToolTab::Diagnostics => diagnostics::render_diagnostics(ui, self, snap),
-            ToolTab::Logs => logs::render_logs(ui, self, snap),
+            // ── Panel 2: Quick Diagnostics & DNS Leak Test ──────────────────
+            {
+                let is_open = self.open_tool == Some(ToolTab::Diagnostics);
+                let col = if is_open || all_collapsed {
+                    ui.column().fill()
+                } else {
+                    ui.column().w_fill()
+                };
+                col.p(14)
+                    .gap(10)
+                    .bg(pal.surface)
+                    .border(1, if is_open { pal.border_strong } else { pal.border })
+                    .rounded_lg()
+                    .items_stretch()
+                    .children(|ui| {
+                        let mut toggled = false;
+                        let mut run_now = false;
+                        render_tool_accordion_header(
+                            ui,
+                            rtl,
+                            IconName::Zap,
+                            pal.route_direct,
+                            t!("diag-title").to_string(),
+                            if is_open || all_collapsed {
+                                Some(t!("diag-subtitle").to_string())
+                            } else {
+                                None
+                            },
+                            is_open,
+                            |ui| {
+                                if let Some((pass_n, warn_n, fail_n)) = diag_counts {
+                                    pill(
+                                        ui,
+                                        format!("{}: {pass_n}", t!("diag-status-pass")),
+                                        pal.success,
+                                    );
+                                    if warn_n > 0 {
+                                        pill(
+                                            ui,
+                                            format!("{}: {warn_n}", t!("diag-status-warn")),
+                                            pal.warning,
+                                        );
+                                    }
+                                    if fail_n > 0 {
+                                        pill(
+                                            ui,
+                                            format!("{}: {fail_n}", t!("diag-status-fail")),
+                                            pal.danger,
+                                        );
+                                    }
+                                } else {
+                                    pill(
+                                        ui,
+                                        t!("tools-status-ready").to_string(),
+                                        pal.primary_hover,
+                                    );
+                                }
+                                let run_lbl = if running_diag {
+                                    t!("diag-running")
+                                } else {
+                                    t!("diag-run")
+                                };
+                                if ui
+                                    .button(run_lbl)
+                                    .icon(IconName::Zap)
+                                    .outline()
+                                    .small()
+                                    .loading(running_diag)
+                                    .clicked()
+                                {
+                                    run_now = true;
+                                }
+                            },
+                            &mut toggled,
+                        );
+                        if run_now {
+                            self.open_tool = Some(ToolTab::Diagnostics);
+                            self.trigger_run_diagnostics();
+                        } else if toggled {
+                            toggle_target = Some(ToolTab::Diagnostics);
+                        }
+                        if is_open {
+                            ui.separator();
+                            diagnostics::render_diagnostics_body(ui, self, snap);
+                        }
+                    });
+            }
+
+            // ── Panel 3: Connection & System Logs ───────────────────────────
+            {
+                let is_open = self.open_tool == Some(ToolTab::Logs);
+                let col = if is_open || all_collapsed {
+                    ui.column().fill()
+                } else {
+                    ui.column().w_fill()
+                };
+                col.p(14)
+                    .gap(10)
+                    .bg(pal.surface)
+                    .border(1, if is_open { pal.border_strong } else { pal.border })
+                    .rounded_lg()
+                    .items_stretch()
+                    .children(|ui| {
+                        let mut toggled = false;
+                        render_tool_accordion_header(
+                            ui,
+                            rtl,
+                            IconName::FileText,
+                            pal.route_proxy,
+                            t!("logs-title").to_string(),
+                            if is_open || all_collapsed {
+                                Some(t!("logs-subtitle").to_string())
+                            } else {
+                                None
+                            },
+                            is_open,
+                            |ui| {
+                                pill(
+                                    ui,
+                                    t!("tools-entries-count", count = log_total).to_string(),
+                                    pal.route_proxy,
+                                );
+                                if is_open
+                                    && ui
+                                        .button(t!("action-clear"))
+                                        .icon(IconName::Trash)
+                                        .outline()
+                                        .small()
+                                        .clicked()
+                                {
+                                    self.ctrl.clear_logs();
+                                }
+                            },
+                            &mut toggled,
+                        );
+                        if toggled {
+                            toggle_target = Some(ToolTab::Logs);
+                        }
+                        if is_open {
+                            ui.separator();
+                            logs::render_logs_body(ui, self, snap);
+                        }
+                    });
+            }
+        });
+
+        if let Some(tab) = toggle_target {
+            if self.open_tool == Some(tab) {
+                self.open_tool = None;
+            } else {
+                self.open_tool = Some(tab);
+            }
         }
     }
 
@@ -1229,6 +1414,88 @@ impl LoneShieldApp {
             Page::Settings => settings::render_settings(ui, self, snap),
         });
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_tool_accordion_header(
+    ui: &mut Ui<'_>,
+    rtl: bool,
+    icon: IconName,
+    accent: cpui::Color,
+    title: String,
+    subtitle: Option<String>,
+    is_open: bool,
+    trailing: impl FnOnce(&mut Ui<'_>),
+    toggled: &mut bool,
+) {
+    ui.row()
+        .w_fill()
+        .items_center()
+        .justify_between()
+        .gap(12)
+        .children(|ui| {
+            let draw_title = |ui: &mut Ui<'_>| {
+                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    let draw_txt = |ui: &mut Ui<'_>| {
+                        let col = ui.column().w_fill().gap(2);
+                        let col = if rtl { col.items_end() } else { col.items_start() };
+                        col.children(|ui| {
+                            ui.heading(&title).font_semibold();
+                            if let Some(sub) = &subtitle {
+                                let t = ui.text(sub).text_sm().muted();
+                                if rtl {
+                                    t.text_align(cpui::Align::End);
+                                }
+                            }
+                        });
+                    };
+                    if rtl {
+                        draw_txt(ui);
+                        ui.icon(icon).text_color(accent);
+                    } else {
+                        ui.icon(icon).text_color(accent);
+                        draw_txt(ui);
+                    }
+                });
+            };
+
+            let draw_controls = |ui: &mut Ui<'_>| {
+                ui.row().items_center().gap(8).children(|ui| {
+                    let mut draw_toggle = |ui: &mut Ui<'_>| {
+                        let lbl = if is_open {
+                            t!("tools-collapse")
+                        } else {
+                            t!("tools-expand")
+                        };
+                        let chev = if is_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        };
+                        let btn = ui.button(lbl).icon_end(chev).small();
+                        let resp = if is_open { btn.outline() } else { btn.primary() };
+                        if resp.clicked() {
+                            *toggled = true;
+                        }
+                    };
+                    if rtl {
+                        draw_toggle(ui);
+                        trailing(ui);
+                    } else {
+                        trailing(ui);
+                        draw_toggle(ui);
+                    }
+                });
+            };
+
+            if rtl {
+                draw_controls(ui);
+                draw_title(ui);
+            } else {
+                draw_title(ui);
+                draw_controls(ui);
+            }
+        });
 }
 
 impl App for LoneShieldApp {
@@ -1448,16 +1715,21 @@ pub fn render_screenshots(
     out_dir: &std::path::Path,
     demo: bool,
     narrow: bool,
+    wide: bool,
 ) -> Result<(), String> {
     std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
     app.splash = SplashState::Hidden;
 
     if demo {
         let _ = app.ctrl.import_links(
-            "vless://11111111-2222-3333-4444-555555555555@de1.loneshield.example:443?security=reality&pbk=DemoPublicKey123&sni=www.cloudflare.com#Germany%20REALITY\n\
-             hy2://demopass@nl1.loneshield.example:8443?sni=nl1.loneshield.example#Netherlands%20Hysteria2\n\
-             tuic://22222222-3333-4444-5555-666666666666:demopw@fi1.loneshield.example:443?sni=fi1.loneshield.example#Finland%20TUIC\n\
-             trojan://demosecret@tr1.loneshield.example:443?sni=tr1.loneshield.example#Turkey%20Trojan",
+            "vless://11111111-2222-3333-4444-555555555555@de1.loneshield.example:443?security=reality&pbk=DemoPublicKey123&sni=www.cloudflare.com#%F0%9F%87%A9%F0%9F%87%AADE%C2%B9%20REALITY\n\
+             hy2://demopass@nl1.loneshield.example:8443?sni=nl1.loneshield.example#%F0%9F%87%B3%F0%9F%87%B1NL%20Hysteria2\n\
+             tuic://22222222-3333-4444-5555-666666666666:demopw@se1.loneshield.example:443?sni=se1.loneshield.example#%F0%9F%87%B8%F0%9F%87%AASE%20TUIC\n\
+             vless://33333333-4444-5555-6666-777777777777@uk1.loneshield.example:443?security=reality&pbk=DemoPublicKey123&sni=www.cloudflare.com#%F0%9F%87%AC%F0%9F%87%A7UK%20Edge\n\
+             vless://44444444-5555-6666-7777-888888888888@us1.loneshield.example:443?security=reality&pbk=DemoPublicKey123&sni=www.cloudflare.com#%F0%9F%87%BA%F0%9F%87%B8USA%20West\n\
+             trojan://demosecret@tr1.loneshield.example:443?sni=tr1.loneshield.example#%F0%9F%87%B9%F0%9F%87%B7TR%20Trojan\n\
+             vless://55555555-6666-7777-8888-999999999999@at1.loneshield.example:443?security=reality&pbk=DemoPublicKey123&sni=www.cloudflare.com#%F0%9F%87%A6%F0%9F%87%B9AT%20Vienna\n\
+             hy2://demopass2@fi1.loneshield.example:8443?sni=fi1.loneshield.example#%F0%9F%87%AB%F0%9F%87%AEFI%20Helsinki",
         );
         {
             let mut g = app.ctrl.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -1471,7 +1743,7 @@ pub fn render_screenshots(
                 id: "demo-sub".into(),
                 name: "LoneShield Global".into(),
                 url: "https://sub.loneshield.example/feed".into(),
-                profile_count: 4,
+                profile_count: 8,
                 upload: Some(4 * 1024 * 1024 * 1024),
                 download: Some(28 * 1024 * 1024 * 1024),
                 total: Some(100 * 1024 * 1024 * 1024),
@@ -1528,23 +1800,27 @@ pub fn render_screenshots(
             .collect();
         let demo_metrics = [
             (
-                Some(88u64),
+                Some(118u64),
                 Some(crate::core::probe::SpeedResult {
-                    latency_ms: 88,
+                    latency_ms: 118,
                     download_mbps: 94.6,
                     upload_mbps: 31.2,
                 }),
             ),
             (
-                Some(118u64),
+                Some(132u64),
                 Some(crate::core::probe::SpeedResult {
-                    latency_ms: 118,
+                    latency_ms: 132,
                     download_mbps: 76.4,
                     upload_mbps: 24.8,
                 }),
             ),
-            (Some(164u64), None),
-            (Some(245u64), None),
+            (Some(130u64), None),
+            (Some(211u64), None),
+            (Some(190u64), None),
+            (Some(490u64), None),
+            (Some(248u64), None),
+            (Some(142u64), None),
         ];
         for (id, (lat, spd)) in server_ids.iter().zip(demo_metrics) {
             app.ctrl.set_demo_metrics(id, lat, spd);
@@ -1579,7 +1855,7 @@ pub fn render_screenshots(
                     status: CheckStatus::Pass,
                     latency_ms: Some(112),
                     detail: DiagnosticDetail::ActiveTunnel {
-                        server_name: "Germany REALITY".into(),
+                        server_name: "DE¹ REALITY".into(),
                         auto_select: false,
                         urltest_count: 0,
                         ms: 112,
@@ -1606,7 +1882,7 @@ pub fn render_screenshots(
         );
         app.ctrl.supervisor.update_snapshot(|s| {
             s.state = ConnectionState::Connected;
-            s.server_name = "Germany REALITY".into();
+            s.server_name = "🇩🇪DE¹ REALITY".into();
             s.server_address = "de1.loneshield.example:443".into();
             s.connected_at_ms = Some(connected_ts);
             s.latency_ms = Some(118);
@@ -1616,7 +1892,7 @@ pub fn render_screenshots(
             s.direct_down_total = 312 * 1024 * 1024;
             s.proxy_up_total = 86 * 1024 * 1024;
             s.proxy_down_total = 790 * 1024 * 1024;
-            s.open_connections = 14;
+            s.open_connections = 24;
             s.apps = vec![
                 crate::core::clash_api::AppStats {
                     process: "chrome.exe".into(),
@@ -1639,6 +1915,13 @@ pub fn render_screenshots(
                     ],
                 },
                 crate::core::clash_api::AppStats {
+                    process: "spotify.exe".into(),
+                    direct_bytes: 0,
+                    proxy_bytes: 142 * 1024 * 1024,
+                    open_conns: 6,
+                    hosts: vec![],
+                },
+                crate::core::clash_api::AppStats {
                     process: "code.exe".into(),
                     direct_bytes: 12 * 1024 * 1024,
                     proxy_bytes: 168 * 1024 * 1024,
@@ -1657,6 +1940,13 @@ pub fn render_screenshots(
                     open_conns: 2,
                     hosts: vec![],
                 },
+                crate::core::clash_api::AppStats {
+                    process: "discord.exe".into(),
+                    direct_bytes: 0,
+                    proxy_bytes: 64 * 1024 * 1024,
+                    open_conns: 4,
+                    hosts: vec![],
+                },
             ];
             s.lan_config_signature = lan_sig;
             s.lan_firewall_open = true;
@@ -1664,26 +1954,30 @@ pub fn render_screenshots(
         });
     }
 
-    let (w, h) = if narrow {
+    let (w, h) = if wide {
+        (1920.0, 1080.0)
+    } else if narrow {
         (940.0, 640.0)
     } else {
         (1160.0, 760.0)
     };
 
-    let shots: &[(&str, Page, ToolTab, Language, bool)] = &[
-        ("dashboard-en.png", Page::Home, ToolTab::Sharing, Language::En, true),
-        ("dashboard-fa.png", Page::Home, ToolTab::Sharing, Language::Fa, true),
-        ("dashboard-light-en.png", Page::Home, ToolTab::Sharing, Language::En, false),
-        ("servers-en.png", Page::Servers, ToolTab::Sharing, Language::En, true),
-        ("rules-en.png", Page::Rules, ToolTab::Sharing, Language::En, true),
-        ("sharing-en.png", Page::Tools, ToolTab::Sharing, Language::En, true),
-        ("diagnostics-fa.png", Page::Tools, ToolTab::Diagnostics, Language::Fa, true),
-        ("settings-fa.png", Page::Settings, ToolTab::Sharing, Language::Fa, true),
+    let shots: &[(&str, Page, Option<ToolTab>, Language, bool)] = &[
+        ("dashboard-en.png", Page::Home, Some(ToolTab::Sharing), Language::En, true),
+        ("dashboard-fa.png", Page::Home, Some(ToolTab::Sharing), Language::Fa, true),
+        ("dashboard-light-en.png", Page::Home, Some(ToolTab::Sharing), Language::En, false),
+        ("servers-en.png", Page::Servers, Some(ToolTab::Sharing), Language::En, true),
+        ("servers-fa.png", Page::Servers, Some(ToolTab::Sharing), Language::Fa, true),
+        ("rules-en.png", Page::Rules, Some(ToolTab::Sharing), Language::En, true),
+        ("rules-fa.png", Page::Rules, Some(ToolTab::Sharing), Language::Fa, true),
+        ("sharing-en.png", Page::Tools, Some(ToolTab::Sharing), Language::En, true),
+        ("diagnostics-fa.png", Page::Tools, Some(ToolTab::Diagnostics), Language::Fa, true),
+        ("settings-fa.png", Page::Settings, Some(ToolTab::Sharing), Language::Fa, true),
     ];
 
     for &(filename, page, tool_tab, lang, dark) in shots {
         app.page = page;
-        app.tool_tab = tool_tab;
+        app.open_tool = tool_tab;
         app.language_synced = None;
         app.theme_synced = None;
         {
@@ -1801,17 +2095,18 @@ mod tests {
         assert_eq!(harness.app.ctrl.snapshot().persisted.servers.len(), 2);
 
         for (p, tab) in [
-            (Page::Home, ToolTab::Sharing),
-            (Page::Servers, ToolTab::Sharing),
-            (Page::Add, ToolTab::Sharing),
-            (Page::Rules, ToolTab::Sharing),
-            (Page::Tools, ToolTab::Sharing),
-            (Page::Tools, ToolTab::Diagnostics),
-            (Page::Tools, ToolTab::Logs),
-            (Page::Settings, ToolTab::Sharing),
+            (Page::Home, Some(ToolTab::Sharing)),
+            (Page::Servers, Some(ToolTab::Sharing)),
+            (Page::Add, Some(ToolTab::Sharing)),
+            (Page::Rules, Some(ToolTab::Sharing)),
+            (Page::Tools, Some(ToolTab::Sharing)),
+            (Page::Tools, Some(ToolTab::Diagnostics)),
+            (Page::Tools, Some(ToolTab::Logs)),
+            (Page::Tools, None),
+            (Page::Settings, Some(ToolTab::Sharing)),
         ] {
             harness.app.page = p;
-            harness.app.tool_tab = tab;
+            harness.app.open_tool = tab;
             harness.frame();
         }
 

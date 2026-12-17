@@ -12,17 +12,16 @@ use cpui::{
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-/// Scrollable padded main canvas with clean horizontal breathing room.
-pub fn page_container(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
-    ui.scroll().fill().children(|ui| {
-        ui.column()
-            .w_fill()
-            .px(24)
-            .py(18)
-            .gap(16)
-            .items_stretch()
-            .children(body);
-    });
+/// Static non-scrolling full-viewport page canvas.
+/// Dynamic lists (Active Applications, Server Cards, Custom Rules, Logs) own their own internal scroll.
+pub fn static_page(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
+    ui.column()
+        .fill()
+        .px(18)
+        .py(12)
+        .gap(10)
+        .items_stretch()
+        .children(body);
 }
 
 /// Compact section intro strip (used on inner tabs like Servers, Rules, Tools, Settings).
@@ -40,13 +39,13 @@ pub fn page_banner(
         .w_fill()
         .items_center()
         .justify_between()
-        .gap(14)
+        .gap(12)
         .children(|ui| {
             let draw_titles = |ui: &mut Ui<'_>| {
-                let col = ui.column().w_fill().gap(3);
+                let col = ui.column().w_fill().gap(2);
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
-                    ui.title(&title).font_bold();
+                    ui.heading(&title).text_size(20).font_bold();
                     if !subtitle.is_empty() {
                         let txt = ui.text(&subtitle).text_sm().muted();
                         if rtl {
@@ -73,8 +72,22 @@ pub fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .w_fill()
-        .p(18)
-        .gap(12)
+        .p(14)
+        .gap(10)
+        .bg(p.surface)
+        .border(1, p.border)
+        .rounded_lg()
+        .items_stretch()
+        .children(body);
+}
+
+/// Full-height stretching Bento surface card (fills available width AND height symmetrically).
+pub fn card_fill(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
+    let p = theme::palette();
+    ui.column()
+        .fill()
+        .p(14)
+        .gap(10)
         .bg(p.surface)
         .border(1, p.border)
         .rounded_lg()
@@ -87,8 +100,8 @@ pub fn inset(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .w_fill()
-        .p(12)
-        .gap(8)
+        .p(10)
+        .gap(6)
         .bg(p.surface_elevated)
         .border(1, p.border)
         .rounded_md()
@@ -273,25 +286,25 @@ pub fn mini_kpi(
     let col = ui
         .column()
         .w_fill()
-        .px(12)
-        .py(10)
-        .gap(4)
+        .px(10)
+        .py(8)
+        .gap(3)
         .bg(p.surface_elevated)
         .border(1, p.border)
         .rounded_md();
     let col = if rtl { col.items_end() } else { col.items_start() };
     col.children(|ui| {
-        ui.row().items_center().gap(6).children(|ui| {
+        ui.row().items_center().gap(5).children(|ui| {
             if rtl {
-                ui.text(&label).text_sm().muted();
+                ui.text(&label).text_sm().muted().truncate();
                 ui.icon(icon).text_color(accent);
             } else {
                 ui.icon(icon).text_color(accent);
-                ui.text(&label).text_sm().muted();
+                ui.text(&label).text_sm().muted().truncate();
             }
         });
         ui.text(&value)
-            .text_size(15)
+            .text_size(14)
             .font_bold()
             .tabular_nums(true)
             .truncate();
@@ -397,7 +410,7 @@ pub fn power_shield_orb(
         state,
         ConnectionState::Starting | ConnectionState::Stopping | ConnectionState::Reconnecting
     );
-    let orb_size = 168.0;
+    let orb_size = 118.0;
 
     let mut canvas = ui
         .canvas(orb_size, orb_size)
@@ -495,7 +508,7 @@ pub fn power_shield_orb(
         );
 
         // 4. Center vector icon (high-contrast dark ink on amber busy disc; white on violet/emerald/crimson)
-        let icon_sz = 38.0;
+        let icon_sz = 28.0;
         let icon_rect = Rect::new(cx - icon_sz * 0.5, cy - icon_sz * 0.5, icon_sz, icon_sz);
         let icon_name = if connected {
             IconName::ShieldCheck
@@ -524,7 +537,7 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
     let down_vec = down.to_vec();
     let up_vec = up.to_vec();
 
-    ui.canvas(Sizing::FILL, 108).paint(move |p| {
+    ui.canvas(Sizing::FILL, 76).paint(move |p| {
         let (w, h) = p.size();
         let pad_top = 8.0;
         let pad_bot = 6.0;
@@ -609,9 +622,9 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
 pub fn signal_bars(ui: &mut Ui<'_>, latency: Option<Option<u64>>) {
     let pal = theme::palette();
     let (active_bars, color) = match latency {
-        Some(Some(ms)) if ms < 130 => (4usize, pal.success),
-        Some(Some(ms)) if ms < 240 => (3, pal.success),
-        Some(Some(ms)) if ms < 420 => (2, pal.warning),
+        Some(Some(ms)) if ms < 200 => (4usize, pal.success),
+        Some(Some(ms)) if ms < 350 => (3, pal.success),
+        Some(Some(ms)) if ms < 800 => (2, pal.warning),
         Some(Some(_)) => (1, pal.danger),
         Some(None) => (0, pal.danger),
         None => (0, pal.text_faint),
@@ -648,16 +661,16 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
     };
     let proxy_pct = (proxy_frac * 100.0).round() as u32;
 
-    ui.canvas(84, 84).paint(move |p| {
+    ui.canvas(60, 60).paint(move |p| {
         let (w, h) = p.size();
         let center = (w * 0.5, h * 0.5);
         let radius = w * 0.38;
-        let stroke = StrokeStyle::new(8.5).cap(LineCap::Round);
+        let stroke = StrokeStyle::new(6.5).cap(LineCap::Round);
 
         p.circle(
             center,
             radius,
-            8.5,
+            6.5,
             if total > 0 {
                 pal.route_direct
             } else {
@@ -678,9 +691,9 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
         } else {
             "—".to_string()
         };
-        let font = Font::ui(14.0);
+        let font = Font::ui(12.0);
         let tw = p.measure(font, &label);
-        p.text(font, (center.0 - tw * 0.5, center.1 - 8.5), &label, pal.text);
+        p.text(font, (center.0 - tw * 0.5, center.1 - 7.0), &label, pal.text);
     });
 }
 
@@ -718,7 +731,7 @@ pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic]) {
     }
 
     let bars = data.clone();
-    ui.canvas(Sizing::FILL, 96).paint(move |p| {
+    ui.canvas(Sizing::FILL, 54).paint(move |p| {
         let (w, h) = p.size();
         let count = bars.len().max(1);
         let slot = w / count as f32;

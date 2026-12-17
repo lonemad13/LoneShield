@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 const MAX_TRACKED_APPS: usize = 120;
 const MAX_HOSTS_PER_APP: usize = 80;
-pub const DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+pub const DELAY_TEST_URL: &str = "http://www.gstatic.com/generate_204";
 
 #[derive(Clone, Debug, Default)]
 pub struct HostStats {
@@ -84,6 +84,8 @@ struct ClashMeta {
     process_path: String,
     #[serde(default)]
     process: String,
+    #[serde(default)]
+    inbound_name: String,
 }
 
 struct TrackedConn {
@@ -165,13 +167,22 @@ impl ClashMonitor {
         let mut open_host_counts: HashMap<(String, String), usize> = HashMap::new();
 
         for c in body.connections {
+            let process = extract_process(&c.metadata);
+            let host = extract_host(&c.metadata);
+            // Skip internal LoneShield loopback latency probes so they never clutter
+            // Active Applications or Connection Logs.
+            if c.metadata.inbound_name.eq_ignore_ascii_case("probe-in")
+                || (process == "loneshield.exe"
+                    && host == "www.gstatic.com"
+                    && c.metadata.destination_port == "80")
+            {
+                continue;
+            }
             seen.insert(c.id.clone());
             let is_direct = c
                 .chains
                 .iter()
                 .any(|ch| ch.eq_ignore_ascii_case(OUTBOUND_DIRECT));
-            let process = extract_process(&c.metadata);
-            let host = extract_host(&c.metadata);
 
             *open_app_counts.entry(process.clone()).or_insert(0) += 1;
             *open_host_counts

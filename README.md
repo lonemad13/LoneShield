@@ -10,8 +10,8 @@
 
 ## English
 
-**LoneShield v2.0** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
-Redesigned from the ground up with a sleek **floating top navigation bar**, **two-column Bento layout**, interactive **Power Shield Orb**, real-time **throughput sparkline**, **Dark & Light Cosmic Violet themes**, embedded **Vazirmatn** Persian typography, and full bilingual English/Persian RTL support—with zero WebView overhead.
+**LoneShield v2.1** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
+Designed with a **static zero-page-scroll symmetrical Bento layout** (from `1160×760` to `1920×1080+`), crisp **vector country flags**, single-core **keep-alive 1-RTT relay latency engine**, unified **3-panel collapsible Tools accordion**, interactive **Power Shield Orb**, real-time **throughput sparkline**, **Dark & Light Cosmic Violet themes**, embedded **Vazirmatn** Persian typography, and full bilingual English/Persian RTL support—with zero WebView overhead.
 
 ### Screenshots
 
@@ -30,7 +30,7 @@ Redesigned from the ground up with a sleek **floating top navigation bar**, **tw
 - **Modern Bento UI & Dual Dark/Light Themes:**
   - Floating top pill navigation dock (`Home`, `Servers`, `Rules`, `Tools`, `Settings`) with instant **Dark / Light** theme switcher and **EN / FA** RTL mirroring.
   - Tactile **Power Shield Orb** centerpiece with live uptime counter, 4-step startup progress, quick-toggle Bento tiles, real-time **dual-series Download/Upload sparkline**, and circular **Traffic Split Donut Ring**.
-  - **Visual 2-Column Server Card Grid** with 4-bar latency signal indicators, protocol filter chips, and 1-click Share/QR modal.
+  - **Visual Server Card Grid** with crisp custom vector country flags, single-core keep-alive 1-RTT latency probes, realistic signal bars, protocol filter chips, and 1-click Share/QR modal.
 - **7 Modern Protocols & Multi-Format Importer:**
   - Share links & **Share/QR export** for `vless://` (REALITY, uTLS, Vision, WebSocket early-data, gRPC, HTTPUpgrade, TLS Fragment), `vmess://`, `trojan://`, `ss://` (SIP002 + legacy + UoT), `hysteria2://` / `hy2://`, `tuic://`, and `wireguard://` / `wg://`.
   - **Clash / Mihomo YAML**, **V2Ray / Xray JSON**, Base64 subscriptions, and drag-and-drop link import.
@@ -57,15 +57,15 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=2.0.1 installer\loneshield.nsi
+makensis /DVERSION=2.1.0 installer\loneshield.nsi
 ```
 
 ---
 
 ## فارسی
 
-**LoneShield v2.0** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-در نسخه ۲.۰ رابط کاربری کاملاً از نو با **نوار ناوبری مدرن در بالا**، **چیدمان Bento دو‌ستونه**، **گوی تعاملی اتصال (Power Shield Orb)**، **نمودار لحظه‌ای سرعت**، **تم تاریک و روشن (Cosmic Violet)**، فونت داخلی **وزیرمتن (Vazirmatn)** و پشتیبانی کامل راست‌به‌چپ (RTL) بازطراحی شده است.
+**LoneShield v2.1** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
+نسخه ۲.۱ دارای **چیدمان کاملاً استاتیک و متقارن بدون اسکرول صفحه** (از `1160×760` تا `1920×1080+`)، **پرچم‌های وکتور کشورها** کنار نام سرورها، موتور تست پینگ سریع و دقیق تک‌هسته‌ای (`1-RTT`)، **مرکز ابزارهای آکاردئونی یکپارچه**، گوی تعاملی اتصال، نمودار لحظه‌ای سرعت، تم تاریک و روشن، فونت داخلی **وزیرمتن (Vazirmatn)** و پشتیبانی کامل راست‌به‌چپ (RTL) است.
 
 ### امکانات کلیدی
 

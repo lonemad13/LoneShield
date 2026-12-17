@@ -34,6 +34,7 @@ fn main() {
         .map(std::path::PathBuf::from);
     let demo_mode = args.iter().any(|a| a == "--demo");
     let narrow_mode = args.iter().any(|a| a == "--narrow");
+    let wide_mode = args.iter().any(|a| a == "--wide");
 
     // Isolate single-instance pipe name when LONESHIELD_DATA_DIR is set for dev builds.
     let instance_id = match std::env::var("LONESHIELD_DATA_DIR") {
@@ -86,7 +87,7 @@ fn main() {
         };
         ui::locale::install_translations(state::Language::En);
         let app = ui::LoneShieldApp::new(ctrl, rt, None, true, None);
-        if let Err(e) = ui::render_screenshots(app, &dir, demo_mode, narrow_mode) {
+        if let Err(e) = ui::render_screenshots(app, &dir, demo_mode, narrow_mode, wide_mode) {
             eprintln!("LoneShield: screenshot render failed: {e}");
         }
         let _ = std::fs::remove_dir_all(&temp_data);

@@ -226,11 +226,23 @@ rules-import-title = Import rules JSON
 rules-import-placeholder = Paste exported LoneShield rules JSON…
 rules-imported-count = Imported { $count } rule(s)
 
-# LAN Sharing
+# LAN Sharing & Tools Hub
+tools-title = Network Tools
+tools-subtitle = Share your tunnel over LAN, diagnose connectivity and DNS leaks, or inspect live logs.
+tools-expand = Open
+tools-collapse = Collapse
+tools-status-off = Off
+tools-status-ready = Ready
+tools-entries-count = { $count } entries
 sharing-title = LAN Sharing
 sharing-subtitle = Share your encrypted LoneShield connection with phones, tablets, and consoles on the same Wi-Fi.
 sharing-enable = Enable LAN proxy sharing
 sharing-enable-desc = Exposes an HTTP/SOCKS5 mixed listener on 0.0.0.0 with a LocalSubnet-only Windows Firewall rule while connected.
+sharing-guide-title = How LAN Sharing works
+sharing-guide-step1 = 1. Connect your phone, tablet, or console to the same Wi-Fi / router as this PC.
+sharing-guide-step2 = 2. Turn on LAN proxy sharing to open a LocalSubnet-only HTTP/SOCKS5 proxy.
+sharing-guide-step3 = 3. Scan the generated QR code or enter this PC's LAN IP & port on your device.
+sharing-enable-now = Enable LAN Sharing
 sharing-port = LAN proxy port
 sharing-auth = Require username & password
 sharing-user = Username
@@ -314,32 +326,33 @@ settings-tunnel-mode = Connection mode
 settings-routing-mode = Routing mode
 
 settings-section-protection = Protection & Startup
-settings-kill-switch = Kill switch (block non-TUN traffic while connected)
-settings-block-ipv6 = Block IPv6 leaks in TUN mode (prevents ISP IPv6 bypass)
-settings-unlock-network = Emergency unlock network
-settings-system-proxy = Set Windows System Proxy automatically in Proxy mode
-settings-autostart = Start with Windows (minimized to tray)
+settings-kill-switch = Kill Switch (block non-TUN traffic)
+settings-block-ipv6 = Block IPv6 leaks (TUN mode)
+settings-unlock-network = Unlock network
+settings-system-proxy = Auto Windows System Proxy
+settings-autostart = Start with Windows (in tray)
 settings-admin-required = Requires Administrator privileges
-settings-minimize-tray = Keep running in system tray when window closes
-settings-global-hotkey = Global shortcut (Ctrl+Alt+L to toggle connect / disconnect)
+settings-minimize-tray = Minimize to System Tray on close
+settings-global-hotkey = Global hotkey (Ctrl+Alt+L)
 settings-hotkey-conflict = Shortcut Ctrl+Alt+L is already in use by another app.
-settings-auto-failover = Automatic server failover
-settings-failover-threshold = Failed checks before failover
-settings-tls-fragment = Default TLS fragmentation (anti-DPI for plain TLS nodes)
+settings-auto-failover = Auto server failover
+settings-failover-threshold = Failover retry threshold
+settings-tls-fragment = Default TLS fragmentation (anti-DPI)
 
 settings-section-dns = Smart DNS
-settings-direct-dns = Direct DNS (Iranian domains: IP or "auto")
-settings-proxy-dns = Proxy DNS (international domains)
+settings-direct-dns = Direct DNS (Iran: IP or "auto")
+settings-proxy-dns = Proxy DNS (international)
 settings-proxy-dns-proto = Proxy DNS protocol
-settings-dns-private = Strict private DNS (never query ISP DNS for foreign domains — prevents poisoning)
+settings-dns-private = Strict private DNS (anti-poisoning)
 
 settings-section-core = sing-box Core & Network
 settings-singbox-path = Custom sing-box.exe path (optional)
-settings-check-core = Verify core
+settings-check-core = Verify
 settings-proxy-port = Local Proxy mode port
 settings-mtu = TUN MTU (1280–9000)
 settings-log-level = Core log level
-settings-expert-toggle = Expert options (MTU, Log level, Dataset URLs)
+settings-expert-toggle = Expert options (MTU, Log, Datasets)
+settings-expert-title = Expert Core & Dataset Options
 
 settings-geoip-url = GeoIP IR URL (HTTPS)
 settings-geosite-url = GeoSite IR URL (HTTPS)
