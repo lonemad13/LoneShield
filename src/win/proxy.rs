@@ -21,6 +21,8 @@ struct SavedWinInet {
     proxy_enable: Option<u32>,
     proxy_server: Option<String>,
     proxy_override: Option<String>,
+    #[serde(default)]
+    auto_config_url: Option<String>,
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -79,7 +81,7 @@ fn read_sz(hkey: HKEY, name: &str) -> Option<String> {
     if first.is_err() || size < 2 {
         return None;
     }
-    let mut buf = vec![0u16; (size as usize + 1) / 2];
+    let mut buf = vec![0u16; (size as usize).div_ceil(2)];
     let second = unsafe {
         RegQueryValueExW(
             hkey,
@@ -142,6 +144,7 @@ pub fn enable_system_proxy(state_file: &Path, port: u16) -> Result<(), String> {
                 proxy_enable: read_dword(hkey, "ProxyEnable"),
                 proxy_server: read_sz(hkey, "ProxyServer"),
                 proxy_override: read_sz(hkey, "ProxyOverride"),
+                auto_config_url: read_sz(hkey, "AutoConfigURL"),
             };
             if let Some(dir) = state_file.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -150,6 +153,7 @@ pub fn enable_system_proxy(state_file: &Path, port: u16) -> Result<(), String> {
             std::fs::write(state_file, body)
                 .map_err(|e| format!("Failed to save system proxy baseline: {e}"))?;
         }
+        delete_value(hkey, "AutoConfigURL");
         write_dword(hkey, "ProxyEnable", 1)?;
         write_sz(hkey, "ProxyServer", &format!("127.0.0.1:{port}"))?;
         write_sz(hkey, "ProxyOverride", BYPASS_LIST)?;
@@ -182,12 +186,18 @@ pub fn restore_system_proxy(state_file: &Path) -> Result<(), String> {
             Some(o) => write_sz(hkey, "ProxyOverride", &o)?,
             None => delete_value(hkey, "ProxyOverride"),
         }
+        match saved.auto_config_url {
+            Some(pac) => write_sz(hkey, "AutoConfigURL", &pac)?,
+            None => delete_value(hkey, "AutoConfigURL"),
+        }
         notify_wininet();
         Ok(())
     })();
     unsafe {
         let _ = RegCloseKey(hkey);
     }
-    let _ = std::fs::remove_file(state_file);
+    if res.is_ok() {
+        let _ = std::fs::remove_file(state_file);
+    }
     res
 }

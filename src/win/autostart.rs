@@ -21,13 +21,17 @@ pub struct RunningApp {
 }
 
 pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    if !crate::win::is_elevated() {
+        return Err("Administrator privileges are required to change Windows autostart".into());
+    }
     if enabled {
         let exe = plain_path(exe_path);
         let script = format!(
             "$ErrorActionPreference = 'Stop'; \
+             $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
              $action = New-ScheduledTaskAction -Execute {exe} -Argument '--minimized'; \
-             $trigger = New-ScheduledTaskTrigger -AtLogOn -User \"$env:USERDOMAIN\\$env:USERNAME\"; \
-             $principal = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" -LogonType Interactive -RunLevel Highest; \
+             $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid; \
+             $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Highest; \
              $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
              Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null",
             exe = ps_quote(&exe),
@@ -35,9 +39,11 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
         run_ps(&script)?;
     } else {
         let script = format!(
-            "Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"
+            "$ErrorActionPreference = 'Stop'; \
+             $t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue; \
+             if ($t) {{ Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false }}"
         );
-        let _ = run_ps(&script);
+        run_ps(&script)?;
     }
     Ok(())
 }

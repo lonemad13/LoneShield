@@ -114,7 +114,7 @@ pub fn disable_kill_switch(state_file: &Path) -> Result<(), String> {
     }
 
     let script = format!(
-        "{}; Get-NetFirewallRule -DisplayName '{KS_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
+        "$ErrorActionPreference = 'Stop'; {}; Get-NetFirewallRule -DisplayName '{KS_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule",
         restore_cmds.join("; ")
     );
     run_ps(&script)?;
@@ -144,12 +144,14 @@ pub fn allow_lan_port(marker_file: &Path, port: u16) -> Result<(), String> {
     Ok(())
 }
 
-/// Removes all LoneShield LAN sharing firewall rules and deletes the marker file.
+/// Removes all LoneShield LAN sharing firewall rules and deletes the marker file only on success.
 pub fn remove_lan_rules(marker_file: &Path) -> Result<(), String> {
     let script = format!(
-        "Get-NetFirewallRule -DisplayName '{LAN_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule"
+        "$ErrorActionPreference = 'Stop'; \
+         $rules = Get-NetFirewallRule -DisplayName '{LAN_PREFIX}*' -ErrorAction SilentlyContinue; \
+         if ($rules) {{ $rules | Remove-NetFirewallRule }}"
     );
-    let res = run_ps(&script);
+    run_ps(&script)?;
     let _ = std::fs::remove_file(marker_file);
-    res.map(|_| ())
+    Ok(())
 }

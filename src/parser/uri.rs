@@ -32,10 +32,25 @@ fn pct_decode(s: &str) -> String {
     percent_decode_str(s).decode_utf8_lossy().into_owned()
 }
 
+/// RFC 3986 query parser preserving literal `+` characters (critical for WireGuard/REALITY
+/// Base64 keys where `application/x-www-form-urlencoded` would corrupt `+` into spaces).
 fn query_map_ci(u: &Url) -> HashMap<String, String> {
     let mut map = HashMap::new();
-    for (k, v) in u.query_pairs() {
-        map.insert(k.to_ascii_lowercase(), v.into_owned());
+    let Some(qs) = u.query() else {
+        return map;
+    };
+    for pair in qs.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (k, v) = match pair.split_once('=') {
+            Some((k, v)) => (k, v),
+            None => (pair, ""),
+        };
+        let key = pct_decode(k).trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            map.insert(key, pct_decode(v));
+        }
     }
     map
 }
@@ -146,9 +161,8 @@ fn parse_transport_from_query(q: &HashMap<String, String>) -> Result<TransportCo
 }
 
 fn parse_tls_from_query(q: &HashMap<String, String>, default_tls: bool) -> Result<TlsConfig, String> {
-    let sec = q
-        .get("security")
-        .map(|s| s.trim().to_ascii_lowercase())
+    let sec = non_empty(q.get("security"))
+        .map(|s| s.to_ascii_lowercase())
         .unwrap_or_else(|| if default_tls { "tls".into() } else { "none".into() });
 
     let insecure = parse_bool(
@@ -200,7 +214,7 @@ fn parse_tls_from_query(q: &HashMap<String, String>, default_tls: bool) -> Resul
     }
 }
 
-fn extract_host_port(u: &Url) -> Result<(String, u16), String> {
+fn extract_host_port_default(u: &Url, default_port: Option<u16>) -> Result<(String, u16), String> {
     let host = u
         .host_str()
         .ok_or_else(|| "Link is missing host".to_string())?
@@ -208,8 +222,13 @@ fn extract_host_port(u: &Url) -> Result<(String, u16), String> {
         .to_string();
     let port = u
         .port()
+        .or(default_port)
         .ok_or_else(|| "Link is missing port".to_string())?;
     Ok((host, port))
+}
+
+fn extract_host_port(u: &Url) -> Result<(String, u16), String> {
+    extract_host_port_default(u, None)
 }
 
 fn extract_name(u: &Url, fallback: &str) -> String {
@@ -303,7 +322,14 @@ fn parse_trojan(raw: &str) -> Result<ServerNode, String> {
 }
 
 fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
-    let body = &raw["vmess://".len()..];
+    let raw_body = &raw["vmess://".len()..];
+    let (body, frag_name) = match raw_body.split_once('#') {
+        Some((b, f)) => {
+            let decoded_f = pct_decode(f).trim().to_string();
+            (b, (!decoded_f.is_empty()).then_some(decoded_f))
+        }
+        None => (raw_body, None),
+    };
     let decoded = decode_base64_string(body)
         .ok_or_else(|| "VMess payload is not valid base64 JSON".to_string())?;
     let v: Value =
@@ -315,7 +341,10 @@ fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
-    let server = str_field("add").ok_or_else(|| "VMess missing server (add)".to_string())?;
+    let server = str_field("add")
+        .map(|s| s.trim_matches(['[', ']']).to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "VMess missing server (add)".to_string())?;
     let port: u16 = match v.get("port") {
         Some(Value::Number(n)) => n
             .as_u64()
@@ -372,18 +401,29 @@ fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
         other => return Err(format!("Unsupported VMess transport: {other}")),
     };
 
-    let tls_enabled = str_field("tls")
-        .map(|s| s.eq_ignore_ascii_case("tls") || s == "1" || s.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+    let tls_enabled = match v.get("tls") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0) != 0,
+        Some(Value::String(s)) => {
+            let t = s.trim();
+            t.eq_ignore_ascii_case("tls") || t == "1" || t.eq_ignore_ascii_case("true")
+        }
+        _ => false,
+    };
     let sni = str_field("sni").or_else(|| if tls_enabled { host.clone() } else { None });
-    let alpn = str_field("alpn")
-        .map(|s| {
-            s.split(',')
-                .map(|x| x.trim().to_string())
-                .filter(|x| !x.is_empty())
-                .collect()
-        })
-        .unwrap_or_default();
+    let alpn: Vec<String> = match v.get("alpn") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+            .filter(|s| !s.is_empty())
+            .collect(),
+        Some(Value::String(s)) => s
+            .split(',')
+            .map(|x| x.trim().to_string())
+            .filter(|x| !x.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    };
     let insecure = v
         .get("allowInsecure")
         .or_else(|| v.get("skip-cert-verify"))
@@ -410,7 +450,9 @@ fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
         TlsConfig::default()
     };
 
-    let name = str_field("ps").unwrap_or_else(|| format!("VMess {server}:{port}"));
+    let name = str_field("ps")
+        .or(frag_name)
+        .unwrap_or_else(|| format!("VMess {server}:{port}"));
     Ok(ServerNode {
         id: new_id(),
         name,
@@ -470,7 +512,8 @@ fn parse_shadowsocks(raw: &str) -> Result<ServerNode, String> {
         (m.to_string(), p.to_string(), h, pt)
     } else {
         // Legacy full-base64 form: ss://base64(method:password@host:port)
-        let decoded = decode_base64_string(main_part)
+        let clean_b64 = pct_decode(main_part.trim_end_matches('/'));
+        let decoded = decode_base64_string(&clean_b64)
             .ok_or_else(|| "Invalid legacy Shadowsocks base64 URI".to_string())?;
         let (creds, hostport) = decoded
             .rsplit_once('@')
@@ -512,7 +555,7 @@ fn parse_hysteria2(raw: &str) -> Result<ServerNode, String> {
         raw.to_string()
     };
     let u = Url::parse(&normalized).map_err(|e| format!("Invalid Hysteria2 URI: {e}"))?;
-    let (server, port) = extract_host_port(&u)?;
+    let (server, port) = extract_host_port_default(&u, Some(443))?;
     let password = match u.password() {
         Some(p) => format!("{}:{}", pct_decode(u.username()), pct_decode(p)),
         None => pct_decode(u.username()),
@@ -615,7 +658,11 @@ fn parse_wireguard(raw: &str) -> Result<ServerNode, String> {
     let peer_public_key = non_empty(q.get("publickey").or_else(|| q.get("peer_public_key")))
         .ok_or_else(|| "WireGuard URI is missing publickey".to_string())?;
     let pre_shared_key = non_empty(q.get("presharedkey").or_else(|| q.get("psk")));
-    let mut local_addresses = split_csv(q.get("address"));
+    let raw_addresses = split_csv(q.get("address"));
+    let mut local_addresses = Vec::new();
+    for addr in raw_addresses {
+        local_addresses.push(crate::core::singbox::normalize_wg_cidr(&addr)?);
+    }
     if local_addresses.is_empty() {
         local_addresses.push("172.16.0.2/32".to_string());
     }
@@ -1103,9 +1150,28 @@ mod tests {
         let n2 = parse_uri(tuic, None).unwrap();
         assert_eq!(n2.protocol.protocol_slug(), "tuic");
 
-        let wg = "wg://privkey123@198.51.100.10:51820?publickey=pubkey456&address=10.0.0.2/32&reserved=1,2,3&mtu=1280#WG";
+        let wg = "wg://privkey+123=@198.51.100.10:51820?publickey=pubkey+456=&address=10.0.0.2&reserved=1,2,3&mtu=1280#WG";
         let n3 = parse_uri(wg, None).unwrap();
         assert_eq!(n3.protocol.protocol_slug(), "wireguard");
+        match &n3.protocol {
+            ProtocolConfig::WireGuard {
+                peer_public_key,
+                local_addresses,
+                ..
+            } => {
+                assert_eq!(peer_public_key, "pubkey+456=");
+                assert_eq!(local_addresses, &vec!["10.0.0.2/32".to_string()]);
+            }
+            _ => panic!("expected wireguard"),
+        }
+
+        // Hysteria2 without explicit port defaults to 443
+        let hy2_def = parse_uri("hy2://pw@hy.example.com?sni=hy.example.com#DefaultPort", None).unwrap();
+        assert_eq!(hy2_def.port, 443);
+
+        // Trojan with empty `?security=` keeps TLS enabled
+        let tr_empty = parse_uri("trojan://pw@tr.example.com:443?security=&sni=tr.example.com#Tr", None).unwrap();
+        assert!(tr_empty.tls.enabled);
     }
 
     #[test]

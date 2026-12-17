@@ -108,10 +108,14 @@ impl Logbook {
 
     pub fn snapshot(&self, kind_filter: Option<LogKind>, route_filter: Option<&str>) -> Vec<LogEntry> {
         let mut out = Vec::new();
+        let effective_route = match kind_filter {
+            Some(LogKind::System | LogKind::Core) => None,
+            _ => route_filter,
+        };
         if kind_filter.is_none() || kind_filter == Some(LogKind::Connection) {
             let g = self.connections.lock().unwrap_or_else(|e| e.into_inner());
             for e in g.iter() {
-                if route_filter.is_none_or(|rf| e.route.eq_ignore_ascii_case(rf)) {
+                if effective_route.is_none_or(|rf| e.route.eq_ignore_ascii_case(rf)) {
                     out.push(e.clone());
                 }
             }
@@ -119,14 +123,12 @@ impl Logbook {
         if kind_filter != Some(LogKind::Connection) {
             let g = self.system.lock().unwrap_or_else(|e| e.into_inner());
             for e in g.iter() {
-                if kind_filter.is_none_or(|kf| e.kind == kf) {
-                    if route_filter.is_none() {
-                        out.push(e.clone());
-                    }
+                if kind_filter.is_none_or(|kf| e.kind == kf) && effective_route.is_none() {
+                    out.push(e.clone());
                 }
             }
         }
-        out.sort_by(|a, b| b.timestamp_ms.cmp(&a.timestamp_ms));
+        out.sort_by_key(|e| std::cmp::Reverse(e.timestamp_ms));
         out
     }
 

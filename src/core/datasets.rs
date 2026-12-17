@@ -1,6 +1,6 @@
 //! Iranian GeoIP and GeoSite binary `.srs` dataset manager.
-//! Downloads over HTTPS with size bounds, validates `SRS` binary magic + SHA-256 integrity,
-//! serializes concurrent updates, and promotes safely without losing `previous/` on file locks.
+//! Downloads over HTTPS with size bounds, validates `SRS` binary magic + mandatory SHA-256
+//! integrity, caches verified status in memory (zero per-frame disk hashing), and rotates safely.
 
 use crate::state::{now_ms, AppSettings};
 use futures_util::StreamExt;
@@ -44,13 +44,16 @@ pub struct ResolvedDatasets {
 pub struct DatasetManager {
     root: PathBuf,
     update_lock: Mutex<()>,
+    cached_status: std::sync::Mutex<DatasetStatus>,
 }
 
 impl DatasetManager {
     pub fn new(root: PathBuf) -> Self {
+        let initial = compute_status(&root);
         Self {
             root,
             update_lock: Mutex::new(()),
+            cached_status: std::sync::Mutex::new(initial),
         }
     }
 
@@ -66,29 +69,34 @@ impl DatasetManager {
         self.root.join("staging")
     }
 
+    /// Returns the cached verified dataset status without touching disk on every UI frame.
     pub fn status(&self) -> DatasetStatus {
-        let active_ok = self.verify_dir(&self.active_dir()).is_ok();
-        let prev_ok = self.verify_dir(&self.previous_dir()).is_ok();
-        let meta = std::fs::read(self.active_dir().join("meta.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<DatasetMeta>(&b).ok());
-        DatasetStatus {
-            ready: active_ok || prev_ok,
-            active_meta: if active_ok { meta } else { None },
-            previous_available: prev_ok,
-        }
+        self.cached_status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Re-verifies dataset directories on disk and refreshes the cached status.
+    pub fn refresh_status(&self) -> DatasetStatus {
+        let fresh = compute_status(&self.root);
+        *self.cached_status.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
+        fresh
     }
 
     pub fn resolve(&self) -> Result<ResolvedDatasets, String> {
         for dir in [self.active_dir(), self.previous_dir()] {
-            if self.verify_dir(&dir).is_ok() {
+            if verify_dir(&dir).is_ok() {
                 return Ok(ResolvedDatasets {
                     geoip_path: dir.join("geoip-ir.srs"),
                     geosite_path: dir.join("geosite-ir.srs"),
                 });
             }
         }
-        Err("Iranian routing datasets are missing. Download them from Dashboard or Rules first.".into())
+        Err(
+            "Iranian routing datasets are missing. Download them from Dashboard or Rules first."
+                .into(),
+        )
     }
 
     pub async fn update(
@@ -109,33 +117,42 @@ impl DatasetManager {
         std::fs::create_dir_all(&staging)
             .map_err(|e| format!("Failed to create staging dir: {e}"))?;
 
-        let (geoip_bytes, geoip_sha) = fetch_srs(client, geoip_url).await?;
-        let (geosite_bytes, geosite_sha) = fetch_srs(client, geosite_url).await?;
+        let result = async {
+            let (geoip_bytes, geoip_sha) = fetch_srs(client, geoip_url).await?;
+            let (geosite_bytes, geosite_sha) = fetch_srs(client, geosite_url).await?;
 
-        std::fs::write(staging.join("geoip-ir.srs"), &geoip_bytes)
-            .map_err(|e| format!("Failed to write geoip-ir.srs: {e}"))?;
-        std::fs::write(staging.join("geosite-ir.srs"), &geosite_bytes)
-            .map_err(|e| format!("Failed to write geosite-ir.srs: {e}"))?;
+            std::fs::write(staging.join("geoip-ir.srs"), &geoip_bytes)
+                .map_err(|e| format!("Failed to write geoip-ir.srs: {e}"))?;
+            std::fs::write(staging.join("geosite-ir.srs"), &geosite_bytes)
+                .map_err(|e| format!("Failed to write geosite-ir.srs: {e}"))?;
 
-        let meta = DatasetMeta {
-            updated_at: now_ms(),
-            sha256_geoip: geoip_sha,
-            sha256_geosite: geosite_sha,
-            size_geoip: geoip_bytes.len() as u64,
-            size_geosite: geosite_bytes.len() as u64,
-            geoip_url: geoip_url.to_string(),
-            geosite_url: geosite_url.to_string(),
-        };
-        let meta_json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
-        std::fs::write(staging.join("meta.json"), meta_json)
-            .map_err(|e| format!("Failed to write dataset metadata: {e}"))?;
+            let meta = DatasetMeta {
+                updated_at: now_ms(),
+                sha256_geoip: geoip_sha,
+                sha256_geosite: geosite_sha,
+                size_geoip: geoip_bytes.len() as u64,
+                size_geosite: geosite_bytes.len() as u64,
+                geoip_url: geoip_url.to_string(),
+                geosite_url: geosite_url.to_string(),
+            };
+            let meta_json = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
+            std::fs::write(staging.join("meta.json"), meta_json)
+                .map_err(|e| format!("Failed to write dataset metadata: {e}"))?;
 
-        self.promote_staging()?;
-        Ok(meta)
+            self.promote_staging()?;
+            Ok(meta)
+        }
+        .await;
+
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(&staging);
+        }
+        self.refresh_status();
+        result
     }
 
     /// Promotes `staging -> active` while moving the previous `active -> previous`.
-    /// Never deletes `previous` until `active` has already been safely moved aside!
+    /// Never deletes `previous` until `active` has already been safely moved aside.
     fn promote_staging(&self) -> Result<(), String> {
         let active = self.active_dir();
         let previous = self.previous_dir();
@@ -165,23 +182,36 @@ impl DatasetManager {
         }
         Ok(())
     }
+}
 
-    fn verify_dir(&self, dir: &Path) -> Result<(), String> {
-        let geoip = dir.join("geoip-ir.srs");
-        let geosite = dir.join("geosite-ir.srs");
-        validate_srs_file(&geoip)?;
-        validate_srs_file(&geosite)?;
-        if let Ok(meta_bytes) = std::fs::read(dir.join("meta.json")) {
-            if let Ok(meta) = serde_json::from_slice::<DatasetMeta>(&meta_bytes) {
-                if sha256_file(&geoip)? != meta.sha256_geoip
-                    || sha256_file(&geosite)? != meta.sha256_geosite
-                {
-                    return Err("Dataset SHA-256 verification failed".into());
-                }
-            }
-        }
-        Ok(())
+fn compute_status(root: &Path) -> DatasetStatus {
+    let active_dir = root.join("active");
+    let prev_dir = root.join("previous");
+    let active_meta = verify_dir(&active_dir).ok();
+    let prev_ok = verify_dir(&prev_dir).is_ok();
+    DatasetStatus {
+        ready: active_meta.is_some() || prev_ok,
+        active_meta,
+        previous_available: prev_ok,
     }
+}
+
+/// Strictly verifies SRS headers, mandatory valid `meta.json`, and SHA-256 digests.
+fn verify_dir(dir: &Path) -> Result<DatasetMeta, String> {
+    let geoip = dir.join("geoip-ir.srs");
+    let geosite = dir.join("geosite-ir.srs");
+    validate_srs_file(&geoip)?;
+    validate_srs_file(&geosite)?;
+
+    let meta_bytes =
+        std::fs::read(dir.join("meta.json")).map_err(|_| "Dataset meta.json is missing".to_string())?;
+    let meta: DatasetMeta = serde_json::from_slice(&meta_bytes)
+        .map_err(|_| "Dataset meta.json is corrupt".to_string())?;
+
+    if sha256_file(&geoip)? != meta.sha256_geoip || sha256_file(&geosite)? != meta.sha256_geosite {
+        return Err("Dataset SHA-256 verification failed".into());
+    }
+    Ok(meta)
 }
 
 async fn fetch_srs(client: &reqwest::Client, url: &str) -> Result<(Vec<u8>, String), String> {
@@ -270,5 +300,31 @@ mod tests {
 
         let bad = vec![0u8; 32];
         assert!(validate_srs_header(&bad).is_err());
+    }
+
+    #[test]
+    fn verify_dir_requires_valid_meta_and_matching_sha256() {
+        let dir = std::env::temp_dir().join(format!("ls-ds-test-{}", crate::state::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut srs = vec![0u8; 32];
+        srs[..4].copy_from_slice(&[b'S', b'R', b'S', 3]);
+        std::fs::write(dir.join("geoip-ir.srs"), &srs).unwrap();
+        std::fs::write(dir.join("geosite-ir.srs"), &srs).unwrap();
+        // Missing meta.json must fail!
+        assert!(verify_dir(&dir).is_err());
+
+        let hash = hex::encode(Sha256::digest(&srs));
+        let meta = DatasetMeta {
+            updated_at: 1,
+            sha256_geoip: hash.clone(),
+            sha256_geosite: hash,
+            size_geoip: 32,
+            size_geosite: 32,
+            geoip_url: "https://example.com/a".into(),
+            geosite_url: "https://example.com/b".into(),
+        };
+        std::fs::write(dir.join("meta.json"), serde_json::to_vec(&meta).unwrap()).unwrap();
+        assert!(verify_dir(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

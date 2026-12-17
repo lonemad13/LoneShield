@@ -1,11 +1,12 @@
 //! Quick Diagnostics & DNS Leak / Poisoning detector view inside Tools Hub.
+//! Renders structured `DiagnosticDetail` variants cleanly in English and Persian.
 
-use crate::core::diagnostics::CheckStatus;
+use crate::core::diagnostics::{CheckStatus, DiagnosticDetail};
 use crate::service::AppSnapshot;
 use crate::ui::components::{card, card_header, inset, page_banner, page_container, pill};
 use crate::ui::locale::is_rtl;
 use crate::ui::{theme, LoneShieldApp};
-use cpui::{t, IconName, Ui};
+use cpui::{t, Align, IconName, Ui};
 
 pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSnapshot) {
     let pal = theme::palette();
@@ -45,7 +46,10 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppS
                     .items_center()
                     .children(|ui| {
                         ui.icon(IconName::Wrench).text_color(pal.primary_hover);
-                        ui.text(t!("diag-empty")).text_sm().muted();
+                        ui.text(t!("diag-empty"))
+                            .text_sm()
+                            .muted()
+                            .text_align(Align::Center);
                         if ui
                             .button(t!("diag-run"))
                             .icon(IconName::Zap)
@@ -76,36 +80,40 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppS
             .filter(|c| c.status == CheckStatus::Fail)
             .count();
 
+        let mut subtitle_parts = Vec::new();
+        if let Some(ip) = &report.public_ip {
+            subtitle_parts.push(format!("{}: {ip}", t!("dash-stat-ip")));
+        }
+        if report.ran_at_ms > 0 {
+            if let Some(dt) = chrono::DateTime::from_timestamp_millis(report.ran_at_ms as i64) {
+                let ts = dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+                subtitle_parts.push(t!("diag-ran-at", time = ts.as_str()).to_string());
+            }
+        }
+        let subtitle = (!subtitle_parts.is_empty()).then(|| subtitle_parts.join(" · "));
+
         card(ui, |ui| {
-            card_header(
-                ui,
-                t!("diag-title").to_string(),
-                report
-                    .public_ip
-                    .as_ref()
-                    .map(|ip| format!("{}: {ip}", t!("dash-stat-ip"))),
-                |ui| {
+            card_header(ui, t!("diag-title").to_string(), subtitle, |ui| {
+                pill(
+                    ui,
+                    format!("{}: {pass_n}", t!("diag-status-pass")),
+                    pal.success,
+                );
+                if warn_n > 0 {
                     pill(
                         ui,
-                        format!("{}: {pass_n}", t!("diag-status-pass")),
-                        pal.success,
+                        format!("{}: {warn_n}", t!("diag-status-warn")),
+                        pal.warning,
                     );
-                    if warn_n > 0 {
-                        pill(
-                            ui,
-                            format!("{}: {warn_n}", t!("diag-status-warn")),
-                            pal.warning,
-                        );
-                    }
-                    if fail_n > 0 {
-                        pill(
-                            ui,
-                            format!("{}: {fail_n}", t!("diag-status-fail")),
-                            pal.danger,
-                        );
-                    }
-                },
-            );
+                }
+                if fail_n > 0 {
+                    pill(
+                        ui,
+                        format!("{}: {fail_n}", t!("diag-status-fail")),
+                        pal.danger,
+                    );
+                }
+            });
 
             for check in &report.checks {
                 let (title, status_label, status_color) = (
@@ -123,6 +131,7 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppS
                         CheckStatus::Skipped => pal.text_faint,
                     },
                 );
+                let detail_text = format_detail(&check.detail);
 
                 inset(ui, |ui| {
                     ui.row()
@@ -135,8 +144,16 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppS
                                 let col = ui.column().w_fill().gap(3);
                                 let col = if rtl { col.items_end() } else { col.items_start() };
                                 col.children(|ui| {
-                                    ui.text(&title).font_semibold();
-                                    ui.text(&check.detail).text_sm().muted();
+                                    if rtl {
+                                        ui.text(&title).font_semibold().text_align(Align::End);
+                                        ui.text(&detail_text)
+                                            .text_sm()
+                                            .muted()
+                                            .text_align(Align::End);
+                                    } else {
+                                        ui.text(&title).font_semibold();
+                                        ui.text(&detail_text).text_sm().muted();
+                                    }
                                 });
                             };
                             let draw_badges = |ui: &mut Ui<'_>| {
@@ -169,5 +186,110 @@ fn check_title(id: &str) -> String {
         "active_server" => t!("diag-check-server").to_string(),
         "system_core" => t!("diag-check-core").to_string(),
         other => other.to_string(),
+    }
+}
+
+fn format_detail(detail: &DiagnosticDetail) -> String {
+    match detail {
+        DiagnosticDetail::Http { code, ms } => {
+            t!("diag-detail-http", code = *code, ms = *ms).to_string()
+        }
+        DiagnosticDetail::Error(e) => e.clone(),
+        DiagnosticDetail::DnsPoisoned { ips } => {
+            t!("diag-detail-dns-poisoned", ips = ips.as_str()).to_string()
+        }
+        DiagnosticDetail::DnsTimeout => t!("diag-detail-dns-timeout").to_string(),
+        DiagnosticDetail::DnsPartial { ip, exit_ip } => {
+            let base = t!("diag-detail-dns-partial", ip = ip.as_str()).to_string();
+            match exit_ip {
+                Some(eip) => format!("{base} · {}", t!("diag-detail-dns-exit", ip = eip.as_str())),
+                None => base,
+            }
+        }
+        DiagnosticDetail::DnsClean { ip, exit_ip } => {
+            let base = t!("diag-detail-dns-clean", ip = ip.as_str()).to_string();
+            match exit_ip {
+                Some(eip) => format!("{base} · {}", t!("diag-detail-dns-exit", ip = eip.as_str())),
+                None => base,
+            }
+        }
+        DiagnosticDetail::DnsProxyRemote { exit_ip } => {
+            let base = t!("diag-detail-dns-proxy").to_string();
+            match exit_ip {
+                Some(eip) => format!("{base} · {}", t!("diag-detail-dns-exit", ip = eip.as_str())),
+                None => base,
+            }
+        }
+        DiagnosticDetail::ActiveTunnel {
+            server_name,
+            auto_select,
+            urltest_count,
+            ms,
+        } => {
+            let srv = if *auto_select {
+                format!(
+                    "{} ({})",
+                    t!("tray-auto-fastest"),
+                    t!("dash-auto-servers", count = *urltest_count)
+                )
+            } else {
+                server_name.clone()
+            };
+            t!("diag-detail-tunnel-active", server = srv.as_str(), ms = *ms).to_string()
+        }
+        DiagnosticDetail::ActiveTunnelPending {
+            server_name,
+            auto_select,
+            urltest_count,
+        } => {
+            let srv = if *auto_select {
+                format!(
+                    "{} ({})",
+                    t!("tray-auto-fastest"),
+                    t!("dash-auto-servers", count = *urltest_count)
+                )
+            } else {
+                server_name.clone()
+            };
+            t!("diag-detail-tunnel-pending", server = srv.as_str()).to_string()
+        }
+        DiagnosticDetail::NoActiveServer => t!("diag-detail-no-server").to_string(),
+        DiagnosticDetail::SingBoxMissing => t!("diag-detail-no-singbox").to_string(),
+        DiagnosticDetail::ServerProbeOk { name, protocol, ms } => t!(
+            "diag-detail-probe-ok",
+            name = name.as_str(),
+            proto = protocol.as_str(),
+            ms = *ms
+        )
+        .to_string(),
+        DiagnosticDetail::ServerProbeErr { name, err } => format!("{name} — {err}"),
+        DiagnosticDetail::SystemSummary {
+            has_core,
+            datasets_ready,
+            admin,
+            kill_switch,
+        } => {
+            let mut parts = vec![
+                if *has_core {
+                    t!("diag-detail-core-ok").to_string()
+                } else {
+                    t!("diag-detail-core-missing").to_string()
+                },
+                if *datasets_ready {
+                    t!("diag-detail-ds-ok").to_string()
+                } else {
+                    t!("diag-detail-ds-missing").to_string()
+                },
+                if *admin {
+                    t!("diag-detail-admin-yes").to_string()
+                } else {
+                    t!("diag-detail-admin-no").to_string()
+                },
+            ];
+            if *kill_switch {
+                parts.push(t!("diag-detail-ks-on").to_string());
+            }
+            parts.join(" · ")
+        }
     }
 }

@@ -1,4 +1,5 @@
-//! Native Windows OS helpers: token elevation, hidden subprocesses, process checks, TUN route cleanup.
+//! Native Windows OS helpers: token elevation, UTF-8 PowerShell execution, process checks,
+//! physical interface/DNS/LAN IP resolution, and TUN route cleanup.
 
 pub mod autostart;
 pub mod firewall;
@@ -33,8 +34,13 @@ pub fn plain_path(p: &Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
 
-/// Runs a PowerShell snippet silently with `NoProfile` and returns trimmed stdout.
+/// Runs a PowerShell snippet silently with `NoProfile` and forced UTF-8 output encoding.
 pub fn run_ps(script: &str) -> Result<String, String> {
+    let wrapped = format!(
+        "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+         $OutputEncoding = [Console]::OutputEncoding; \
+         {script}"
+    );
     let out = hidden_command("powershell")
         .args([
             "-NoProfile",
@@ -42,7 +48,7 @@ pub fn run_ps(script: &str) -> Result<String, String> {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            script,
+            &wrapped,
         ])
         .output()
         .map_err(|e| format!("Failed to invoke PowerShell: {e}"))?;
@@ -62,7 +68,6 @@ pub fn run_ps(script: &str) -> Result<String, String> {
 }
 
 /// Native Win32 administrator elevation check using `TokenElevation`.
-/// Works reliably even when Windows `LanmanServer` ("Server") service is disabled.
 pub fn is_elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
@@ -86,9 +91,7 @@ pub fn is_elevated() -> bool {
 
 /// Verifies whether `pid` belongs to a running `sing-box` process before killing an orphan.
 pub fn is_singbox_pid(pid: u32) -> bool {
-    let script = format!(
-        "(Get-Process -Id {pid} -ErrorAction SilentlyContinue).ProcessName"
-    );
+    let script = format!("(Get-Process -Id {pid} -ErrorAction SilentlyContinue).ProcessName");
     run_ps(&script)
         .map(|name| name.eq_ignore_ascii_case("sing-box"))
         .unwrap_or(false)
@@ -110,13 +113,38 @@ pub fn remove_tun_routes(adapter_name: &str) {
     let _ = run_ps(&script);
 }
 
-/// Queries the physical default-route interface's IPv4 DNS server (ignoring the TUN adapter).
+/// Returns the active physical default-route interface alias (excluding the TUN adapter),
+/// properly sorting by combined Windows effective metric (`RouteMetric + InterfaceMetric`)
+/// and supporting PPPoE / Cellular on-link routes (`NextHop = 0.0.0.0`).
+pub fn resolve_physical_interface(tun_name: &str) -> Option<String> {
+    let script = format!(
+        "$up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {{ $_.Status -eq 'Up' -and $_.Name -ne {tun} }} | ForEach-Object {{ $_.ifIndex }}); \
+         if ($up.Count -eq 0) {{ exit 0 }}; \
+         $r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
+           Where-Object {{ $up -contains $_.InterfaceIndex }} | \
+           Sort-Object -Property @{{ Expression = {{ $_.RouteMetric + $_.InterfaceMetric }} }} | \
+           Select-Object -First 1; \
+         if ($r) {{ (Get-NetAdapter -InterfaceIndex $r.InterfaceIndex -ErrorAction SilentlyContinue).Name }}",
+        tun = ps_quote(tun_name),
+    );
+    run_ps(&script)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+/// Queries the active physical default-route interfaces' IPv4 DNS servers (ignoring the TUN adapter).
+/// Iterates sorted `Up` physical interfaces (including PPPoE/Cellular) until a valid IPv4 DNS is found.
 pub fn resolve_physical_dns(tun_name: &str) -> Option<String> {
     let script = format!(
-        "$r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
-         Where-Object {{ $_.InterfaceAlias -ne {tun} -and $_.NextHop -ne '0.0.0.0' }} | \
-         Sort-Object -Property RouteMetric, InterfaceMetric | Select-Object -First 1; \
-         if ($r) {{ (Get-DnsClientServerAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses }}",
+        "$up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {{ $_.Status -eq 'Up' -and $_.Name -ne {tun} }} | ForEach-Object {{ $_.ifIndex }}); \
+         if ($up.Count -eq 0) {{ exit 0 }}; \
+         $routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
+           Where-Object {{ $up -contains $_.InterfaceIndex }} | \
+           Sort-Object -Property @{{ Expression = {{ $_.RouteMetric + $_.InterfaceMetric }} }}; \
+         foreach ($r in $routes) {{ \
+           (Get-DnsClientServerAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses \
+         }}",
         tun = ps_quote(tun_name),
     );
     let out = run_ps(&script).ok()?;
@@ -131,8 +159,8 @@ pub fn resolve_physical_dns(tun_name: &str) -> Option<String> {
     None
 }
 
-/// Detects the machine's local LAN IPv4 address (e.g. `192.168.1.42`) for LAN sharing.
-/// Avoids returning the LoneShield TUN subnet (`172.19.0.x`) even while VPN mode is connected.
+/// Detects the machine's physical LAN IPv4 address (e.g. `192.168.1.42`) for LAN sharing.
+/// Avoids returning the LoneShield TUN subnet (`172.19.0.x`) or virtual adapters (WSL/Hyper-V/Docker).
 pub fn local_lan_ipv4(tun_name: &str) -> Option<String> {
     if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
         if sock.connect("8.8.8.8:80").is_ok() {
@@ -147,10 +175,18 @@ pub fn local_lan_ipv4(tun_name: &str) -> Option<String> {
         }
     }
 
+    // Query active Up physical default-route interfaces sorted by effective metric (never virtual NICs).
     let script = format!(
-        "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | \
-         Where-Object {{ $_.InterfaceAlias -ne {tun} -and $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '172.19.0.*' }} | \
-         Sort-Object -Property InterfaceMetric | Select-Object -ExpandProperty IPAddress",
+        "$up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {{ $_.Status -eq 'Up' -and $_.Name -ne {tun} }} | ForEach-Object {{ $_.ifIndex }}); \
+         if ($up.Count -eq 0) {{ exit 0 }}; \
+         $routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
+           Where-Object {{ $up -contains $_.InterfaceIndex }} | \
+           Sort-Object -Property @{{ Expression = {{ $_.RouteMetric + $_.InterfaceMetric }} }}; \
+         foreach ($r in $routes) {{ \
+           Get-NetIPAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 -AddressState Preferred -ErrorAction SilentlyContinue | \
+             Where-Object {{ $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '172.19.0.*' }} | \
+             Select-Object -ExpandProperty IPAddress \
+         }}",
         tun = ps_quote(tun_name),
     );
     let out = run_ps(&script).ok()?;

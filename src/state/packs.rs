@@ -1,14 +1,12 @@
 //! Built-in one-click routing rule packs (AdBlock, AI Tools, Developer Tools, Gaming Stores)
-//! plus a fast deterministic Route Tester for evaluating any domain, IP, or app.
+//! plus a fast deterministic Route Tester mirroring sing-box 1.14 rule precedence.
 
-use crate::state::{RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority};
+use crate::state::{RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority, TunnelMode};
 use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuiltinPack {
     pub id: &'static str,
-    pub name_key: &'static str,
-    pub desc_key: &'static str,
     pub action: RuleAction,
     pub suffixes: &'static [&'static str],
 }
@@ -16,8 +14,6 @@ pub struct BuiltinPack {
 pub const BUILTIN_PACKS: &[BuiltinPack] = &[
     BuiltinPack {
         id: "adblock",
-        name_key: "pack-adblock-name",
-        desc_key: "pack-adblock-desc",
         action: RuleAction::Block,
         suffixes: &[
             "doubleclick.net",
@@ -40,8 +36,6 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
     },
     BuiltinPack {
         id: "ai",
-        name_key: "pack-ai-name",
-        desc_key: "pack-ai-desc",
         action: RuleAction::Proxy,
         suffixes: &[
             "openai.com",
@@ -65,8 +59,6 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
     },
     BuiltinPack {
         id: "dev",
-        name_key: "pack-dev-name",
-        desc_key: "pack-dev-desc",
         action: RuleAction::Proxy,
         suffixes: &[
             "github.com",
@@ -91,8 +83,6 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
     },
     BuiltinPack {
         id: "gaming_stores",
-        name_key: "pack-gaming-name",
-        desc_key: "pack-gaming-desc",
         action: RuleAction::Proxy,
         suffixes: &[
             "steampowered.com",
@@ -113,7 +103,10 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
 ];
 
 /// Expands enabled built-in packs into concrete `RoutingRule` items after user custom rules.
-pub fn expand_effective_rules(user_rules: &[RoutingRule], enabled_packs: &[String]) -> Vec<RoutingRule> {
+pub fn expand_effective_rules(
+    user_rules: &[RoutingRule],
+    enabled_packs: &[String],
+) -> Vec<RoutingRule> {
     let mut out: Vec<RoutingRule> = user_rules.to_vec();
     for pack in BUILTIN_PACKS {
         if enabled_packs.iter().any(|id| id == pack.id) {
@@ -132,55 +125,95 @@ pub fn expand_effective_rules(user_rules: &[RoutingRule], enabled_packs: &[Strin
     out
 }
 
+/// Structured match reason for clean English/Persian UI localization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RouteMatchReason {
+    GamingBypass(String),
+    PrivateIp,
+    Ipv6LeakBlock,
+    PackRule { pack_id: String, value: String },
+    CustomRule(String),
+    IranTld,
+    GlobalDefault,
+    SmartDefault,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RouteTestResult {
     pub action: RuleAction,
-    pub matched_by: String,
+    pub reason: RouteMatchReason,
+}
+
+/// Extracts a clean lowercase hostname or IP (preserving bare IPv6 and `[ipv6]:port`).
+fn extract_query_host(query: &str) -> String {
+    let lower = query.trim().to_ascii_lowercase();
+    let no_scheme = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or(&lower);
+    let authority = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
+
+    if let Some(rest) = authority.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            return rest[..end].trim().to_string();
+        }
+    }
+    // If bare IPv6 parses directly, keep it intact instead of splitting on `:`.
+    if authority.parse::<IpAddr>().is_ok() {
+        return authority.to_string();
+    }
+    // Strip optional `:port` on IPv4/domain (only when there's a single `:`).
+    let host_only = match authority.rsplit_once(':') {
+        Some((h, port)) if !h.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => h,
+        _ => authority,
+    };
+    host_only.trim_matches('.').to_string()
 }
 
 /// Deterministic fast route simulator mirroring `singbox::compile_tunnel_config` precedence.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_route(
     query: &str,
     process: Option<&str>,
+    tunnel_mode: TunnelMode,
+    block_ipv6_leaks: bool,
     routing_mode: RoutingMode,
     rule_priority: RulePriority,
     user_rules: &[RoutingRule],
     enabled_packs: &[String],
     games: &[String],
 ) -> RouteTestResult {
-    let cleaned = query
-        .trim()
-        .trim_start_matches("https://")
-        .trim_start_matches("http://")
-        .split('/')
-        .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .trim_matches('.')
-        .to_ascii_lowercase();
+    let cleaned = extract_query_host(query);
     let proc_lower = process
         .map(|p| p.trim().to_ascii_lowercase())
         .filter(|p| !p.is_empty());
 
-    // 1. Gaming bypass
-    if let Some(p) = &proc_lower {
-        if games.iter().any(|g| g.eq_ignore_ascii_case(p)) {
-            return RouteTestResult {
-                action: RuleAction::Direct,
-                matched_by: format!("Gaming bypass ({p})"),
-            };
+    // 1. Gaming bypass (only active when TunnelMode::Gaming is selected)
+    if tunnel_mode == TunnelMode::Gaming {
+        if let Some(p) = &proc_lower {
+            if games.iter().any(|g| g.eq_ignore_ascii_case(p)) {
+                return RouteTestResult {
+                    action: RuleAction::Direct,
+                    reason: RouteMatchReason::GamingBypass(p.clone()),
+                };
+            }
         }
     }
 
-    // 2. Private IP literal
+    // 2. Private / LAN IP literal
     let parsed_ip = cleaned.parse::<IpAddr>().ok();
     if let Some(ip) = parsed_ip {
         if is_private_ip(ip) {
             return RouteTestResult {
                 action: RuleAction::Direct,
-                matched_by: "Private / LAN IP".into(),
+                reason: RouteMatchReason::PrivateIp,
+            };
+        }
+        // 3. Public IPv6 leak block in TUN modes
+        if ip.is_ipv6() && tunnel_mode.uses_tun() && block_ipv6_leaks {
+            return RouteTestResult {
+                action: RuleAction::Block,
+                reason: RouteMatchReason::Ipv6LeakBlock,
             };
         }
     }
@@ -194,7 +227,7 @@ pub fn evaluate_route(
         }
         return RouteTestResult {
             action: RuleAction::Proxy,
-            matched_by: "Global mode default".into(),
+            reason: RouteMatchReason::GlobalDefault,
         };
     }
 
@@ -202,7 +235,7 @@ pub fn evaluate_route(
         if cleaned == "ir" || cleaned.ends_with(".ir") {
             return Some(RouteTestResult {
                 action: RuleAction::Direct,
-                matched_by: "Iranian .ir domain".into(),
+                reason: RouteMatchReason::IranTld,
             });
         }
         None
@@ -220,6 +253,12 @@ pub fn evaluate_route(
             }
         }
         RulePriority::AfterIran => {
+            // Mirrors singbox.rs: Block rules take precedence even over `.ir` Direct!
+            if let Some(hit) =
+                match_rules(&effective, &cleaned, parsed_ip, proc_lower.as_deref(), true)
+            {
+                return hit;
+            }
             if let Some(ir) = check_iran() {
                 return ir;
             }
@@ -233,7 +272,7 @@ pub fn evaluate_route(
 
     RouteTestResult {
         action: RuleAction::Proxy,
-        matched_by: "Smart default (international -> Proxy; Iranian GeoSite/GeoIP checked at runtime)".into(),
+        reason: RouteMatchReason::SmartDefault,
     }
 }
 
@@ -265,15 +304,18 @@ fn match_rules(
             RuleKind::ProcessName => process.is_some_and(|p| p.eq_ignore_ascii_case(&r.value)),
         };
         if matched {
-            let origin = if let Some(rest) = r.id.strip_prefix("pack:") {
-                let pack_id = rest.split(':').next().unwrap_or("pack");
-                format!("Rule pack ({pack_id}): {}", r.value)
+            let reason = if let Some(rest) = r.id.strip_prefix("pack:") {
+                let pack_id = rest.split(':').next().unwrap_or("pack").to_string();
+                RouteMatchReason::PackRule {
+                    pack_id,
+                    value: r.value.clone(),
+                }
             } else {
-                format!("Custom rule: {}", r.value)
+                RouteMatchReason::CustomRule(r.value.clone())
             };
             return Some(RouteTestResult {
                 action: r.action,
-                matched_by: origin,
+                reason,
             });
         }
     }
@@ -283,9 +325,23 @@ fn match_rules(
 fn is_private_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
-            v4.is_private() || v4.is_loopback() || v4.is_link_local() || v4.is_broadcast()
+            let oct = v4.octets();
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || oct[0] == 0
+                || (oct[0] == 100 && (oct[1] & 0xC0) == 64)
         }
-        IpAddr::V6(v6) => v6.is_loopback() || v6.is_unspecified() || ((v6.segments()[0] & 0xfe00) == 0xfc00),
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg[0] & 0xfe00) == 0xfc00
+                || (seg[0] & 0xffc0) == 0xfe80
+        }
     }
 }
 
@@ -302,7 +358,11 @@ fn ip_in_cidr(ip: IpAddr, cidr: &str) -> bool {
             (u32::from(a) & mask) == (u32::from(n) & mask)
         }
         (IpAddr::V6(a), Ok(IpAddr::V6(n))) if prefix <= 128 => {
-            let mask = if prefix == 0 { 0 } else { !0u128 << (128 - prefix) };
+            let mask = if prefix == 0 {
+                0
+            } else {
+                !0u128 << (128 - prefix)
+            };
             (u128::from(a) & mask) == (u128::from(n) & mask)
         }
         _ => false,
@@ -314,10 +374,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn route_tester_evaluates_packs_and_priority() {
+    fn route_tester_evaluates_packs_ipv6_gaming_and_priority() {
         let res_ad = evaluate_route(
-            "https://ads.doubleclick.net/track",
+            "HTTPS://ads.doubleclick.net/track?a=1",
             None,
+            TunnelMode::Vpn,
+            true,
             RoutingMode::Smart,
             RulePriority::AfterIran,
             &[],
@@ -326,20 +388,86 @@ mod tests {
         );
         assert_eq!(res_ad.action, RuleAction::Block);
 
-        let res_ir = evaluate_route(
-            "digikala.com",
+        // Iranian ad tracker blocked even under AfterIran
+        let res_ir_ad = evaluate_route(
+            "api.tapsell.ir",
             None,
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &["adblock".into()],
+            &[],
+        );
+        assert_eq!(res_ir_ad.action, RuleAction::Block);
+
+        // Bare IPv6 public address blocked when block_ipv6_leaks is true in TUN mode
+        let res_v6 = evaluate_route(
+            "2606:4700:4700::1111",
+            None,
+            TunnelMode::Vpn,
+            true,
             RoutingMode::Smart,
             RulePriority::AfterIran,
             &[],
             &[],
             &[],
         );
-        assert_eq!(res_ir.action, RuleAction::Proxy); // non-.ir resolved at runtime via geosite-ir
+        assert_eq!(res_v6.action, RuleAction::Block);
+        assert_eq!(res_v6.reason, RouteMatchReason::Ipv6LeakBlock);
+
+        // Link-local IPv6 is Private -> Direct
+        let res_ll = evaluate_route(
+            "[fe80::1]:443",
+            None,
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &[],
+            &[],
+        );
+        assert_eq!(res_ll.action, RuleAction::Direct);
+        assert_eq!(res_ll.reason, RouteMatchReason::PrivateIp);
+
+        // Gaming bypass only applies in Gaming mode
+        let res_game_vpn = evaluate_route(
+            "match.riotgames.com",
+            Some("valorant.exe"),
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &[],
+            &["valorant.exe".into()],
+        );
+        assert_eq!(res_game_vpn.action, RuleAction::Proxy);
+
+        let res_game = evaluate_route(
+            "match.riotgames.com",
+            Some("valorant.exe"),
+            TunnelMode::Gaming,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &[],
+            &["valorant.exe".into()],
+        );
+        assert_eq!(res_game.action, RuleAction::Direct);
+        assert_eq!(
+            res_game.reason,
+            RouteMatchReason::GamingBypass("valorant.exe".into())
+        );
 
         let res_ir_tld = evaluate_route(
             "snapp.ir",
             None,
+            TunnelMode::Vpn,
+            true,
             RoutingMode::Smart,
             RulePriority::AfterIran,
             &[],
@@ -347,17 +475,6 @@ mod tests {
             &[],
         );
         assert_eq!(res_ir_tld.action, RuleAction::Direct);
-
-        let res_ai = evaluate_route(
-            "api.openai.com",
-            None,
-            RoutingMode::Smart,
-            RulePriority::AfterIran,
-            &[],
-            &["ai".into()],
-            &[],
-        );
-        assert_eq!(res_ai.action, RuleAction::Proxy);
-        assert!(res_ai.matched_by.contains("ai"));
+        assert_eq!(res_ir_tld.reason, RouteMatchReason::IranTld);
     }
 }

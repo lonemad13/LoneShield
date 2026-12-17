@@ -17,6 +17,17 @@ pub fn persian_locale() -> Locale {
     fa.cut = "برش";
     fa.paste = "چسباندن";
     fa.select_all = "انتخاب همه";
+    fa.decrease = "کاهش";
+    fa.increase = "افزایش";
+    fa.clear = "پاک کردن";
+    fa.show_password = "نمایش رمز عبور";
+    fa.hide_password = "پنهان کردن رمز عبور";
+    fa.search = "جستجو…";
+    fa.no_results = "موردی یافت نشد";
+    fa.steps = "مراحل";
+    fa.step_done = "{step} (انجام شد)";
+    fa.step_failed = "{step} (خطا)";
+    fa.open_file = "باز کردن فایل";
     fa.week_starts_on_sunday = false;
     fa.twelve_hour_clock = false;
     fa
@@ -31,6 +42,8 @@ pub fn build_translations() -> Translations {
 
 pub fn install_translations(initial: Language) {
     build_translations().install();
+    // Explicitly activate the user's saved language instead of letting `install()` default to OS locale!
+    cpui::i18n::set_language(initial.tag());
     set_rtl_flag(initial.is_rtl());
 }
 
@@ -98,5 +111,16 @@ mod tests {
             Vec::<String>::new(),
             "EN/FA Fluent files must stay 100% synchronized"
         );
+    }
+
+    #[test]
+    fn install_translations_respects_persian_startup_language() {
+        install_translations(Language::Fa);
+        assert!(is_rtl());
+        assert_eq!(cpui::t!("nav-home").to_string(), "خانه");
+        // Restore EN for subsequent tests
+        install_translations(Language::En);
+        assert!(!is_rtl());
+        assert_eq!(cpui::t!("nav-home").to_string(), "Home");
     }
 }

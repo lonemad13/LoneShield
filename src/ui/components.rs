@@ -1,14 +1,14 @@
 //! Reusable LoneShield v2.0 Bento components & custom vector Canvas widgets
 //! (Interactive Power Shield Orb, Dual-Series Speed Sparkline, Signal Strength Bars,
-//! Traffic Split Donut Ring, QR Canvas, and RTL-aware Bento cards).
+//! Traffic Split Donut Ring, QR Canvas, and RTL-aware Bento cards/fields/dialogs).
 
 use crate::core::ConnectionState;
 use crate::state::{DayTraffic, RuleAction};
 use crate::ui::locale::{format_bytes, is_rtl};
 use crate::ui::theme;
 use cpui::{
-    t, Color, ColorStop, CursorIcon, FillRule, Font, GradientShape, IconName, LineCap, Path, Rect,
-    Response, Sizing, StrokeStyle, Ui,
+    accesskit, t, Align, Color, ColorStop, CursorIcon, FillRule, Font, GradientShape, IconName,
+    Key, LineCap, Path, Rect, Response, Sizing, StrokeStyle, Ui,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -17,8 +17,8 @@ pub fn page_container(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     ui.scroll().fill().children(|ui| {
         ui.column()
             .w_fill()
-            .px(26)
-            .py(20)
+            .px(24)
+            .py(18)
             .gap(16)
             .items_stretch()
             .children(body);
@@ -40,7 +40,7 @@ pub fn page_banner(
         .w_fill()
         .items_center()
         .justify_between()
-        .gap(16)
+        .gap(14)
         .children(|ui| {
             let draw_titles = |ui: &mut Ui<'_>| {
                 let col = ui.column().w_fill().gap(3);
@@ -48,7 +48,10 @@ pub fn page_banner(
                 col.children(|ui| {
                     ui.title(&title).font_bold();
                     if !subtitle.is_empty() {
-                        ui.text(&subtitle).text_sm().muted();
+                        let txt = ui.text(&subtitle).text_sm().muted();
+                        if rtl {
+                            txt.text_align(Align::End);
+                        }
                     }
                 });
             };
@@ -93,6 +96,87 @@ pub fn inset(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
         .children(body);
 }
 
+/// RTL-aware labeled form field (right-aligned label in Persian, left-aligned in English).
+pub fn rtl_field(
+    ui: &mut Ui<'_>,
+    label: impl std::fmt::Display,
+    control: impl FnOnce(&mut Ui<'_>),
+) {
+    let label = label.to_string();
+    let rtl = is_rtl();
+    ui.column().w_fill().gap(5).items_stretch().children(|ui| {
+        if rtl {
+            ui.text(&label)
+                .text_sm()
+                .font_medium()
+                .text_align(Align::End);
+        } else {
+            ui.text(&label).text_sm().font_medium();
+        }
+        control(ui);
+    });
+}
+
+/// RTL-aware dialog footer action row (bottom-left in RTL, bottom-right in LTR).
+pub fn rtl_dialog_actions(ui: &mut Ui<'_>, actions: impl FnOnce(&mut Ui<'_>)) {
+    let row = ui.row().w_fill().gap(8).items_center();
+    let row = if is_rtl() {
+        row.justify_start()
+    } else {
+        row.justify_end()
+    };
+    row.children(actions);
+}
+
+/// Reusable warning banner prompting user to reconnect when live tunnel settings/rules diverged.
+pub fn reconnect_banner(
+    ui: &mut Ui<'_>,
+    message: impl std::fmt::Display,
+    busy: bool,
+    on_reconnect: impl FnOnce(),
+) {
+    let msg = message.to_string();
+    let rtl = is_rtl();
+    let mut clicked = false;
+    card(ui, |ui| {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .gap(12)
+            .children(|ui| {
+                let draw_alert = |ui: &mut Ui<'_>| {
+                    ui.row().w_fill().children(|ui| {
+                        ui.alert(&msg).warning();
+                    });
+                };
+                let mut draw_btn = |ui: &mut Ui<'_>| {
+                    if ui
+                        .button(t!("action-reconnect"))
+                        .icon(IconName::Refresh)
+                        .primary()
+                        .small()
+                        .loading(busy)
+                        .disabled(busy)
+                        .clicked()
+                    {
+                        clicked = true;
+                    }
+                };
+                if rtl {
+                    draw_btn(ui);
+                    draw_alert(ui);
+                } else {
+                    draw_alert(ui);
+                    draw_btn(ui);
+                }
+            });
+    });
+    if clicked {
+        on_reconnect();
+    }
+}
+
 /// RTL-aware card header row with title, optional subtitle, and trailing widget(s).
 pub fn card_header(
     ui: &mut Ui<'_>,
@@ -114,7 +198,10 @@ pub fn card_header(
                 col.children(|ui| {
                     ui.heading(&title).font_semibold();
                     if let Some(sub) = &subtitle {
-                        ui.text(sub).text_sm().muted();
+                        let txt = ui.text(sub).text_sm().muted();
+                        if rtl {
+                            txt.text_align(Align::End);
+                        }
                     }
                 });
             };
@@ -141,15 +228,23 @@ pub fn setting_row(
         .w_fill()
         .items_center()
         .justify_between()
-        .gap(16)
+        .gap(14)
         .children(|ui| {
             let draw_text = |ui: &mut Ui<'_>| {
                 let col = ui.column().w_fill().gap(2);
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
-                    ui.text(&label).font_medium();
+                    if rtl {
+                        ui.text(&label).font_medium().text_align(Align::End);
+                    } else {
+                        ui.text(&label).font_medium();
+                    }
                     if let Some(d) = &description {
-                        ui.text(d).text_sm().muted();
+                        if rtl {
+                            ui.text(d).text_sm().muted().text_align(Align::End);
+                        } else {
+                            ui.text(d).text_sm().muted();
+                        }
                     }
                 });
             };
@@ -196,9 +291,10 @@ pub fn mini_kpi(
             }
         });
         ui.text(&value)
-            .text_size(16)
+            .text_size(15)
             .font_bold()
-            .tabular_nums(true);
+            .tabular_nums(true)
+            .truncate();
     });
 }
 
@@ -242,23 +338,51 @@ pub fn action_label(action: RuleAction) -> String {
     }
 }
 
-/// Color-coded pill badge.
+/// Color-coded pill badge with intrinsic content width (never stretches full-width in cards).
 pub fn pill(ui: &mut Ui<'_>, text: impl Into<String>, color: Color) {
-    let text = text.into();
-    ui.row()
-        .px(9)
-        .py(3)
-        .bg(color.alpha(0.14))
-        .border(1, color.alpha(0.40))
-        .rounded(999)
-        .items_center()
-        .children(|ui| {
-            ui.text(&text).text_sm().font_medium().text_color(color);
-        });
+    pill_inner(ui, text.into(), color, None);
 }
 
-/// Interactive centerpiece **Power Shield Orb** (176×176 tactile radial glow + orbital rings + shield/power emblem).
-/// Clicking directly connects or disconnects the tunnel!
+/// Color-coded pill badge with hover tooltip (useful for truncated error messages).
+pub fn pill_with_tooltip(
+    ui: &mut Ui<'_>,
+    text: impl Into<String>,
+    color: Color,
+    tooltip: impl Into<String>,
+) {
+    pill_inner(ui, text.into(), color, Some(tooltip.into()));
+}
+
+fn pill_inner(ui: &mut Ui<'_>, text: String, color: Color, tooltip: Option<String>) {
+    let dark = theme::is_dark();
+    let row = ui
+        .row()
+        .px(9)
+        .py(3)
+        .bg(color.alpha(if dark { 0.16 } else { 0.11 }))
+        .border(1, color.alpha(if dark { 0.42 } else { 0.36 }))
+        .rounded(999)
+        .items_center();
+    let row = if is_rtl() {
+        row.self_end()
+    } else {
+        row.self_start()
+    };
+    row.children(|ui| {
+        if let Some(tip) = tooltip {
+            ui.text(&text)
+                .text_sm()
+                .font_medium()
+                .text_color(color)
+                .tooltip(tip);
+        } else {
+            ui.text(&text).text_sm().font_medium().text_color(color);
+        }
+    });
+}
+
+/// Interactive centerpiece **Power Shield Orb** (168×168 tactile radial glow + orbital rings + emblem).
+/// Accessible as a keyboard-operable ARIA Button (`Space` / `Enter` when interactive).
 pub fn power_shield_orb(
     ui: &mut Ui<'_>,
     state: ConnectionState,
@@ -273,96 +397,120 @@ pub fn power_shield_orb(
         state,
         ConnectionState::Starting | ConnectionState::Stopping | ConnectionState::Reconnecting
     );
-    let orb_size = 176.0;
+    let orb_size = 168.0;
 
-    let response = ui
+    let mut canvas = ui
         .canvas(orb_size, orb_size)
-        .focusable()
         .rounded(999)
-        .aria_label(aria_label)
-        .paint(move |p| {
-            let (w, h) = p.size();
-            let cx = w * 0.5;
-            let cy = h * 0.5;
-            let hovered = can_interact && p.response().hovered();
-            let pressed = can_interact && p.response().pressed();
+        .aria_role(accesskit::Role::Button)
+        .aria_label(aria_label);
+    if can_interact {
+        canvas = canvas.focusable().keys(&[Key::Space, Key::Enter]);
+    }
 
-            // 1. Soft radial aura glow
-            let aura_alpha = if connected {
-                if hovered { 0.34 } else { 0.25 }
-            } else if hovered {
-                0.28
+    let response = canvas.paint(move |p| {
+        let (w, h) = p.size();
+        let cx = w * 0.5;
+        let cy = h * 0.5;
+        let hovered = can_interact && p.response().hovered();
+        let pressed = can_interact && p.response().pressed();
+        let focused = can_interact && p.response().focused();
+
+        // 1. Soft radial aura glow
+        let aura_alpha = if connected {
+            if hovered { 0.34 } else { 0.25 }
+        } else if hovered {
+            0.28
+        } else {
+            0.18
+        };
+        p.fill_gradient(
+            Rect::new(0.0, 0.0, w, h),
+            w * 0.5,
+            GradientShape::Radial,
+            &[
+                ColorStop::new(accent.alpha(aura_alpha), 0.0),
+                ColorStop::new(accent.alpha(aura_alpha * 0.45), 0.55),
+                ColorStop::new(accent.alpha(0.0), 1.0),
+            ],
+        );
+
+        // 2. Subtle outer orbital rings (plus crisp keyboard focus ring)
+        p.circle(
+            (cx, cy),
+            w * 0.44,
+            if focused { 2.2 } else { 1.2 },
+            accent.alpha(if focused {
+                0.85
+            } else if connected {
+                0.38
             } else {
-                0.18
-            };
-            p.fill_gradient(
-                Rect::new(0.0, 0.0, w, h),
-                w * 0.5,
-                GradientShape::Radial,
-                &[
-                    ColorStop::new(accent.alpha(aura_alpha), 0.0),
-                    ColorStop::new(accent.alpha(aura_alpha * 0.45), 0.55),
-                    ColorStop::new(accent.alpha(0.0), 1.0),
-                ],
-            );
+                0.22
+            }),
+        );
+        p.circle(
+            (cx, cy),
+            w * 0.37,
+            if hovered { 2.0 } else { 1.4 },
+            accent.alpha(if hovered { 0.72 } else { 0.42 }),
+        );
 
-            // 2. Subtle outer orbital rings
-            p.circle((cx, cy), w * 0.44, 1.2, accent.alpha(if connected { 0.38 } else { 0.22 }));
-            p.circle(
-                (cx, cy),
-                w * 0.37,
-                if hovered { 2.0 } else { 1.4 },
-                accent.alpha(if hovered { 0.72 } else { 0.42 }),
-            );
+        // 3. Tactile core disc with smooth diagonal gradient
+        let disc_r = if pressed {
+            w * 0.295
+        } else if hovered {
+            w * 0.315
+        } else {
+            w * 0.305
+        };
+        let disc_rect = Rect::new(cx - disc_r, cy - disc_r, disc_r * 2.0, disc_r * 2.0);
+        let (top_col, bot_col) = if connected {
+            (Color::hex(0x10B981), Color::hex(0x047857))
+        } else if busy {
+            (Color::hex(0xFBBF24), Color::hex(0xD97706))
+        } else if state == ConnectionState::Error {
+            (Color::hex(0xF43F5E), Color::hex(0xBE123C))
+        } else if !can_interact {
+            (pal.surface_elevated, pal.surface)
+        } else {
+            (Color::hex(0xA855F7), Color::hex(0x6D00C7))
+        };
+        p.fill_gradient(
+            disc_rect,
+            disc_r,
+            GradientShape::Linear(145.0),
+            &[ColorStop::new(top_col, 0.0), ColorStop::new(bot_col, 1.0)],
+        );
 
-            // 3. Tactile core disc with smooth diagonal gradient
-            let disc_r = if pressed { w * 0.295 } else if hovered { w * 0.315 } else { w * 0.305 };
-            let disc_rect = Rect::new(cx - disc_r, cy - disc_r, disc_r * 2.0, disc_r * 2.0);
-            let (top_col, bot_col) = if connected {
-                (Color::hex(0x34D399), Color::hex(0x059669))
-            } else if busy {
-                (Color::hex(0xFBBF24), Color::hex(0xD97706))
-            } else if state == ConnectionState::Error {
-                (Color::hex(0xFB7185), Color::hex(0xE11D48))
-            } else if !can_interact {
-                (pal.surface_elevated, pal.surface)
+        // Crisp specular rim on core disc
+        p.circle(
+            (cx, cy),
+            disc_r,
+            1.5,
+            if can_interact {
+                Color::hex(0xFFFFFF).alpha(if dark { 0.26 } else { 0.48 })
             } else {
-                (Color::hex(0xA855F7), Color::hex(0x6D00C7))
-            };
-            p.fill_gradient(
-                disc_rect,
-                disc_r,
-                GradientShape::Linear(145.0),
-                &[ColorStop::new(top_col, 0.0), ColorStop::new(bot_col, 1.0)],
-            );
+                pal.border_strong
+            },
+        );
 
-            // Crisp specular rim on core disc
-            p.circle(
-                (cx, cy),
-                disc_r,
-                1.5,
-                if can_interact {
-                    Color::hex(0xFFFFFF).alpha(if dark { 0.26 } else { 0.48 })
-                } else {
-                    pal.border_strong
-                },
-            );
-
-            // 4. Center vector icon
-            let icon_sz = 40.0;
-            let icon_rect = Rect::new(cx - icon_sz * 0.5, cy - icon_sz * 0.5, icon_sz, icon_sz);
-            let icon_name = if connected {
-                IconName::ShieldCheck
-            } else {
-                IconName::Power
-            };
-            let icon_col = if can_interact || connected || busy || state == ConnectionState::Error {
-                Color::hex(0xFFFFFF)
-            } else {
-                pal.text_faint
-            };
-            p.icon(icon_name, icon_rect, icon_col);
-        });
+        // 4. Center vector icon (high-contrast dark ink on amber busy disc; white on violet/emerald/crimson)
+        let icon_sz = 38.0;
+        let icon_rect = Rect::new(cx - icon_sz * 0.5, cy - icon_sz * 0.5, icon_sz, icon_sz);
+        let icon_name = if connected {
+            IconName::ShieldCheck
+        } else {
+            IconName::Power
+        };
+        let icon_col = if busy {
+            Color::hex(0x18102E)
+        } else if can_interact || connected || state == ConnectionState::Error {
+            Color::hex(0xFFFFFF)
+        } else {
+            pal.text_faint
+        };
+        p.icon(icon_name, icon_rect, icon_col);
+    });
 
     if can_interact && response.hovered() {
         ui.set_cursor(CursorIcon::Pointer);
@@ -382,7 +530,6 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
         let pad_bot = 6.0;
         let usable_h = (h - pad_top - pad_bot).max(12.0);
 
-        // Subtle chart container + 3 horizontal guide lines
         p.rounded(Rect::new(0.0, 0.0, w, h), 10.0, pal.surface_elevated);
         for i in 1..=3 {
             let gy = pad_top + usable_h * (i as f32 / 4.0);
@@ -395,12 +542,11 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
             .copied()
             .max()
             .unwrap_or(0)
-            .max(1024); // at least 1 KB/s scale so idle stays flat at bottom
+            .max(1024);
 
         let n = down_vec.len().max(2);
         let step_x = (w - 16.0) / (n - 1) as f32;
 
-        // Draw Download filled gradient area + crisp violet stroke
         if down_vec.len() >= 2 {
             let mut area = Path::default();
             let mut stroke = Path::default();
@@ -438,7 +584,6 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
             );
         }
 
-        // Draw Upload crisp emerald line
         if up_vec.len() >= 2 {
             let mut stroke = Path::default();
             for (i, &v) in up_vec.iter().enumerate() {
@@ -509,7 +654,6 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
         let radius = w * 0.38;
         let stroke = StrokeStyle::new(8.5).cap(LineCap::Round);
 
-        // Background track (Direct color when active, muted when 0)
         p.circle(
             center,
             radius,
@@ -521,7 +665,6 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
             },
         );
 
-        // Proxy arc overlay
         if total > 0 && proxy_frac > 0.01 {
             let start = -FRAC_PI_2;
             let end = start + TAU * proxy_frac.min(0.999);
@@ -530,7 +673,6 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
             p.stroke_path(&arc, stroke, pal.route_proxy);
         }
 
-        // Center percentage text
         let label = if total > 0 {
             format!("{proxy_pct}%")
         } else {

@@ -16,7 +16,7 @@ pub struct ImportReport {
 /// Auto-detects the input format (V2Ray/Xray JSON, Clash/Mihomo YAML, URI list, or Base64 body)
 /// and returns all parsed & validated `ServerNode` entries along with per-item parse diagnostics.
 pub fn parse_import_text(raw: &str, subscription_id: Option<String>) -> ImportReport {
-    let trimmed = raw.trim();
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return ImportReport::default();
     }
@@ -50,7 +50,7 @@ pub fn parse_import_text(raw: &str, subscription_id: Option<String>) -> ImportRe
 
     // 4. Base64-encoded subscription (may contain URIs, Clash YAML, or V2Ray JSON)
     if let Some(decoded) = uri::decode_base64_string(trimmed) {
-        let dec = decoded.trim();
+        let dec = decoded.trim_start_matches('\u{feff}').trim();
         if dec.starts_with('{') || dec.starts_with('[') {
             if let Some(out) = v2ray::parse_v2ray_json(dec, subscription_id.clone()) {
                 return ImportReport {

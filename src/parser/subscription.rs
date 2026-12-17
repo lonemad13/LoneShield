@@ -206,6 +206,13 @@ pub fn merge_subscription_servers(
         keep_active_until_disconnect && active_id.as_deref() == Some(s.id.as_str())
     });
 
+    // Clear any reappearing preserved IDs out of `removed_server_ids` so they won't be deleted on disconnect!
+    if !preserved_ids.is_empty() {
+        state
+            .removed_server_ids
+            .retain(|id| !preserved_ids.contains(id));
+    }
+
     if keep_active_until_disconnect {
         if let Some(aid) = &active_id {
             if !state.removed_server_ids.contains(aid) {
@@ -222,7 +229,8 @@ pub fn merge_subscription_servers(
             .servers
             .iter()
             .find(|s| s.subscription_id.as_deref() == Some(sub_id))
-            .map(|s| s.id.clone());
+            .map(|s| s.id.clone())
+            .or_else(|| state.servers.first().map(|s| s.id.clone()));
     }
 
     if let Some(sub) = state.subscriptions.iter_mut().find(|s| s.id == sub_id) {

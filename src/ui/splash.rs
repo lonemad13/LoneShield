@@ -1,8 +1,9 @@
 //! Branded LoneShield v2.0 startup and update splash view.
 
+use crate::ui::locale::is_rtl;
 use crate::ui::theme;
 use crate::win::updater::{DownloadProgress, UpdateInfo};
-use cpui::{t, Bitmap, Ui};
+use cpui::{t, Align, Bitmap, Ui};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +33,7 @@ pub fn render_splash(
 ) -> SplashAction {
     let mut action = SplashAction::None;
     let pal = theme::palette();
+    let rtl = is_rtl();
 
     if let SplashState::Checking { started } = state {
         if started.elapsed() >= Duration::from_secs(5) {
@@ -74,20 +76,42 @@ pub fn render_splash(
                         }
                         SplashState::Offer(info) => {
                             ui.heading(t!("splash-update-title", version = info.latest.as_str()))
-                                .font_semibold();
+                                .font_semibold()
+                                .text_align(Align::Center);
                             if !info.notes.trim().is_empty() {
                                 ui.scroll().w_fill().h(120).children(|ui| {
                                     ui.text(&info.notes).text_sm().muted();
                                 });
                             }
+                            let mut skip_clicked = false;
+                            let mut install_clicked = false;
+                            let can_install = info.installer_url.is_some();
                             ui.row().gap(10).items_center().children(|ui| {
-                                if ui.button(t!("splash-skip")).outline().clicked() {
-                                    action = SplashAction::Skip;
-                                }
-                                if ui.button(t!("splash-install-now")).primary().clicked() {
-                                    action = SplashAction::Install(info.clone());
+                                if rtl {
+                                    if can_install
+                                        && ui.button(t!("splash-install-now")).primary().clicked()
+                                    {
+                                        install_clicked = true;
+                                    }
+                                    if ui.button(t!("splash-skip")).outline().clicked() {
+                                        skip_clicked = true;
+                                    }
+                                } else {
+                                    if ui.button(t!("splash-skip")).outline().clicked() {
+                                        skip_clicked = true;
+                                    }
+                                    if can_install
+                                        && ui.button(t!("splash-install-now")).primary().clicked()
+                                    {
+                                        install_clicked = true;
+                                    }
                                 }
                             });
+                            if install_clicked {
+                                action = SplashAction::Install(info.clone());
+                            } else if skip_clicked {
+                                action = SplashAction::Skip;
+                            }
                         }
                         SplashState::Installing { info, progress } => {
                             ui.text(t!("splash-downloading")).font_medium();

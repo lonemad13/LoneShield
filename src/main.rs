@@ -8,10 +8,24 @@ mod state;
 mod ui;
 mod win;
 
-use cpui_desktop::{Acquired, SingleInstance};
+use cpui_desktop::{Acquired, Error as DesktopError, SingleInstance};
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+
+    // Standalone cleanup CLI hook invoked by NSIS installer/uninstaller before stopping or removing files.
+    if args.iter().any(|a| a == "--cleanup-network") {
+        if let Ok(paths) = state::AppPaths::resolve() {
+            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                rt.block_on(core::cleanup_network_standalone(&paths));
+            }
+        }
+        return;
+    }
+
     let start_hidden = args.iter().any(|a| a == "--minimized");
     let screenshots_dir = args
         .iter()
@@ -19,6 +33,7 @@ fn main() {
         .and_then(|i| args.get(i + 1))
         .map(std::path::PathBuf::from);
     let demo_mode = args.iter().any(|a| a == "--demo");
+    let narrow_mode = args.iter().any(|a| a == "--narrow");
 
     // Isolate single-instance pipe name when LONESHIELD_DATA_DIR is set for dev builds.
     let instance_id = match std::env::var("LONESHIELD_DATA_DIR") {
@@ -36,6 +51,11 @@ fn main() {
         match SingleInstance::acquire(&instance_id) {
             Ok(Acquired::Held(inst)) => Some(inst),
             Ok(Acquired::Forwarded) => return,
+            Err(DesktopError::Unreachable) => {
+                // Another instance (commonly elevated) already owns the lock — do not launch a duplicate!
+                eprintln!("LoneShield is already running.");
+                return;
+            }
             Err(e) => {
                 eprintln!("LoneShield: single-instance check skipped ({e})");
                 None
@@ -66,7 +86,7 @@ fn main() {
         };
         ui::locale::install_translations(state::Language::En);
         let app = ui::LoneShieldApp::new(ctrl, rt, None, true, None);
-        if let Err(e) = ui::render_screenshots(app, &dir, demo_mode) {
+        if let Err(e) = ui::render_screenshots(app, &dir, demo_mode, narrow_mode) {
             eprintln!("LoneShield: screenshot render failed: {e}");
         }
         let _ = std::fs::remove_dir_all(&temp_data);
@@ -81,13 +101,12 @@ fn main() {
         }
     };
 
-    let initial_lang = ctrl
-        .data
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .settings
-        .language;
+    let (initial_lang, initial_dark) = {
+        let g = ctrl.data.lock().unwrap_or_else(|e| e.into_inner());
+        (g.settings.language, g.settings.dark_mode)
+    };
     ui::locale::install_translations(initial_lang);
+    ui::theme::set_dark_flag(initial_dark);
 
     {
         let _guard = rt.enter();
@@ -95,7 +114,7 @@ fn main() {
     }
 
     let app = ui::LoneShieldApp::new(ctrl, rt, instance, start_hidden, warning);
-    if let Err(e) = cpui::run_in_background(ui::shared_options(), app) {
+    if let Err(e) = cpui::run_in_background(ui::shared_options(initial_dark), app) {
         eprintln!("LoneShield: fatal UI error: {e:?}");
     }
 }

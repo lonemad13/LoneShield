@@ -1,6 +1,7 @@
 //! Clash / Mihomo YAML `proxies:` importer supporting VLESS, VMess, Trojan, Shadowsocks,
 //! Hysteria2, TUIC, and WireGuard entries.
 
+use crate::core::singbox::normalize_wg_cidr;
 use crate::parser::uri::split_ws_early_data;
 use crate::state::{
     new_id, now_ms, ProtocolConfig, RealityConfig, ServerNode, TlsConfig, TransportConfig,
@@ -27,21 +28,61 @@ pub fn parse_clash_yaml(text: &str, subscription_id: Option<String>) -> Option<C
     Some(ClashParseOutput { nodes, errors })
 }
 
+/// Coerces YAML scalars (String, Number, Bool) to trimmed non-empty strings so unquoted
+/// numeric `short-id`, passwords, or host fields parse cleanly.
 fn s(v: &Value, key: &str) -> Option<String> {
-    v.get(key)
-        .and_then(|x| x.as_str())
-        .map(|x| x.trim().to_string())
-        .filter(|x| !x.is_empty())
+    let val = v.get(key)?;
+    let out = match val {
+        Value::String(st) => st.trim().to_string(),
+        Value::Number(n) => n.to_string(),
+        Value::Bool(b) => b.to_string(),
+        _ => return None,
+    };
+    (!out.is_empty()).then_some(out)
 }
 
 fn b(v: &Value, key: &str) -> bool {
-    v.get(key).and_then(|x| x.as_bool()).unwrap_or(false)
+    match v.get(key) {
+        Some(Value::Bool(flag)) => *flag,
+        Some(Value::String(st)) => {
+            matches!(st.trim().to_ascii_lowercase().as_str(), "true" | "1" | "yes")
+        }
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0) != 0,
+        _ => false,
+    }
 }
 
 fn u16_field(v: &Value, key: &str) -> Option<u16> {
-    v.get(key)
-        .and_then(|x| x.as_u64())
-        .and_then(|n| u16::try_from(n).ok())
+    match v.get(key)? {
+        Value::Number(n) => n.as_u64().and_then(|x| u16::try_from(x).ok()),
+        Value::String(st) => st.trim().parse::<u16>().ok(),
+        _ => None,
+    }
+}
+
+/// Parses Clash Hysteria2 bandwidth fields accepting `100`, `"100"`, `"100 Mbps"`, `"1 Gbps"`.
+fn parse_mbps_field(v: &Value, key: &str) -> Option<u32> {
+    match v.get(key)? {
+        Value::Number(n) => n.as_u64().and_then(|x| u32::try_from(x).ok()).filter(|&x| x > 0),
+        Value::String(st) => {
+            let lower = st.trim().to_ascii_lowercase();
+            let digits: String = lower
+                .chars()
+                .take_while(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let num: f64 = digits.parse().ok()?;
+            let mult = if lower.contains("gbps") || lower.ends_with('g') {
+                1000.0
+            } else if lower.contains("kbps") || lower.ends_with('k') {
+                0.001
+            } else {
+                1.0
+            };
+            let mbps = (num * mult).round() as u32;
+            (mbps > 0).then_some(mbps)
+        }
+        _ => None,
+    }
 }
 
 fn str_list(v: &Value, key: &str) -> Vec<String> {
@@ -49,8 +90,12 @@ fn str_list(v: &Value, key: &str) -> Vec<String> {
         .and_then(|x| x.as_sequence())
         .map(|seq| {
             seq.iter()
-                .filter_map(|i| i.as_str().map(|s| s.trim().to_string()))
-                .filter(|s| !s.is_empty())
+                .filter_map(|i| match i {
+                    Value::String(st) => Some(st.trim().to_string()),
+                    Value::Number(n) => Some(n.to_string()),
+                    _ => None,
+                })
+                .filter(|st| !st.is_empty())
                 .collect()
         })
         .unwrap_or_default()
@@ -68,6 +113,12 @@ fn parse_clash_transport(v: &Value) -> Result<TransportConfig, String> {
             let host = opts
                 .and_then(|o| o.get("headers"))
                 .and_then(|h| s(h, "Host").or_else(|| s(h, "host")));
+            if opts.is_some_and(|o| b(o, "v2ray-http-upgrade")) {
+                return Ok(TransportConfig::HttpUpgrade {
+                    path: raw_path,
+                    host,
+                });
+            }
             let (path, mut max_early_data, mut early_data_header_name) =
                 split_ws_early_data(raw_path);
             if max_early_data.is_none() {
@@ -94,9 +145,20 @@ fn parse_clash_transport(v: &Value) -> Result<TransportConfig, String> {
         }
         "h2" | "http" => {
             let opts = v.get("h2-opts").or_else(|| v.get("http-opts"));
-            let path = opts.and_then(|o| s(o, "path"));
+            let path = opts.and_then(|o| {
+                s(o, "path").or_else(|| str_list(o, "path").into_iter().next())
+            });
             let host = opts.and_then(|o| {
-                s(o, "host").or_else(|| str_list(o, "host").into_iter().next())
+                s(o, "host")
+                    .or_else(|| str_list(o, "host").into_iter().next())
+                    .or_else(|| {
+                        o.get("headers").and_then(|h| {
+                            s(h, "Host")
+                                .or_else(|| s(h, "host"))
+                                .or_else(|| str_list(h, "Host").into_iter().next())
+                                .or_else(|| str_list(h, "host").into_iter().next())
+                        })
+                    })
             });
             Ok(TransportConfig::Http { path, host })
         }
@@ -172,22 +234,27 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
             parse_clash_transport(v)?,
             parse_clash_tls(v, true),
         ),
-        "ss" | "shadowsocks" => (
-            ProtocolConfig::Shadowsocks {
-                method: s(v, "cipher").ok_or_else(|| "missing cipher".to_string())?,
-                password: s(v, "password").ok_or_else(|| "missing password".to_string())?,
-                udp_over_tcp: b(v, "udp-over-tcp"),
-            },
-            TransportConfig::Tcp,
-            TlsConfig::default(),
-        ),
+        "ss" | "shadowsocks" => {
+            if s(v, "plugin").is_some() {
+                return Err("Shadowsocks SIP003 plugins are not supported".into());
+            }
+            (
+                ProtocolConfig::Shadowsocks {
+                    method: s(v, "cipher").ok_or_else(|| "missing cipher".to_string())?,
+                    password: s(v, "password").ok_or_else(|| "missing password".to_string())?,
+                    udp_over_tcp: b(v, "udp-over-tcp"),
+                },
+                TransportConfig::Tcp,
+                TlsConfig::default(),
+            )
+        }
         "hysteria2" => (
             ProtocolConfig::Hysteria2 {
                 password: s(v, "password").ok_or_else(|| "missing password".to_string())?,
-                obfs_type: s(v, "obfs"),
+                obfs_type: s(v, "obfs").filter(|o| !o.eq_ignore_ascii_case("none")),
                 obfs_password: s(v, "obfs-password"),
-                up_mbps: v.get("up").and_then(|x| x.as_u64()).map(|n| n as u32),
-                down_mbps: v.get("down").and_then(|x| x.as_u64()).map(|n| n as u32),
+                up_mbps: parse_mbps_field(v, "up"),
+                down_mbps: parse_mbps_field(v, "down"),
             },
             TransportConfig::Tcp,
             parse_clash_tls(v, true),
@@ -205,29 +272,34 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
         "wireguard" => {
             let mut addrs = Vec::new();
             if let Some(ip4) = s(v, "ip") {
-                addrs.push(if ip4.contains('/') {
-                    ip4
-                } else {
-                    format!("{ip4}/32")
-                });
+                addrs.push(normalize_wg_cidr(&ip4)?);
             }
             if let Some(ip6) = s(v, "ipv6") {
-                addrs.push(if ip6.contains('/') {
-                    ip6
-                } else {
-                    format!("{ip6}/128")
-                });
+                addrs.push(normalize_wg_cidr(&ip6)?);
             }
             if addrs.is_empty() {
                 addrs.push("172.16.0.2/32".into());
             }
-            let reserved = v.get("reserved").and_then(|r| {
-                r.as_sequence().map(|seq| {
-                    seq.iter()
-                        .filter_map(|x| x.as_u64().map(|n| n as u8))
-                        .collect::<Vec<_>>()
-                })
-            });
+            let reserved = match v.get("reserved") {
+                Some(r) => {
+                    let seq = r
+                        .as_sequence()
+                        .ok_or_else(|| "WireGuard reserved must be a 3-byte array".to_string())?;
+                    if seq.len() != 3 {
+                        return Err("WireGuard reserved must contain exactly 3 bytes".into());
+                    }
+                    let mut out = Vec::with_capacity(3);
+                    for item in seq {
+                        let byte = item
+                            .as_u64()
+                            .and_then(|n| u8::try_from(n).ok())
+                            .ok_or_else(|| "WireGuard reserved byte out of range (0..=255)".to_string())?;
+                        out.push(byte);
+                    }
+                    Some(out)
+                }
+                None => None,
+            };
             (
                 ProtocolConfig::WireGuard {
                     private_key: s(v, "private-key")
@@ -266,15 +338,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_clash_yaml_multi_protocol() {
+    fn parses_clash_yaml_multi_protocol_and_numeric_scalars() {
         let yaml = r#"
 proxies:
   - name: "DE Hysteria2"
     type: hysteria2
     server: de.example.com
-    port: 443
+    port: "443"
     password: secret-password
     sni: de.example.com
+    up: "30 Mbps"
+    down: "100 Mbps"
+    obfs: none
   - name: "NL VLESS Reality"
     type: vless
     server: nl.example.com
@@ -284,13 +359,49 @@ proxies:
     servername: www.cloudflare.com
     reality-opts:
       public-key: pubkey123
-      short-id: 1a2b
+      short-id: 12345678
+  - name: "WS Upgrade"
+    type: trojan
+    server: tr.example.com
+    port: 443
+    password: 987654
+    network: ws
+    ws-opts:
+      path: /up
+      v2ray-http-upgrade: true
+      headers:
+        Host: cdn.example.com
 "#;
         let out = parse_clash_yaml(yaml, Some("sub-clash".into())).unwrap();
-        assert!(out.errors.is_empty());
-        assert_eq!(out.nodes.len(), 2);
+        assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
+        assert_eq!(out.nodes.len(), 3);
         assert_eq!(out.nodes[0].subscription_id.as_deref(), Some("sub-clash"));
-        assert_eq!(out.nodes[0].protocol.protocol_slug(), "hysteria2");
-        assert_eq!(out.nodes[1].protocol.protocol_slug(), "vless");
+        match &out.nodes[0].protocol {
+            ProtocolConfig::Hysteria2 {
+                obfs_type,
+                up_mbps,
+                down_mbps,
+                ..
+            } => {
+                assert!(obfs_type.is_none());
+                assert_eq!(*up_mbps, Some(30));
+                assert_eq!(*down_mbps, Some(100));
+            }
+            _ => panic!("expected hy2"),
+        }
+        assert_eq!(
+            out.nodes[1]
+                .tls
+                .reality
+                .as_ref()
+                .unwrap()
+                .short_id
+                .as_deref(),
+            Some("12345678")
+        );
+        assert!(matches!(
+            out.nodes[2].transport,
+            TransportConfig::HttpUpgrade { .. }
+        ));
     }
 }

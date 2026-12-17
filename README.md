@@ -57,7 +57,7 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=2.0.0 installer\loneshield.nsi
+makensis /DVERSION=2.0.1 installer\loneshield.nsi
 ```
 
 ---

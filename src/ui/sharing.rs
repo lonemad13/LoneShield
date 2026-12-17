@@ -4,20 +4,23 @@ use crate::core::ConnectionState;
 use crate::service::AppSnapshot;
 use crate::state::generate_lan_password;
 use crate::ui::components::{
-    card, card_header, inset, page_banner, page_container, pill, qr_code_canvas, setting_row,
+    card, card_header, inset, page_banner, page_container, pill, qr_code_canvas, reconnect_banner,
+    rtl_dialog_actions, rtl_field, setting_row,
 };
 use crate::ui::locale::is_rtl;
 use crate::ui::{theme, LoneShieldApp};
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
-use cpui::{t, IconName, Ui};
+use cpui::{t, Align, IconName, Ui};
 
 pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
     let pal = theme::palette();
+    let rtl = is_rtl();
     let s = &snap.persisted.settings;
     let connected = snap.tunnel.state == ConnectionState::Connected;
 
-    if app.lan_ip.is_none() && !app.is_busy("lan-ip") {
+    // Fetch LAN IP once automatically (never loop PowerShell repeatedly when offline!)
+    if !app.lan_ip_fetched && !app.is_busy("lan-ip") {
         app.trigger_refresh_lan_ip();
     }
     if app.lan_draft.is_none() {
@@ -57,29 +60,14 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
         );
 
         if needs_reconnect {
-            card(ui, |ui| {
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .justify_between()
-                    .gap(12)
-                    .children(|ui| {
-                        ui.alert(t!("sharing-reconnect-banner")).warning();
-                        if ui
-                            .button(t!("action-reconnect"))
-                            .icon(IconName::Refresh)
-                            .primary()
-                            .small()
-                            .clicked()
-                        {
-                            app.trigger_connect();
-                        }
-                    });
+            let busy = app.is_tunnel_busy();
+            reconnect_banner(ui, t!("sharing-reconnect-banner"), busy, || {
+                app.trigger_connect();
             });
         }
 
         // Two-Column Bento Grid: Configuration Card | Live Device Details & QR Card
-        ui.grid(440).gap(16).children(|ui| {
+        ui.grid(420).gap(16).children(|ui| {
             // Settings Card
             card(ui, |ui| {
                 let mut enabled = s.lan_share;
@@ -90,9 +78,13 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                     |ui| {
                         if ui.switch(&mut enabled, "").changed() {
                             app.update_settings(|cfg| cfg.lan_share = enabled);
-                            let fresh = app.ctrl.snapshot().persisted.settings;
-                            app.lan_draft =
-                                Some((fresh.lan_port, fresh.lan_user, fresh.lan_password));
+                            // Preserve unsaved draft edits, syncing only an auto-generated password if draft was empty.
+                            let fresh_pw = app.ctrl.snapshot().persisted.settings.lan_password;
+                            if let Some((_, _, pw)) = &mut app.lan_draft {
+                                if pw.trim().is_empty() && !fresh_pw.is_empty() {
+                                    *pw = fresh_pw;
+                                }
+                            }
                         }
                     },
                 );
@@ -104,9 +96,12 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                     setting_row(ui, t!("sharing-auth").to_string(), None, |ui| {
                         if ui.switch(&mut auth, "").changed() {
                             app.update_settings(|cfg| cfg.lan_auth = auth);
-                            let fresh = app.ctrl.snapshot().persisted.settings;
-                            app.lan_draft =
-                                Some((fresh.lan_port, fresh.lan_user, fresh.lan_password));
+                            let fresh_pw = app.ctrl.snapshot().persisted.settings.lan_password;
+                            if let Some((_, _, pw)) = &mut app.lan_draft {
+                                if pw.trim().is_empty() && !fresh_pw.is_empty() {
+                                    *pw = fresh_pw;
+                                }
+                            }
                         }
                     });
 
@@ -116,14 +111,14 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                         });
 
                         if s.lan_auth {
-                            ui.field(t!("sharing-user")).children(|ui| {
+                            rtl_field(ui, t!("sharing-user"), |ui| {
                                 ui.text_input(user).w_fill();
                             });
 
                             let pw_copy = pass.clone();
                             ui.row().w_fill().items_end().gap(8).children(|ui| {
                                 ui.column().w_fill().children(|ui| {
-                                    ui.field(t!("sharing-password")).children(|ui| {
+                                    rtl_field(ui, t!("sharing-password"), |ui| {
                                         ui.text_input(pass).w_fill();
                                     });
                                 });
@@ -149,7 +144,7 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                     }
 
                     if draft_dirty {
-                        ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                        rtl_dialog_actions(ui, |ui| {
                             if ui.button(t!("action-discard")).outline().small().clicked() {
                                 app.lan_draft =
                                     Some((s.lan_port, s.lan_user.clone(), s.lan_password.clone()));
@@ -162,11 +157,10 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                 }
             });
 
-            // Endpoints + QR Code Card
+            // Endpoints + QR Code Card (clean vertical flow inside right column so credentials never crush!)
             if s.lan_share {
                 let ip_opt = app.lan_ip.clone();
                 let port = s.lan_port;
-                let rtl = is_rtl();
 
                 card(ui, |ui| {
                     card_header(ui, t!("sharing-endpoints-title").to_string(), None, |_| {});
@@ -175,122 +169,129 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                         ui.alert(t!("sharing-connect-hint"));
                     }
 
-                    let draw_details = |ui: &mut Ui<'_>| {
-                        ui.column().w_fill().gap(10).children(|ui| {
-                            let ip_display = ip_opt
-                                .clone()
-                                .unwrap_or_else(|| t!("sharing-ip-unknown").to_string());
+                    let ip_display = ip_opt
+                        .clone()
+                        .unwrap_or_else(|| t!("sharing-ip-unknown").to_string());
+                    inset(ui, |ui| {
+                        setting_row(
+                            ui,
+                            t!("sharing-ip-label").to_string(),
+                            Some(ip_display),
+                            |ui| {
+                                if let Some(ip) = &ip_opt {
+                                    if ui
+                                        .button(t!("action-copy"))
+                                        .icon(IconName::Copy)
+                                        .small()
+                                        .clicked()
+                                    {
+                                        ui.copy_text(ip);
+                                        ui.toast(t!("action-copied"));
+                                    }
+                                }
+                            },
+                        );
+                    });
+
+                    if let Some(ip) = &ip_opt {
+                        let endpoint = format!("{ip}:{port}");
+                        inset(ui, |ui| {
+                            setting_row(
+                                ui,
+                                "HTTP / SOCKS5".to_string(),
+                                Some(endpoint.clone()),
+                                |ui| {
+                                    if ui
+                                        .button(t!("action-copy"))
+                                        .icon(IconName::Copy)
+                                        .small()
+                                        .clicked()
+                                    {
+                                        ui.copy_text(&endpoint);
+                                        ui.toast(t!("action-copied"));
+                                    }
+                                },
+                            );
+                        });
+
+                        if s.lan_auth && !s.lan_password.is_empty() {
                             inset(ui, |ui| {
                                 setting_row(
                                     ui,
-                                    t!("sharing-ip-label").to_string(),
-                                    Some(ip_display),
+                                    t!("sharing-user").to_string(),
+                                    Some(s.lan_user.clone()),
                                     |ui| {
-                                        if let Some(ip) = &ip_opt {
-                                            if ui
-                                                .button(t!("action-copy"))
-                                                .icon(IconName::Copy)
-                                                .small()
-                                                .clicked()
-                                            {
-                                                ui.copy_text(ip);
-                                                ui.toast(t!("action-copied"));
-                                            }
+                                        if ui
+                                            .button(t!("action-copy"))
+                                            .icon(IconName::Copy)
+                                            .small()
+                                            .clicked()
+                                        {
+                                            ui.copy_text(&s.lan_user);
+                                            ui.toast(t!("action-copied"));
+                                        }
+                                    },
+                                );
+                                ui.separator();
+                                setting_row(
+                                    ui,
+                                    t!("sharing-password-label").to_string(),
+                                    Some(s.lan_password.clone()),
+                                    |ui| {
+                                        if ui
+                                            .button(t!("action-copy"))
+                                            .icon(IconName::Copy)
+                                            .small()
+                                            .clicked()
+                                        {
+                                            ui.copy_text(&s.lan_password);
+                                            ui.toast(t!("action-copied"));
                                         }
                                     },
                                 );
                             });
+                        }
 
-                            if let Some(ip) = &ip_opt {
-                                let endpoint = format!("{ip}:{port}");
-                                inset(ui, |ui| {
-                                    setting_row(
-                                        ui,
-                                        "HTTP / SOCKS5".to_string(),
-                                        Some(endpoint.clone()),
-                                        |ui| {
-                                            if ui
-                                                .button(t!("action-copy"))
-                                                .icon(IconName::Copy)
-                                                .small()
-                                                .clicked()
-                                            {
-                                                ui.copy_text(&endpoint);
-                                                ui.toast(t!("action-copied"));
-                                            }
-                                        },
-                                    );
-                                });
-
-                                if s.lan_auth && !s.lan_password.is_empty() {
-                                    let creds = format!("{}  /  {}", s.lan_user, s.lan_password);
-                                    inset(ui, |ui| {
-                                        setting_row(
-                                            ui,
-                                            t!("sharing-user").to_string(),
-                                            Some(creds),
-                                            |ui| {
-                                                if ui
-                                                    .button(t!("action-copy"))
-                                                    .icon(IconName::Copy)
-                                                    .small()
-                                                    .clicked()
-                                                {
-                                                    ui.copy_text(&s.lan_password);
-                                                    ui.toast(t!("action-copied"));
-                                                }
-                                            },
-                                        );
-                                    });
+                        // Mobile SOCKS5 QR Block
+                        let socks_uri = build_lan_socks_uri(
+                            ip,
+                            port,
+                            s.lan_auth,
+                            &s.lan_user,
+                            &s.lan_password,
+                        );
+                        ui.column()
+                            .w_fill()
+                            .p(14)
+                            .gap(10)
+                            .bg(pal.surface_elevated)
+                            .border(1, pal.border)
+                            .rounded_md()
+                            .items_center()
+                            .children(|ui| {
+                                ui.text(t!("sharing-qr-title")).text_sm().font_semibold();
+                                qr_code_canvas(ui, &socks_uri, 176.0);
+                                ui.text(t!("sharing-qr-hint"))
+                                    .text_sm()
+                                    .muted()
+                                    .text_align(Align::Center);
+                                if ui
+                                    .button(t!("action-copy"))
+                                    .icon(IconName::Copy)
+                                    .outline()
+                                    .small()
+                                    .clicked()
+                                {
+                                    ui.copy_text(&socks_uri);
+                                    ui.toast(t!("action-copied"));
                                 }
-                            }
-
-                            ui.text(t!("sharing-qr-hint")).text_sm().muted();
-                        });
-                    };
-
-                    let draw_qr = |ui: &mut Ui<'_>| {
-                        if let Some(ip) = &ip_opt {
-                            let socks_uri = build_lan_socks_uri(
-                                ip,
-                                port,
-                                s.lan_auth,
-                                &s.lan_user,
-                                &s.lan_password,
-                            );
-                            ui.column()
-                                .p(12)
-                                .gap(8)
-                                .bg(pal.surface_elevated)
-                                .border(1, pal.border)
-                                .rounded_md()
-                                .items_center()
-                                .children(|ui| {
-                                    ui.text(t!("sharing-qr-title")).text_sm().font_semibold();
-                                    qr_code_canvas(ui, &socks_uri, 184.0);
-                                    if ui
-                                        .button(t!("action-copy"))
-                                        .icon(IconName::Copy)
-                                        .outline()
-                                        .small()
-                                        .clicked()
-                                    {
-                                        ui.copy_text(&socks_uri);
-                                        ui.toast(t!("action-copied"));
-                                    }
-                                });
-                        }
-                    };
-
-                    ui.row().w_fill().items_start().gap(14).children(|ui| {
+                            });
+                    } else {
+                        let hint = ui.text(t!("sharing-qr-hint")).text_sm().muted();
                         if rtl {
-                            draw_qr(ui);
-                            draw_details(ui);
-                        } else {
-                            draw_details(ui);
-                            draw_qr(ui);
+                            hint.text_align(Align::End);
                         }
-                    });
+                    }
                 });
             }
         });
@@ -302,20 +303,20 @@ pub fn render_sharing(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
         if let Some((_, _, pw)) = &mut app.lan_draft {
             *pw = new_pw;
         }
-        ui.toast(t!("action-save"));
+        ui.toast(t!("action-saved"));
     }
 
     if save_draft {
         if let Some((port, user, pass)) = app.lan_draft.clone() {
             if s.lan_auth && (user.trim().is_empty() || pass.chars().count() < 6) {
-                ui.toast("Username and at least 6-character password required");
+                ui.toast(t!("toast-lan-creds-required"));
             } else {
                 app.update_settings(|cfg| {
                     cfg.lan_port = port;
                     cfg.lan_user = user.trim().to_string();
                     cfg.lan_password = pass;
                 });
-                ui.toast(t!("action-save"));
+                ui.toast(t!("action-saved"));
             }
         }
     }

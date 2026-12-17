@@ -46,7 +46,8 @@ jobs:
             choco install nsis -y --no-progress
           }
           $ver = "${{ steps.version.outputs.version }}"
-          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$ver" installer/loneshield.nsi
+          $viVer = ($ver -split '-')[0]
+          & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$ver" "/DVI_VERSION=$viVer" installer/loneshield.nsi
           $setup = "dist/LoneShield_${ver}_x64-setup.exe"
           $hash = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLowerInvariant()
           "$hash  LoneShield_${ver}_x64-setup.exe" | Set-Content -Encoding ascii "$setup.sha256"
@@ -54,6 +55,7 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.version.outputs.version }}
           name: LoneShield v${{ steps.version.outputs.version }}
           generate_release_notes: true
           files: |

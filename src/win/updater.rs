@@ -4,7 +4,7 @@ use crate::win::{hidden_command, plain_path};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -144,34 +144,30 @@ pub async fn download_and_verify_installer(
         return Err("Refusing update download from untrusted host".into());
     }
 
-    let expected_sha256 = if let Some(sum_url) = sha256_url {
-        if !sum_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
-            return Err("Refusing checksum download from untrusted host".into());
-        }
-        let body = client
-            .get(sum_url)
-            .timeout(Duration::from_secs(15))
-            .send()
-            .await
-            .map_err(|e| format!("Failed to fetch SHA-256 checksum: {e}"))?
-            .error_for_status()
-            .map_err(|e| format!("Checksum fetch failed: {e}"))?
-            .text()
-            .await
-            .map_err(|e| format!("Failed to read checksum text: {e}"))?;
-        let token = body
-            .split_whitespace()
-            .next()
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        if token.len() == 64 && token.chars().all(|c| c.is_ascii_hexdigit()) {
-            Some(token)
-        } else {
-            return Err("Invalid SHA-256 checksum format in release".into());
-        }
-    } else {
-        None
-    };
+    let sum_url = sha256_url
+        .ok_or_else(|| "Release is missing required SHA-256 checksum asset; update aborted".to_string())?;
+    if !sum_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
+        return Err("Refusing checksum download from untrusted host".into());
+    }
+    let body = client
+        .get(sum_url)
+        .timeout(Duration::from_secs(15))
+        .send()
+        .await
+        .map_err(|e| format!("Failed to fetch SHA-256 checksum: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("Checksum fetch failed: {e}"))?
+        .text()
+        .await
+        .map_err(|e| format!("Failed to read checksum text: {e}"))?;
+    let expected_sha256 = body
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if expected_sha256.len() != 64 || !expected_sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Invalid SHA-256 checksum format in release".into());
+    }
 
     let resp = client
         .get(installer_url)
@@ -203,56 +199,63 @@ pub async fn download_and_verify_installer(
 
     use tokio::io::AsyncWriteExt;
     let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
-        total_written = total_written.saturating_add(bytes.len());
-        if total_written > MAX_INSTALLER_BYTES {
-            let _ = tokio::fs::remove_file(&installer_path).await;
-            return Err("Installer download exceeded 200 MB limit".into());
+    let download_res: Result<(), String> = async {
+        while let Some(chunk) = stream.next().await {
+            let bytes = chunk.map_err(|e| format!("Download interrupted: {e}"))?;
+            total_written = total_written.saturating_add(bytes.len());
+            if total_written > MAX_INSTALLER_BYTES {
+                return Err("Installer download exceeded 200 MB limit".into());
+            }
+            if header_magic.len() < 2 {
+                let need = 2 - header_magic.len();
+                header_magic.extend_from_slice(&bytes[..need.min(bytes.len())]);
+            }
+            hasher.update(&bytes);
+            file.write_all(&bytes)
+                .await
+                .map_err(|e| format!("Disk write error: {e}"))?;
+            progress
+                .downloaded
+                .store(total_written as u64, Ordering::Relaxed);
         }
-        if header_magic.len() < 2 {
-            let need = 2 - header_magic.len();
-            header_magic.extend_from_slice(&bytes[..need.min(bytes.len())]);
-        }
-        hasher.update(&bytes);
-        file.write_all(&bytes)
+        file.flush()
             .await
-            .map_err(|e| format!("Disk write error: {e}"))?;
-        progress
-            .downloaded
-            .store(total_written as u64, Ordering::Relaxed);
+            .map_err(|e| format!("Disk flush error: {e}"))?;
+        Ok(())
     }
-    file.flush()
-        .await
-        .map_err(|e| format!("Disk flush error: {e}"))?;
+    .await;
+    // Always drop the file handle before removing on Windows (avoids ERROR_SHARING_VIOLATION).
     drop(file);
+    if let Err(e) = download_res {
+        let _ = std::fs::remove_file(&installer_path);
+        return Err(e);
+    }
 
     if total_written < MIN_INSTALLER_BYTES || header_magic.as_slice() != b"MZ" {
         let _ = std::fs::remove_file(&installer_path);
         return Err("Downloaded file is not a valid Windows executable".into());
     }
 
-    if let Some(expected) = expected_sha256 {
-        let actual = hex::encode(hasher.finalize());
-        if actual != expected {
-            let _ = std::fs::remove_file(&installer_path);
-            return Err("SHA-256 checksum mismatch; update aborted for security".into());
-        }
+    let actual = hex::encode(hasher.finalize());
+    if actual != expected_sha256 {
+        let _ = std::fs::remove_file(&installer_path);
+        return Err("SHA-256 checksum mismatch; update aborted for security".into());
     }
 
     Ok(installer_path)
 }
 
-/// Launches the verified NSIS installer silently in place without shell metacharacter injection.
-pub fn launch_installer(installer_path: &PathBuf) -> Result<(), String> {
+/// Launches the verified NSIS installer silently in place and relaunches only if exit code is 0.
+pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot resolve current exe: {e}"))?;
     let install_dir = exe
         .parent()
         .ok_or_else(|| "Cannot resolve installation directory".to_string())?;
 
     let script = format!(
-        "Start-Process -FilePath {} -ArgumentList @('/S', {}) -Wait; \
-         Start-Process -FilePath {}",
+        "Start-Sleep -Milliseconds 500; \
+         $p = Start-Process -FilePath {} -ArgumentList @('/S', {}) -PassThru -Wait; \
+         if ($p -and $p.ExitCode -eq 0) {{ Start-Sleep -Milliseconds 400; Start-Process -FilePath {} }}",
         crate::win::ps_quote(&plain_path(installer_path)),
         crate::win::ps_quote(&format!("/D={}", plain_path(install_dir))),
         crate::win::ps_quote(&plain_path(&exe)),

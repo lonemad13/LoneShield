@@ -46,7 +46,12 @@ pub struct TrafficTick {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ClashConnectionsResp {
+    #[serde(default)]
+    upload_total: u64,
+    #[serde(default)]
+    download_total: u64,
     #[serde(default)]
     connections: Vec<ClashConn>,
 }
@@ -107,6 +112,8 @@ pub struct ClashMonitor {
     direct_down_total: u64,
     proxy_up_total: u64,
     proxy_down_total: u64,
+    last_api_upload_total: u64,
+    last_api_download_total: u64,
     last_tick: Instant,
 }
 
@@ -127,6 +134,8 @@ impl ClashMonitor {
             direct_down_total: 0,
             proxy_up_total: 0,
             proxy_down_total: 0,
+            last_api_upload_total: 0,
+            last_api_download_total: 0,
             last_tick: Instant::now(),
         })
     }
@@ -255,6 +264,31 @@ impl ClashMonitor {
                 let dur = done.started_at.elapsed().as_millis() as u64;
                 logbook.close_connection(&id, dur);
                 let _ = (done.is_direct, done.process, done.host);
+            }
+        }
+
+        // Incorporate Clash API global uploadTotal/downloadTotal deltas so short-lived (<1s)
+        // connections that opened and closed between polls are still counted in speed & totals.
+        let api_up_delta = body.upload_total.saturating_sub(self.last_api_upload_total);
+        let api_down_delta = body
+            .download_total
+            .saturating_sub(self.last_api_download_total);
+        self.last_api_upload_total = self.last_api_upload_total.max(body.upload_total);
+        self.last_api_download_total = self.last_api_download_total.max(body.download_total);
+
+        let tracked_up = delta_dir_up.saturating_add(delta_prx_up);
+        let tracked_down = delta_dir_down.saturating_add(delta_prx_down);
+        let extra_up = api_up_delta.saturating_sub(tracked_up);
+        let extra_down = api_down_delta.saturating_sub(tracked_down);
+        if extra_up > 0 || extra_down > 0 {
+            let direct_bias = delta_dir_up.saturating_add(delta_dir_down)
+                > delta_prx_up.saturating_add(delta_prx_down);
+            if direct_bias {
+                delta_dir_up = delta_dir_up.saturating_add(extra_up);
+                delta_dir_down = delta_dir_down.saturating_add(extra_down);
+            } else {
+                delta_prx_up = delta_prx_up.saturating_add(extra_up);
+                delta_prx_down = delta_prx_down.saturating_add(extra_down);
             }
         }
 

@@ -1,6 +1,6 @@
 //! LoneShield v2.0 Dual-Mode Cosmic Violet Design System for CPUI 0.3.0.
 //! Preserves LoneShield's signature Electric Violet + Sky Cyan + Emerald identity
-//! across both "Cosmic Obsidian" (Dark) and "Pearl Violet" (Light) themes.
+//! across both "Cosmic Obsidian" (Dark) and "Pearl Violet" (Light) themes with WCAG AA contrast.
 
 use cpui::{Color, FontSet, FontSpec, Gradient, Theme};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,15 +53,15 @@ pub const DARK: Palette = Palette {
     primary_fg: Color::hex(0xFAF8FF),
     text: Color::hex(0xF6F3FF),
     text_secondary: Color::hex(0xB9B0D6),
-    text_faint: Color::hex(0x7B719E),
+    text_faint: Color::hex(0x958CB8),
     success: Color::hex(0x34D399),
     warning: Color::hex(0xFBBF24),
-    danger: Color::hex(0xF43F5E),
-    danger_hover: Color::hex(0xFB7185),
-    danger_active: Color::hex(0xE11D48),
+    danger: Color::hex(0xE11D48),
+    danger_hover: Color::hex(0xF43F5E),
+    danger_active: Color::hex(0xBE123C),
     route_direct: Color::hex(0x38BDF8),
-    route_proxy: Color::hex(0xA855F7),
-    route_block: Color::hex(0xF43F5E),
+    route_proxy: Color::hex(0xB975FA),
+    route_block: Color::hex(0xFB7185),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -69,23 +69,23 @@ pub const LIGHT: Palette = Palette {
     topbar: Color::hex(0xFFFFFF),
     surface: Color::hex(0xFFFFFF),
     surface_elevated: Color::hex(0xEFEAF9),
-    border: Color::hex(0xE2DAF5),
-    border_strong: Color::hex(0xC5B3EE),
-    primary: Color::hex(0x7C1CFA),
-    primary_hover: Color::hex(0x9333EA),
-    primary_active: Color::hex(0x640ED4),
+    border: Color::hex(0xDDD3F4),
+    border_strong: Color::hex(0xBEACEB),
+    primary: Color::hex(0x7318EA),
+    primary_hover: Color::hex(0x8A2DF5),
+    primary_active: Color::hex(0x5B10C2),
     primary_fg: Color::hex(0xFFFFFF),
     text: Color::hex(0x18102E),
-    text_secondary: Color::hex(0x574D75),
-    text_faint: Color::hex(0x887EA8),
-    success: Color::hex(0x059669),
-    warning: Color::hex(0xD97706),
-    danger: Color::hex(0xE11D48),
-    danger_hover: Color::hex(0xF43F5E),
-    danger_active: Color::hex(0xBE123C),
-    route_direct: Color::hex(0x0284C7),
-    route_proxy: Color::hex(0x7C1CFA),
-    route_block: Color::hex(0xE11D48),
+    text_secondary: Color::hex(0x4C436B),
+    text_faint: Color::hex(0x625882),
+    success: Color::hex(0x047857),
+    warning: Color::hex(0xB45309),
+    danger: Color::hex(0xBE123C),
+    danger_hover: Color::hex(0xE11D48),
+    danger_active: Color::hex(0x9F1239),
+    route_direct: Color::hex(0x0369A1),
+    route_proxy: Color::hex(0x6D28D9),
+    route_block: Color::hex(0xBE123C),
 };
 
 pub fn palette() -> Palette {

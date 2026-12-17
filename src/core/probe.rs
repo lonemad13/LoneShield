@@ -34,15 +34,28 @@ pub fn pick_free_port() -> Result<u16, String> {
     Ok(port)
 }
 
+/// Binds two distinct loopback listeners simultaneously before dropping them so the two
+/// returned ports are guaranteed distinct without TOCTOU collision between them.
+pub fn pick_two_free_ports() -> Result<(u16, u16), String> {
+    let l1 = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Unable to allocate local loopback port: {e}"))?;
+    let l2 = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Unable to allocate second local loopback port: {e}"))?;
+    let p1 = l1.local_addr().map_err(|e| e.to_string())?.port();
+    let p2 = l2.local_addr().map_err(|e| e.to_string())?.port();
+    drop((l1, l2));
+    Ok((p1, p2))
+}
+
 async fn start_probe_core(
     singbox_exe: &Path,
     runtime_dir: &Path,
     node: &ServerNode,
     direct_dns: &str,
     tls_fragment_default: bool,
+    physical_interface: Option<&str>,
 ) -> Result<(tokio::process::Child, TempProbeFile, u16, u16, String), String> {
-    let clash_port = pick_free_port()?;
-    let mixed_port = pick_free_port()?;
+    let (clash_port, mixed_port) = pick_two_free_ports()?;
     let secret = new_id();
     let cfg = compile_probe_config(
         node,
@@ -51,6 +64,7 @@ async fn start_probe_core(
         mixed_port,
         &secret,
         tls_fragment_default,
+        physical_interface,
     )?;
 
     let probes_dir = runtime_dir.join("probes");
@@ -118,9 +132,17 @@ pub async fn measure_relay_delay(
     node: &ServerNode,
     direct_dns: &str,
     tls_fragment_default: bool,
+    physical_interface: Option<&str>,
 ) -> Result<u64, String> {
-    let (mut child, _guard, clash_port, _mixed_port, secret) =
-        start_probe_core(singbox_exe, runtime_dir, node, direct_dns, tls_fragment_default).await?;
+    let (mut child, _guard, clash_port, _mixed_port, secret) = start_probe_core(
+        singbox_exe,
+        runtime_dir,
+        node,
+        direct_dns,
+        tls_fragment_default,
+        physical_interface,
+    )
+    .await?;
     let res = probe_proxy_delay(clash_port, &secret, OUTBOUND_PROXY).await;
     let _ = child.kill().await;
     res
@@ -133,9 +155,17 @@ pub async fn measure_speed(
     node: &ServerNode,
     direct_dns: &str,
     tls_fragment_default: bool,
+    physical_interface: Option<&str>,
 ) -> Result<SpeedResult, String> {
-    let (mut child, _guard, clash_port, mixed_port, secret) =
-        start_probe_core(singbox_exe, runtime_dir, node, direct_dns, tls_fragment_default).await?;
+    let (mut child, _guard, clash_port, mixed_port, secret) = start_probe_core(
+        singbox_exe,
+        runtime_dir,
+        node,
+        direct_dns,
+        tls_fragment_default,
+        physical_interface,
+    )
+    .await?;
 
     let result = async {
         let latency_ms = probe_proxy_delay(clash_port, &secret, OUTBOUND_PROXY).await?;

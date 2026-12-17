@@ -46,9 +46,10 @@ pub fn normalize_program_name(input: &str) -> Result<String, String> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if name.is_empty()
+    if name.len() <= 4
         || name.len() > 255
         || !name.ends_with(".exe")
+        || name.starts_with('.')
         || name.contains([':', '*', '?', '"', '<', '>', '|'])
     {
         return Err("Enter a valid Windows executable name such as chrome.exe".into());
@@ -374,6 +375,7 @@ impl ServerNode {
                 private_key,
                 peer_public_key,
                 local_addresses,
+                reserved,
                 ..
             } => {
                 if private_key.trim().is_empty() || peer_public_key.trim().is_empty() {
@@ -381,6 +383,14 @@ impl ServerNode {
                 }
                 if local_addresses.is_empty() {
                     return Err("WireGuard requires at least one local address CIDR".into());
+                }
+                for addr in local_addresses {
+                    crate::core::singbox::normalize_wg_cidr(addr)?;
+                }
+                if let Some(res) = reserved {
+                    if res.len() != 3 {
+                        return Err("WireGuard reserved field must contain exactly 3 bytes".into());
+                    }
                 }
             }
         }
@@ -515,18 +525,30 @@ impl RoutingRule {
         }
         self.value = match self.kind {
             RuleKind::Domain | RuleKind::DomainSuffix => {
-                let cleaned = raw
-                    .trim_start_matches("http://")
-                    .trim_start_matches("https://")
-                    .split('/')
+                let lower = raw.to_ascii_lowercase();
+                let no_scheme = lower
+                    .strip_prefix("https://")
+                    .or_else(|| lower.strip_prefix("http://"))
+                    .unwrap_or(&lower);
+                let host_port = no_scheme
+                    .split(['/', '?', '#'])
+                    .next()
+                    .unwrap_or("");
+                let host_only = host_port
+                    .split(':')
                     .next()
                     .unwrap_or("")
-                    .trim_start_matches('.')
-                    .to_ascii_lowercase();
-                if cleaned.is_empty() || cleaned.contains(char::is_whitespace) {
+                    .trim_matches('.');
+                if host_only.is_empty()
+                    || host_only.len() > 253
+                    || !host_only
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+                    || host_only.contains("..")
+                {
                     return Err(format!("Invalid domain rule: {raw}"));
                 }
-                cleaned
+                host_only.to_string()
             }
             RuleKind::Ip => {
                 let ip: IpAddr = raw

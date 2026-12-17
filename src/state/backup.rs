@@ -31,8 +31,15 @@ struct BackupHeader {
     argon2_p: u32,
 }
 
-fn derive_key(password: &str, salt: &[u8], m_kib: u32, t: u32, p: u32) -> Result<Zeroizing<[u8; 32]>, String> {
-    if !(8 * 1024..=512 * 1024).contains(&m_kib) || !(1..=10).contains(&t) || !(1..=8).contains(&p) {
+fn derive_key(
+    password: &str,
+    salt: &[u8],
+    m_kib: u32,
+    t: u32,
+    p: u32,
+) -> Result<Zeroizing<[u8; 32]>, String> {
+    if !(8 * 1024..=128 * 1024).contains(&m_kib) || !(1..=5).contains(&t) || !(1..=4).contains(&p)
+    {
         return Err("Backup KDF parameters out of safe bounds".into());
     }
     let params = Params::new(m_kib, t, p, Some(32))
@@ -112,9 +119,18 @@ pub fn decrypt_backup(bytes: &[u8], password: &str) -> Result<PersistedState, St
 
     let header: BackupHeader =
         serde_json::from_slice(header_bytes).map_err(|e| format!("Invalid backup header: {e}"))?;
+    if header.version != 1 {
+        return Err(format!("Unsupported backup format version: {}", header.version));
+    }
+    if ciphertext.len() < 16 {
+        return Err("Corrupted backup ciphertext".into());
+    }
     let salt = STANDARD
         .decode(&header.salt_b64)
         .map_err(|_| "Invalid backup salt".to_string())?;
+    if salt.len() != 16 {
+        return Err("Invalid backup salt length".into());
+    }
     let nonce = STANDARD
         .decode(&header.nonce_b64)
         .map_err(|_| "Invalid backup nonce".to_string())?;

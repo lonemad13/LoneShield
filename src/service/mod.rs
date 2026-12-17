@@ -1,5 +1,6 @@
 //! Application service controller: orchestrates state persistence, tunnel operations,
-//! subscriptions, server latency/speed probes, rule management, and background tasks.
+//! subscriptions, server latency/speed probes, rule management, serialized OS side effects,
+//! and background tasks.
 
 pub mod logbook;
 
@@ -7,25 +8,43 @@ use crate::core::datasets::{DatasetManager, DatasetMeta, DatasetStatus};
 use crate::core::diagnostics::{run_quick_diagnostics, DiagnosticsReport};
 use crate::core::probe::{measure_relay_delay, measure_speed, SpeedResult};
 use crate::core::singbox::TUN_ADAPTER_NAME;
-use crate::core::{ConnectionState, CoreSupervisor, TunnelSnapshot};
+use crate::core::{
+    compute_config_fingerprint, ConnectionState, CoreSupervisor, TunnelSnapshot,
+};
+use crate::parser::parse_import_text;
 use crate::parser::subscription::{
     fetch_subscription, merge_subscription_servers, MergeSummary,
 };
-use crate::parser::parse_import_text;
 use crate::service::logbook::{LogEntry, LogKind, Logbook};
 use crate::state::{
     backup, generate_lan_password, new_id, now_ms, AppPaths, AppSettings, DayTraffic, DpapiStore,
-    PersistedState, RoutingRule, RuleAction, RuleKind, ServerNode, Subscription, AUTO_DNS,
-    FALLBACK_DIRECT_DNS,
+    PersistedState, RoutingRule, RuleAction, RuleKind, ServerNode, Subscription, TunnelMode,
+    AUTO_DNS, FALLBACK_DIRECT_DNS,
 };
 use crate::win::{
-    autostart, firewall, is_elevated, proxy, resolve_physical_dns, updater, CREATE_NO_WINDOW,
+    autostart, firewall, is_elevated, proxy, resolve_physical_dns, resolve_physical_interface,
+    updater, CREATE_NO_WINDOW,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::Semaphore;
+use tokio::sync::{mpsc, Semaphore};
+
+enum SideEffect {
+    SetAutostart(bool),
+    SetLiveKillSwitch {
+        enable: bool,
+        singbox_path: String,
+    },
+}
+
+struct AtomicResetGuard<'a>(&'a AtomicBool);
+impl Drop for AtomicResetGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct AppSnapshot {
@@ -35,6 +54,7 @@ pub struct AppSnapshot {
     pub singbox_found: bool,
     pub elevated: bool,
     pub kill_switch_file_present: bool,
+    pub config_diverged: bool,
 }
 
 pub struct AppController {
@@ -51,6 +71,8 @@ pub struct AppController {
     speeds: Mutex<HashMap<String, SpeedResult>>,
     dirty_traffic: AtomicBool,
     failover_in_progress: AtomicBool,
+    side_effect_tx: Mutex<Option<mpsc::UnboundedSender<SideEffect>>>,
+    pending_errors: Mutex<Vec<String>>,
 }
 
 impl AppController {
@@ -90,6 +112,8 @@ impl AppController {
             speeds: Mutex::new(HashMap::new()),
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
+            side_effect_tx: Mutex::new(None),
+            pending_errors: Mutex::new(Vec::new()),
         });
         Ok((ctrl, load_warning))
     }
@@ -121,6 +145,8 @@ impl AppController {
             speeds: Mutex::new(HashMap::new()),
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
+            side_effect_tx: Mutex::new(None),
+            pending_errors: Mutex::new(Vec::new()),
         })
     }
 
@@ -134,19 +160,66 @@ impl AppController {
         }
     }
 
+    fn push_ui_error(&self, msg: String) {
+        self.pending_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(msg);
+        self.wake_ui();
+    }
+
+    pub fn take_pending_errors(&self) -> Vec<String> {
+        let mut g = self
+            .pending_errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *g)
+    }
+
+    /// Returns a proxy-configured HTTP client when connected in `TunnelMode::Proxy`
+    /// (since `reqwest` has `default-features = false` and does not read WinINET proxy),
+    /// otherwise returns the shared direct client.
+    pub fn http_client(&self) -> reqwest::Client {
+        let snap = self.supervisor.snapshot();
+        if snap.state == ConnectionState::Connected && snap.tunnel_mode == TunnelMode::Proxy {
+            let port = self
+                .data
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .settings
+                .proxy_port;
+            if let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")) {
+                if let Ok(c) = reqwest::Client::builder()
+                    .proxy(proxy)
+                    .user_agent(format!("LoneShield/{}", env!("CARGO_PKG_VERSION")))
+                    .build()
+                {
+                    return c;
+                }
+            }
+        }
+        self.http.clone()
+    }
+
     pub fn snapshot(&self) -> AppSnapshot {
         let persisted = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let singbox_found = self
             .paths
             .find_singbox(&persisted.settings.singbox_path)
             .is_some();
+        let tunnel = self.supervisor.snapshot();
+        let config_diverged = tunnel.state == ConnectionState::Connected
+            && tunnel.config_fingerprint.as_deref().is_some_and(|fp| {
+                fp != compute_config_fingerprint(&persisted.settings, &persisted.rules)
+            });
         AppSnapshot {
             persisted,
-            tunnel: self.supervisor.snapshot(),
+            tunnel,
             datasets: self.datasets.status(),
             singbox_found,
             elevated: self.elevated,
             kill_switch_file_present: firewall::is_active(&self.paths.killswitch_file()),
+            config_diverged,
         }
     }
 
@@ -183,12 +256,107 @@ impl AppController {
     }
 
     pub fn start_background_tasks(self: &Arc<Self>) {
-        // 1. Stale session / firewall / WinINET recovery
+        // 0. Serialized OS side-effect worker (Autostart + Live Kill Switch) so UI thread
+        // never calls bare `tokio::spawn` and rapid toggles execute strictly in order.
+        let (tx, mut rx) = mpsc::unbounded_channel::<SideEffect>();
+        *self
+            .side_effect_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        let c0 = Arc::clone(self);
+        tokio::spawn(async move {
+            while let Some(effect) = rx.recv().await {
+                match effect {
+                    SideEffect::SetAutostart(enable) => {
+                        let res = match std::env::current_exe() {
+                            Ok(exe) => tokio::task::spawn_blocking(move || {
+                                autostart::set_autostart(enable, &exe)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string())),
+                            Err(e) => Err(e.to_string()),
+                        };
+                        if let Err(e) = res {
+                            {
+                                let mut g = c0.data.lock().unwrap_or_else(|e| e.into_inner());
+                                g.settings.autostart = !enable;
+                            }
+                            let _ = c0.save();
+                            let msg = format!("Autostart update failed: {e}");
+                            c0.logbook.push_system("error", msg.clone());
+                            c0.push_ui_error(msg);
+                        }
+                    }
+                    SideEffect::SetLiveKillSwitch {
+                        enable,
+                        singbox_path,
+                    } => {
+                        let tun_snap = c0.supervisor.snapshot();
+                        if tun_snap.state != ConnectionState::Connected
+                            || !tun_snap.tunnel_mode.uses_tun()
+                        {
+                            continue;
+                        }
+                        let ks_file = c0.paths.killswitch_file();
+                        let res = if enable {
+                            match (
+                                c0.paths.find_singbox(&singbox_path),
+                                std::env::current_exe().ok(),
+                            ) {
+                                (Some(sb), Some(app)) => tokio::task::spawn_blocking(move || {
+                                    firewall::enable_kill_switch(
+                                        &ks_file,
+                                        &sb,
+                                        &app,
+                                        TUN_ADAPTER_NAME,
+                                    )
+                                })
+                                .await
+                                .unwrap_or_else(|e| Err(e.to_string())),
+                                _ => Err("sing-box binary not found for kill switch".into()),
+                            }
+                        } else {
+                            tokio::task::spawn_blocking(move || {
+                                firewall::disable_kill_switch(&ks_file)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                        };
+                        match res {
+                            Ok(()) => {
+                                c0.supervisor
+                                    .update_snapshot(|s| s.kill_switch_engaged = enable);
+                                c0.wake_ui();
+                            }
+                            Err(e) => {
+                                {
+                                    let mut g =
+                                        c0.data.lock().unwrap_or_else(|e| e.into_inner());
+                                    g.settings.kill_switch = !enable;
+                                }
+                                let _ = c0.save();
+                                let ks_actual = c0.paths.killswitch_file().exists();
+                                c0.supervisor
+                                    .update_snapshot(|s| s.kill_switch_engaged = ks_actual);
+                                let msg = format!("Kill switch toggle failed: {e}");
+                                c0.logbook.push_system("error", msg.clone());
+                                c0.push_ui_error(msg);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        // 1. Stale session / firewall / WinINET recovery + orphan server cleanup
         let c1 = Arc::clone(self);
         tokio::spawn(async move {
             c1.supervisor
                 .recover_stale_session(&c1.paths, &c1.logbook)
                 .await;
+            if !c1.supervisor.snapshot().state.is_active() && c1.cleanup_removed_servers() {
+                let _ = c1.save();
+            }
             c1.wake_ui();
         });
 
@@ -196,7 +364,7 @@ impl AppController {
         let c2 = Arc::clone(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(3600));
-            ticker.tick().await; // skip immediate first tick; give UI time to settle
+            ticker.tick().await;
             tokio::time::sleep(Duration::from_secs(15)).await;
             loop {
                 let (auto_ds, settings) = {
@@ -212,9 +380,11 @@ impl AppController {
                         .unwrap_or(0);
                     let day_ms = 24 * 60 * 60 * 1000u64;
                     if now_ms().saturating_sub(last) >= day_ms {
-                        match c2.datasets.update(&c2.http, &settings).await {
+                        let client = c2.http_client();
+                        match c2.datasets.update(&client, &settings).await {
                             Ok(_) => {
-                                c2.logbook.push_system("info", "Iranian rule-sets updated automatically");
+                                c2.logbook
+                                    .push_system("info", "Iranian rule-sets updated automatically");
                                 c2.wake_ui();
                             }
                             Err(e) => {
@@ -266,7 +436,8 @@ impl AppController {
             loop {
                 ticker.tick().await;
                 save_counter = save_counter.wrapping_add(1);
-                if save_counter % 12 == 0 && c4.dirty_traffic.swap(false, Ordering::AcqRel) {
+                if save_counter.is_multiple_of(12) && c4.dirty_traffic.swap(false, Ordering::AcqRel)
+                {
                     let _ = c4.save();
                 }
                 c4.check_auto_failover().await;
@@ -279,6 +450,7 @@ impl AppController {
         if snap.state != ConnectionState::Connected || snap.auto_select_active {
             return;
         }
+        let start_gen = self.supervisor.generation();
         let (enabled, threshold, current_id, others) = {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let cur = snap.server_id.clone();
@@ -305,6 +477,7 @@ impl AppController {
         {
             return;
         }
+        let _reset_guard = AtomicResetGuard(&self.failover_in_progress);
 
         self.logbook.push_system(
             "info",
@@ -315,13 +488,31 @@ impl AppController {
             ),
         );
         self.supervisor.update_snapshot(|s| {
-            s.state = ConnectionState::Reconnecting;
+            if s.state == ConnectionState::Connected {
+                s.state = ConnectionState::Reconnecting;
+            }
         });
         self.wake_ui();
 
         let best = self.find_fastest_from(others).await;
+
+        // Re-validate state after async probe: user may have disconnected, switched servers,
+        // disabled auto-failover, or deleted the candidate while probes were running.
+        if self.supervisor.generation() != start_gen
+            || self.supervisor.snapshot().state != ConnectionState::Reconnecting
+        {
+            return;
+        }
+
+        let still_allowed = |candidate_id: &str| {
+            let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            g.settings.auto_failover
+                && !g.settings.auto_select_fastest
+                && g.servers.iter().any(|s| s.id == candidate_id)
+        };
+
         if let Some((best_id, ms)) = best {
-            if Some(best_id.as_str()) != current_id.as_deref() {
+            if Some(best_id.as_str()) != current_id.as_deref() && still_allowed(&best_id) {
                 {
                     let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
                     g.active_server_id = Some(best_id.clone());
@@ -331,25 +522,38 @@ impl AppController {
                     "info",
                     format!("Auto-failover switching to reachable server ({ms} ms)"),
                 );
-                let _ = self.connect().await;
-            }
-        } else {
-            self.supervisor.update_snapshot(|s| {
-                if s.state == ConnectionState::Reconnecting {
-                    s.state = ConnectionState::Connected;
-                    s.consecutive_probe_failures = 0;
+                if let Err(e) = self.connect().await {
+                    self.logbook
+                        .push_system("error", format!("Auto-failover connect failed: {e}"));
+                    // Ensure UI never stays stuck in `Reconnecting` if connect() rejected early.
+                    self.supervisor.update_snapshot(|s| {
+                        if s.state == ConnectionState::Reconnecting {
+                            s.state = ConnectionState::Connected;
+                            s.consecutive_probe_failures = 0;
+                        }
+                    });
+                    self.wake_ui();
                 }
-            });
-            self.wake_ui();
+                return;
+            }
         }
-        self.failover_in_progress.store(false, Ordering::SeqCst);
+
+        self.supervisor.update_snapshot(|s| {
+            if s.state == ConnectionState::Reconnecting {
+                s.state = ConnectionState::Connected;
+                s.consecutive_probe_failures = 0;
+            }
+        });
+        self.wake_ui();
     }
 
     pub async fn connect(self: &Arc<Self>) -> Result<(), String> {
-        let (node, all_nodes, settings, rules) = {
+        let (node, all_nodes, settings, rules, generated_pw) = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let mut gen = false;
             if g.settings.lan_share && g.settings.lan_auth && g.settings.lan_password.is_empty() {
                 g.settings.lan_password = generate_lan_password();
+                gen = true;
             }
             let node = g
                 .active_server_id
@@ -361,8 +565,12 @@ impl AppController {
                 g.servers.clone(),
                 g.settings.clone(),
                 g.rules.clone(),
+                gen,
             )
         };
+        if generated_pw {
+            let _ = self.save();
+        }
 
         let c_traffic = Arc::clone(self);
         let on_traffic = Arc::new(move |direct: (u64, u64), proxied: (u64, u64)| {
@@ -388,19 +596,31 @@ impl AppController {
             .await
     }
 
-    /// Selects a server and seamlessly reconnects if the tunnel is currently connected.
+    /// Selects a server and seamlessly reconnects if the tunnel is currently connected or reconnecting.
     pub async fn switch_server(self: &Arc<Self>, id: String) -> Result<(), String> {
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if !g.servers.iter().any(|s| s.id == id) {
                 return Err("Server not found".into());
             }
-            g.active_server_id = Some(id);
+            g.active_server_id = Some(id.clone());
             g.settings.auto_select_fastest = false;
+            // Clean up any stale upstream-removed servers that are no longer selected.
+            let stale: HashSet<String> = g
+                .removed_server_ids
+                .iter()
+                .filter(|rid| rid.as_str() != id.as_str())
+                .cloned()
+                .collect();
+            if !stale.is_empty() {
+                g.servers.retain(|s| !stale.contains(&s.id));
+                g.removed_server_ids.retain(|rid| !stale.contains(rid));
+            }
         }
         self.save()?;
         self.wake_ui();
-        if self.supervisor.snapshot().state == ConnectionState::Connected {
+        let state = self.supervisor.snapshot().state;
+        if matches!(state, ConnectionState::Connected | ConnectionState::Reconnecting) {
             self.connect().await?;
         }
         Ok(())
@@ -414,7 +634,8 @@ impl AppController {
         }
         self.save()?;
         self.wake_ui();
-        if self.supervisor.snapshot().state == ConnectionState::Connected {
+        let state = self.supervisor.snapshot().state;
+        if matches!(state, ConnectionState::Connected | ConnectionState::Reconnecting) {
             self.connect().await?;
         }
         Ok(())
@@ -429,8 +650,9 @@ impl AppController {
             .supervisor
             .disconnect(&self.paths, &self.logbook, &on_notify)
             .await;
-        self.cleanup_removed_servers();
-        let _ = self.save();
+        if self.cleanup_removed_servers() {
+            let _ = self.save();
+        }
         self.wake_ui();
         res
     }
@@ -439,28 +661,49 @@ impl AppController {
         let ks = self.paths.killswitch_file();
         let sp = self.paths.sysproxy_file();
         let lan = self.paths.lan_firewall_file();
-        tokio::task::spawn_blocking(move || {
-            let _ = firewall::disable_kill_switch(&ks);
-            let _ = firewall::remove_lan_rules(&lan);
-            let _ = proxy::restore_system_proxy(&sp);
+        let elevated = self.elevated;
+        let errs = tokio::task::spawn_blocking(move || {
+            let mut out = Vec::new();
+            if elevated {
+                if let Err(e) = firewall::disable_kill_switch(&ks) {
+                    out.push(format!("Kill Switch: {e}"));
+                }
+                if let Err(e) = firewall::remove_lan_rules(&lan) {
+                    out.push(format!("LAN rules: {e}"));
+                }
+            } else if ks.exists() {
+                out.push("Administrator rights required to unlock Windows Firewall".to_string());
+            }
+            if let Err(e) = proxy::restore_system_proxy(&sp) {
+                out.push(format!("System proxy: {e}"));
+            }
             crate::win::remove_tun_routes(TUN_ADAPTER_NAME);
+            out
         })
         .await
         .map_err(|e| e.to_string())?;
+
+        let ks_still_on = self.paths.killswitch_file().exists();
         self.supervisor.update_snapshot(|s| {
-            s.kill_switch_engaged = false;
-            s.lan_firewall_open = false;
+            s.kill_switch_engaged = ks_still_on;
+            s.lan_firewall_open = self.paths.lan_firewall_file().exists();
         });
+        if !errs.is_empty() {
+            let msg = errs.join("; ");
+            self.logbook.push_system("error", msg.clone());
+            self.wake_ui();
+            return Err(msg);
+        }
         self.logbook
             .push_system("info", "Network unlocked and firewall/proxy defaults restored");
         self.wake_ui();
         Ok(())
     }
 
-    fn cleanup_removed_servers(&self) {
+    fn cleanup_removed_servers(&self) -> bool {
         let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
         if g.removed_server_ids.is_empty() {
-            return;
+            return false;
         }
         let stale: HashSet<String> = g.removed_server_ids.drain(..).collect();
         g.servers.retain(|s| !stale.contains(&s.id));
@@ -470,6 +713,7 @@ impl AppController {
         {
             g.active_server_id = g.servers.first().map(|s| s.id.clone());
         }
+        true
     }
 
     fn record_traffic_delta(&self, direct: (u64, u64), proxied: (u64, u64)) {
@@ -545,7 +789,8 @@ impl AppController {
     ) -> Result<(Subscription, MergeSummary), String> {
         let trimmed_url = url.trim().to_string();
         let sub_id = new_id();
-        let fetched = fetch_subscription(&self.http, &trimmed_url, sub_id.clone()).await?;
+        let client = self.http_client();
+        let fetched = fetch_subscription(&client, &trimmed_url, sub_id.clone()).await?;
 
         let (sub_out, summary) = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -592,11 +837,16 @@ impl AppController {
                 .ok_or_else(|| "Subscription not found".to_string())?
         };
 
-        match fetch_subscription(&self.http, &url, sub_id.to_string()).await {
+        let client = self.http_client();
+        match fetch_subscription(&client, &url, sub_id.to_string()).await {
             Ok(fetched) => {
                 let running = self.supervisor.snapshot().state.is_active();
                 let summary = {
                     let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                    // Guard against subscription deleted while the HTTP fetch was in flight.
+                    if !g.subscriptions.iter().any(|s| s.id == sub_id) {
+                        return Err("Subscription was removed during refresh".into());
+                    }
                     merge_subscription_servers(&mut g, sub_id, fetched, running)
                 };
                 self.save()?;
@@ -660,7 +910,8 @@ impl AppController {
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.subscriptions.retain(|s| s.id != sub_id);
-            g.servers.retain(|s| s.subscription_id.as_deref() != Some(sub_id));
+            g.servers
+                .retain(|s| s.subscription_id.as_deref() != Some(sub_id));
             if let Some(active) = &g.active_server_id {
                 if !g.servers.iter().any(|s| &s.id == active) {
                     g.active_server_id = g.servers.first().map(|s| s.id.clone());
@@ -672,6 +923,7 @@ impl AppController {
         Ok(())
     }
 
+    #[allow(dead_code)]
     pub fn set_active_server(&self, id: String) -> Result<(), String> {
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -705,6 +957,7 @@ impl AppController {
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.servers.retain(|s| s.id != id);
+            g.removed_server_ids.retain(|rid| rid != id);
             if g.active_server_id.as_deref() == Some(id) {
                 g.active_server_id = g.servers.first().map(|s| s.id.clone());
             }
@@ -724,7 +977,9 @@ impl AppController {
 
     // ─── Latency & Speed Probes ─────────────────────────────────────────────
 
-    fn resolve_probe_env(&self) -> Result<(std::path::PathBuf, String, bool), String> {
+    async fn resolve_probe_env(
+        &self,
+    ) -> Result<(std::path::PathBuf, String, bool, Option<String>), String> {
         let settings = self
             .data
             .lock()
@@ -735,13 +990,31 @@ impl AppController {
             .paths
             .find_singbox(&settings.singbox_path)
             .ok_or_else(|| "sing-box.exe not found".to_string())?;
-        let dns = if settings.direct_dns.trim().eq_ignore_ascii_case(AUTO_DNS) {
-            resolve_physical_dns(TUN_ADAPTER_NAME)
-                .unwrap_or_else(|| FALLBACK_DIRECT_DNS.to_string())
-        } else {
-            settings.direct_dns.clone()
+        let need_auto_dns = settings.direct_dns.trim().eq_ignore_ascii_case(AUTO_DNS);
+        let custom_dns = settings.direct_dns.trim().to_string();
+        let tun_active = {
+            let snap = self.supervisor.snapshot();
+            snap.state.is_active() && snap.tunnel_mode.uses_tun()
         };
-        Ok((sb, dns, settings.tls_fragment_default))
+
+        let (dns, physical_iface) = tokio::task::spawn_blocking(move || {
+            let dns = if need_auto_dns {
+                resolve_physical_dns(TUN_ADAPTER_NAME)
+                    .unwrap_or_else(|| FALLBACK_DIRECT_DNS.to_string())
+            } else {
+                custom_dns
+            };
+            let iface = if tun_active {
+                resolve_physical_interface(TUN_ADAPTER_NAME)
+            } else {
+                None
+            };
+            (dns, iface)
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+
+        Ok((sb, dns, settings.tls_fragment_default, physical_iface))
     }
 
     pub async fn test_server_latency(&self, id: &str) -> Result<u64, String> {
@@ -753,8 +1026,16 @@ impl AppController {
                 .cloned()
                 .ok_or_else(|| "Server not found".to_string())?
         };
-        let (sb, dns, frag) = self.resolve_probe_env()?;
-        let res = measure_relay_delay(&sb, &self.paths.runtime_dir, &node, &dns, frag).await;
+        let (sb, dns, frag, iface) = self.resolve_probe_env().await?;
+        let res = measure_relay_delay(
+            &sb,
+            &self.paths.runtime_dir,
+            &node,
+            &dns,
+            frag,
+            iface.as_deref(),
+        )
+        .await;
         {
             let mut map = self.latencies.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(id.to_string(), res.as_ref().ok().copied());
@@ -772,8 +1053,16 @@ impl AppController {
                 .cloned()
                 .ok_or_else(|| "Server not found".to_string())?
         };
-        let (sb, dns, frag) = self.resolve_probe_env()?;
-        let res = measure_speed(&sb, &self.paths.runtime_dir, &node, &dns, frag).await?;
+        let (sb, dns, frag, iface) = self.resolve_probe_env().await?;
+        let res = measure_speed(
+            &sb,
+            &self.paths.runtime_dir,
+            &node,
+            &dns,
+            frag,
+            iface.as_deref(),
+        )
+        .await?;
         {
             self.latencies
                 .lock()
@@ -793,19 +1082,30 @@ impl AppController {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.servers.clone()
         };
-        let Ok((sb, dns, frag)) = self.resolve_probe_env() else {
+        let Ok((sb, dns, frag, iface)) = self.resolve_probe_env().await else {
             return 0;
         };
         let sem = Arc::new(Semaphore::new(4));
         let mut handles = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let permit = sem.clone().acquire_owned().await.unwrap();
+            let Ok(permit) = sem.clone().acquire_owned().await else {
+                break;
+            };
             let c = Arc::clone(self);
             let sb = sb.clone();
             let dns = dns.clone();
+            let iface = iface.clone();
             handles.push(tokio::spawn(async move {
                 let _p = permit;
-                let res = measure_relay_delay(&sb, &c.paths.runtime_dir, &node, &dns, frag).await;
+                let res = measure_relay_delay(
+                    &sb,
+                    &c.paths.runtime_dir,
+                    &node,
+                    &dns,
+                    frag,
+                    iface.as_deref(),
+                )
+                .await;
                 let ok = res.is_ok();
                 c.latencies
                     .lock()
@@ -825,19 +1125,30 @@ impl AppController {
     }
 
     async fn find_fastest_from(self: &Arc<Self>, nodes: Vec<ServerNode>) -> Option<(String, u64)> {
-        let Ok((sb, dns, frag)) = self.resolve_probe_env() else {
+        let Ok((sb, dns, frag, iface)) = self.resolve_probe_env().await else {
             return None;
         };
         let sem = Arc::new(Semaphore::new(4));
         let mut handles = Vec::with_capacity(nodes.len());
         for node in nodes {
-            let permit = sem.clone().acquire_owned().await.unwrap();
+            let Ok(permit) = sem.clone().acquire_owned().await else {
+                break;
+            };
             let c = Arc::clone(self);
             let sb = sb.clone();
             let dns = dns.clone();
+            let iface = iface.clone();
             handles.push(tokio::spawn(async move {
                 let _p = permit;
-                let res = measure_relay_delay(&sb, &c.paths.runtime_dir, &node, &dns, frag).await;
+                let res = measure_relay_delay(
+                    &sb,
+                    &c.paths.runtime_dir,
+                    &node,
+                    &dns,
+                    frag,
+                    iface.as_deref(),
+                )
+                .await;
                 c.latencies
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -857,6 +1168,8 @@ impl AppController {
         best
     }
 
+    /// Probes all servers, selects the fastest one, turns off auto-select urltest,
+    /// and seamlessly reconnects if the tunnel is currently running.
     pub async fn select_fastest_server(self: &Arc<Self>) -> Result<(String, u64), String> {
         let nodes = {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -868,7 +1181,7 @@ impl AppController {
         let Some((id, ms)) = self.find_fastest_from(nodes).await else {
             return Err("No reachable server answered the relay probe".into());
         };
-        self.set_active_server(id.clone())?;
+        self.switch_server(id.clone()).await?;
         Ok((id, ms))
     }
 
@@ -926,22 +1239,28 @@ impl AppController {
         } else {
             RuleKind::Domain
         };
+        // Validate & normalize BEFORE mutating `g.rules` so invalid hosts never delete existing rules.
+        let new_rule = match action {
+            Some(act) => Some(
+                RoutingRule {
+                    id: new_id(),
+                    kind,
+                    value: domain.clone(),
+                    action: act,
+                    enabled: true,
+                    program: Some(prog.clone()),
+                }
+                .normalize()?,
+            ),
+            None => None,
+        };
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.rules.retain(|r| {
                 !(r.program.as_deref() == Some(prog.as_str())
                     && r.value.eq_ignore_ascii_case(&domain))
             });
-            if let Some(act) = action {
-                let rule = RoutingRule {
-                    id: new_id(),
-                    kind,
-                    value: domain,
-                    action: act,
-                    enabled: true,
-                    program: Some(prog),
-                }
-                .normalize()?;
+            if let Some(rule) = new_rule {
                 g.rules.insert(0, rule);
             }
         }
@@ -991,10 +1310,7 @@ impl AppController {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let prev = g.settings.clone();
             mutate(&mut g.settings);
-            g.settings.mtu = g.settings.mtu.clamp(1280, 9000);
-            g.settings.proxy_port = g.settings.proxy_port.max(1024);
-            g.settings.lan_port = g.settings.lan_port.max(1024);
-            g.settings.failover_threshold = g.settings.failover_threshold.clamp(1, 20);
+            clamp_settings(&mut g.settings);
             if g.settings.lan_share
                 && g.settings.lan_auth
                 && g.settings.lan_password.trim().is_empty()
@@ -1003,55 +1319,33 @@ impl AppController {
             }
             (prev, g.settings.clone())
         };
-        self.save()?;
-
-        // Apply Windows Autostart asynchronously when changed
-        if prev.autostart != next.autostart {
-            let enable = next.autostart;
-            if let Ok(exe) = std::env::current_exe() {
-                let lb = Arc::clone(&self.logbook);
-                tokio::spawn(async move {
-                    let res = tokio::task::spawn_blocking(move || autostart::set_autostart(enable, &exe))
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string()));
-                    if let Err(e) = res {
-                        lb.push_system("error", format!("Autostart update failed: {e}"));
-                    }
-                });
-            }
+        if let Err(e) = self.save() {
+            // Roll back in-memory mutation if DPAPI save fails!
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            g.settings = prev;
+            return Err(e);
         }
 
-        // Apply live Kill Switch toggle ONLY if currently connected in TUN mode!
-        let tun_snap = self.supervisor.snapshot();
-        if prev.kill_switch != next.kill_switch
-            && tun_snap.state == ConnectionState::Connected
-            && tun_snap.tunnel_mode.uses_tun()
+        // Dispatch OS side effects via serialized worker channel (safe from any thread; no tokio::spawn panic).
+        if let Some(tx) = self
+            .side_effect_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
         {
-            let enable = next.kill_switch;
-            let ks_file = self.paths.killswitch_file();
-            let sb_opt = self.paths.find_singbox(&next.singbox_path);
-            let sup = Arc::clone(&self.supervisor);
-            let lb = Arc::clone(&self.logbook);
-            tokio::spawn(async move {
-                let res = if enable {
-                    match (sb_opt, std::env::current_exe().ok()) {
-                        (Some(sb), Some(app)) => tokio::task::spawn_blocking(move || {
-                            firewall::enable_kill_switch(&ks_file, &sb, &app, TUN_ADAPTER_NAME)
-                        })
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string())),
-                        _ => Err("sing-box binary not found for kill switch".into()),
-                    }
-                } else {
-                    tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_file))
-                        .await
-                        .unwrap_or_else(|e| Err(e.to_string()))
-                };
-                match res {
-                    Ok(()) => sup.update_snapshot(|s| s.kill_switch_engaged = enable),
-                    Err(e) => lb.push_system("error", format!("Kill switch toggle failed: {e}")),
-                }
-            });
+            if prev.autostart != next.autostart {
+                let _ = tx.send(SideEffect::SetAutostart(next.autostart));
+            }
+            let tun_snap = self.supervisor.snapshot();
+            if prev.kill_switch != next.kill_switch
+                && tun_snap.state == ConnectionState::Connected
+                && tun_snap.tunnel_mode.uses_tun()
+            {
+                let _ = tx.send(SideEffect::SetLiveKillSwitch {
+                    enable: next.kill_switch,
+                    singbox_path: next.singbox_path.clone(),
+                });
+            }
         }
 
         self.wake_ui();
@@ -1065,7 +1359,8 @@ impl AppController {
             .unwrap_or_else(|e| e.into_inner())
             .settings
             .clone();
-        let meta = self.datasets.update(&self.http, &settings).await?;
+        let client = self.http_client();
+        let meta = self.datasets.update(&client, &settings).await?;
         self.logbook
             .push_system("info", "Iranian GeoIP/GeoSite datasets updated");
         self.wake_ui();
@@ -1106,8 +1401,8 @@ impl AppController {
     }
 
     pub async fn fetch_public_ip(&self) -> Result<String, String> {
-        let resp = self
-            .http
+        let client = self.http_client();
+        let resp = client
             .get("https://api.ipify.org")
             .timeout(Duration::from_secs(6))
             .send()
@@ -1123,7 +1418,8 @@ impl AppController {
     }
 
     pub async fn check_update(&self) -> Result<updater::UpdateInfo, String> {
-        updater::check_latest_release(&self.http).await
+        let client = self.http_client();
+        updater::check_latest_release(&client).await
     }
 
     pub async fn install_update(
@@ -1134,14 +1430,19 @@ impl AppController {
         let url = info
             .installer_url
             .ok_or_else(|| "No Windows x64 installer asset found in this release".to_string())?;
+        let client = self.http_client();
         let installer = updater::download_and_verify_installer(
-            &self.http,
+            &client,
             &url,
             info.sha256_url.as_deref(),
             progress,
         )
         .await?;
-        let _ = self.disconnect().await;
+        if self.supervisor.snapshot().state.is_active() {
+            self.disconnect().await?;
+        } else if self.paths.killswitch_file().exists() {
+            self.unlock_network().await?;
+        }
         updater::launch_installer(&installer)?;
         Ok(())
     }
@@ -1182,17 +1483,48 @@ impl AppController {
         path: std::path::PathBuf,
         password: String,
     ) -> Result<usize, String> {
-        let restored = tokio::task::spawn_blocking(move || backup::read_backup_file(&path, &password))
-            .await
-            .map_err(|e| e.to_string())??;
+        let mut restored =
+            tokio::task::spawn_blocking(move || backup::read_backup_file(&path, &password))
+                .await
+                .map_err(|e| e.to_string())??;
+        // Sanitize & clamp restored settings, rules, and pointers before committing.
+        clamp_settings(&mut restored.settings);
+        restored.removed_server_ids.clear();
+        restored.rules = restored
+            .rules
+            .into_iter()
+            .filter_map(|r| r.normalize().ok())
+            .collect();
+        if let Some(active) = &restored.active_server_id {
+            if !restored.servers.iter().any(|s| &s.id == active) {
+                restored.active_server_id = restored.servers.first().map(|s| s.id.clone());
+            }
+        } else {
+            restored.active_server_id = restored.servers.first().map(|s| s.id.clone());
+        }
+
         let server_count = restored.servers.len();
         if self.supervisor.snapshot().state.is_active() {
-            let _ = self.disconnect().await;
+            self.disconnect().await?;
         }
-        {
+
+        let prev_autostart = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let prev_auto = g.settings.autostart;
             *g = restored;
+            prev_auto
+        };
+        if prev_autostart {
+            if let Some(tx) = self
+                .side_effect_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            {
+                let _ = tx.send(SideEffect::SetAutostart(false));
+            }
         }
+
         self.latencies
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1241,4 +1573,11 @@ impl AppController {
         self.logbook.clear();
         self.wake_ui();
     }
+}
+
+fn clamp_settings(s: &mut AppSettings) {
+    s.mtu = s.mtu.clamp(1280, 9000);
+    s.proxy_port = s.proxy_port.max(1024);
+    s.lan_port = s.lan_port.max(1024);
+    s.failover_threshold = s.failover_threshold.clamp(1, 20);
 }

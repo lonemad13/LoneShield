@@ -1,5 +1,5 @@
-//! Persistent storage backed by Windows DPAPI (user-scope encryption) with atomic writes
-//! and automatic quarantine of corrupted files.
+//! Persistent storage backed by Windows DPAPI (user-scope encryption) with serialized
+//! atomic writes (`sync_all` + unique temp files) and safe quarantine of corrupted files.
 
 pub mod backup;
 pub mod packs;
@@ -7,10 +7,12 @@ pub mod schema;
 
 pub use schema::*;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{
-    CryptProtectData, CryptUnprotectData, CRYPT_INTEGER_BLOB,
+    CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 
 pub const APP_FOLDER_NAME: &str = "LoneShield";
@@ -46,8 +48,8 @@ impl AppPaths {
         let data_dir = match std::env::var("LONESHIELD_DATA_DIR") {
             Ok(custom) if !custom.trim().is_empty() => PathBuf::from(custom.trim()),
             _ => {
-                let appdata =
-                    std::env::var("APPDATA").map_err(|_| "APPDATA environment variable is missing")?;
+                let appdata = std::env::var("APPDATA")
+                    .map_err(|_| "APPDATA environment variable is missing")?;
                 PathBuf::from(appdata).join(APP_FOLDER_NAME)
             }
         };
@@ -101,27 +103,52 @@ impl AppPaths {
 
 pub struct DpapiStore {
     path: PathBuf,
+    save_lock: Mutex<()>,
 }
 
 impl DpapiStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            save_lock: Mutex::new(()),
+        }
     }
 
     pub fn load(&self) -> (PersistedState, Option<String>) {
         if !self.path.exists() {
             return (PersistedState::default(), None);
         }
-        let res = std::fs::read(&self.path)
-            .map_err(|e| format!("read error: {e}"))
-            .and_then(|blob| dpapi_unprotect(&blob))
-            .and_then(|plain| {
-                serde_json::from_slice::<PersistedState>(&plain)
-                    .map_err(|e| format!("JSON decode error: {e}"))
-            });
+        // Distinguish transient file read / permission errors from actual corrupt data
+        // so we never quarantine a healthy state file held momentarily by AV/sync tools.
+        let blob = match std::fs::read(&self.path) {
+            Ok(b) => b,
+            Err(e) => {
+                return (
+                    PersistedState::default(),
+                    Some(format!(
+                        "Could not read saved state ({e}). Your state file was left untouched."
+                    )),
+                );
+            }
+        };
+
+        let res = dpapi_unprotect(&blob).and_then(|plain| {
+            serde_json::from_slice::<PersistedState>(&plain)
+                .map_err(|e| format!("JSON decode error: {e}"))
+        });
 
         match res {
-            Ok(state) => (state, None),
+            Ok(state) => {
+                if state.version > STATE_SCHEMA_VERSION {
+                    let warn = format!(
+                        "Saved state was created by a newer LoneShield schema (v{} > v{}). Some newer fields may be ignored.",
+                        state.version, STATE_SCHEMA_VERSION
+                    );
+                    (state, Some(warn))
+                } else {
+                    (state, None)
+                }
+            }
             Err(reason) => {
                 let quarantine = self
                     .path
@@ -141,32 +168,66 @@ impl DpapiStore {
     }
 
     pub fn save(&self, state: &PersistedState) -> Result<(), String> {
+        let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
         let json = serde_json::to_vec(state).map_err(|e| format!("Serialize error: {e}"))?;
         let encrypted = dpapi_protect(&json)?;
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Create directory error: {e}"))?;
         }
-        let tmp = temp_path(&self.path);
-        std::fs::write(&tmp, &encrypted).map_err(|e| format!("Write temp state error: {e}"))?;
-        std::fs::rename(&tmp, &self.path).map_err(|e| format!("Commit state error: {e}"))?;
+        let tmp = unique_temp_path(&self.path);
+        let write_res = (|| -> Result<(), String> {
+            let mut f = std::fs::File::create(&tmp)
+                .map_err(|e| format!("Create temp state error: {e}"))?;
+            f.write_all(&encrypted)
+                .map_err(|e| format!("Write temp state error: {e}"))?;
+            f.sync_all()
+                .map_err(|e| format!("Sync temp state error: {e}"))?;
+            Ok(())
+        })();
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        if let Err(e) = std::fs::rename(&tmp, &self.path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Commit state error: {e}"));
+        }
         Ok(())
     }
 }
 
-fn temp_path(target: &Path) -> PathBuf {
-    target.with_extension("tmp")
+fn unique_temp_path(target: &Path) -> PathBuf {
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("state.ls");
+    target.with_file_name(format!("{file_name}.{}.tmp", new_id()))
 }
 
 pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
+    if plain.is_empty() {
+        return Err("Refusing to encrypt empty DPAPI payload".into());
+    }
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
             cbData: u32::try_from(plain.len()).map_err(|_| "State payload exceeds u32")?,
             pbData: plain.as_ptr() as *mut u8,
         };
         let mut output = CRYPT_INTEGER_BLOB::default();
-        CryptProtectData(&input, None, None, None, None, 0, &mut output)
-            .map_err(|e| format!("DPAPI encrypt failed: {e}"))?;
+        CryptProtectData(
+            &input,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+        .map_err(|e| format!("DPAPI encrypt failed: {e}"))?;
+        if output.pbData.is_null() || output.cbData == 0 {
+            return Err("DPAPI encrypt returned empty output".into());
+        }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         let _ = LocalFree(HLOCAL(output.pbData as *mut core::ffi::c_void));
         Ok(bytes)
@@ -174,14 +235,28 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+    if cipher.is_empty() {
+        return Err("DPAPI cipher payload is empty".into());
+    }
     unsafe {
         let input = CRYPT_INTEGER_BLOB {
             cbData: u32::try_from(cipher.len()).map_err(|_| "Cipher payload exceeds u32")?,
             pbData: cipher.as_ptr() as *mut u8,
         };
         let mut output = CRYPT_INTEGER_BLOB::default();
-        CryptUnprotectData(&input, None, None, None, None, 0, &mut output)
-            .map_err(|e| format!("DPAPI decrypt failed: {e}"))?;
+        CryptUnprotectData(
+            &input,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut output,
+        )
+        .map_err(|e| format!("DPAPI decrypt failed: {e}"))?;
+        if output.pbData.is_null() || output.cbData == 0 {
+            return Err("DPAPI decrypt returned empty output".into());
+        }
         let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
         let _ = LocalFree(HLOCAL(output.pbData as *mut core::ffi::c_void));
         Ok(bytes)
