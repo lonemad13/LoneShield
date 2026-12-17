@@ -402,3 +402,40 @@ pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic]) {
         }
     });
 }
+
+/// Renders a crisp scannable QR code on a white quiet-zone canvas using `qrcode`.
+pub fn qr_code_canvas(ui: &mut Ui<'_>, payload: &str, size: f32) {
+    let Ok(code) = qrcode::QrCode::new(payload.as_bytes()) else {
+        ui.text("QR payload too long").text_sm().muted();
+        return;
+    };
+    let width = code.width();
+    let colors: Vec<bool> = code
+        .to_colors()
+        .into_iter()
+        .map(|c| matches!(c, qrcode::Color::Dark))
+        .collect();
+
+    ui.canvas(size, size).paint(move |p| {
+        let (w, h) = p.size();
+        let side = w.min(h);
+        p.rounded(Rect::new(0.0, 0.0, side, side), 10.0, Color::hex(0xFFFFFF));
+        let quiet = 3usize;
+        let total_mods = width + quiet * 2;
+        if total_mods == 0 {
+            return;
+        }
+        let cell = side / total_mods as f32;
+        let dark = Color::hex(0x0F172A);
+        for y in 0..width {
+            for x in 0..width {
+                if colors[y * width + x] {
+                    let rx = (x + quiet) as f32 * cell;
+                    let ry = (y + quiet) as f32 * cell;
+                    // Slight 0.35px overlap avoids hairline anti-aliasing seams on fractional scales
+                    p.rect(Rect::new(rx, ry, cell + 0.35, cell + 0.35), dark);
+                }
+            }
+        }
+    });
+}

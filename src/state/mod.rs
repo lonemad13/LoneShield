@@ -1,6 +1,8 @@
 //! Persistent storage backed by Windows DPAPI (user-scope encryption) with atomic writes
 //! and automatic quarantine of corrupted files.
 
+pub mod backup;
+pub mod packs;
 pub mod schema;
 
 pub use schema::*;
@@ -66,6 +68,10 @@ impl AppPaths {
 
     pub fn sysproxy_file(&self) -> PathBuf {
         self.runtime_dir.join("sysproxy.json")
+    }
+
+    pub fn lan_firewall_file(&self) -> PathBuf {
+        self.runtime_dir.join("lan_firewall.json")
     }
 
     pub fn find_singbox(&self, custom_path: &str) -> Option<PathBuf> {

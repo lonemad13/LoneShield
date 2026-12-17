@@ -11,6 +11,8 @@ nav-dashboard = Dashboard
 nav-servers = Servers
 nav-add-connection = Add connection
 nav-rules = Rules
+nav-sharing = LAN Sharing
+nav-diagnostics = Diagnostics
 nav-logs = Logs
 nav-settings = Settings
 nav-quit = Quit
@@ -59,10 +61,8 @@ mode-proxy-desc = Local SOCKS5/HTTP proxy on 127.0.0.1 without modifying TUN rou
 
 routing-smart = Smart (Iran Direct)
 routing-global = Global (All via Proxy)
-routing-direct = Direct Only
 routing-smart-desc = Private IPs and Iranian domains/IPs go directly; everything else goes through the server.
 routing-global-desc = All public traffic goes through the selected proxy server.
-routing-direct-desc = All traffic connects directly without using a proxy server.
 
 # Startup checklist / Connect steps
 step-prepare = Prepare & validate config
@@ -82,6 +82,9 @@ dash-subtitle = Connection overview, live telemetry, and smart routing controls.
 dash-simple-title = Connection
 dash-simple-subtitle = Select a server and connect with automatic Iranian split routing.
 dash-select-server = Choose a server
+dash-auto-fastest = Auto (Fastest via urltest)
+dash-auto-fastest-desc = Automatically tests all valid servers inside sing-box and routes via the lowest-latency server.
+dash-switching = Switching server…
 dash-no-servers = No servers added yet. Add a subscription or proxy link to get started.
 dash-add-first-server = Add server or subscription
 dash-proxy-endpoint = Local Proxy Address
@@ -133,6 +136,9 @@ servers-col-actions = Actions
 servers-empty = No servers yet. Click "Add connection" to import links, Clash YAML, V2Ray JSON, or a subscription URL.
 servers-active-tag = Active
 servers-speed-test = Speed test
+servers-share-qr = Share / QR
+servers-share-title = Share server configuration
+servers-share-desc = Scan this QR code on your phone or copy the share link below.
 servers-delete-title = Delete server?
 servers-delete-desc = This server will be permanently removed from LoneShield.
 servers-edit-title = Edit server
@@ -165,7 +171,7 @@ add-success-title = Added successfully
 add-go-dashboard = Go to Dashboard
 add-go-servers = View Servers
 
-# Rules
+# Rules, Packs & Route Tester
 rules-title = Routing Rules
 rules-subtitle = Control how Iranian, international, and custom traffic is routed.
 rules-mode-card = Routing mode
@@ -173,6 +179,21 @@ rules-order-card = Evaluation order
 rules-priority-label = Custom rules placement
 rules-priority-after = After Iranian rules (recommended)
 rules-priority-before = Before Iranian rules (override .ir / GeoSite)
+rules-packs-card = Built-in Rule Packs
+rules-packs-desc = One-click curated rule sets merged directly into sing-box.
+pack-adblock-name = Ad & Tracker Blocker
+pack-adblock-desc = Blocks major international and Iranian ad/analytics networks.
+pack-ai-name = AI Services (Proxy)
+pack-ai-desc = Routes OpenAI, Claude, Gemini, Perplexity, Grok, and Cursor through proxy.
+pack-dev-name = Developer Platforms (Proxy)
+pack-dev-desc = Routes GitHub, Docker, npm, crates.io, PyPI, and JetBrains through proxy.
+pack-gaming-name = Gaming Stores (Proxy)
+pack-gaming-desc = Routes Steam, Epic Games, Battle.net, Riot, and EA launchers through proxy.
+rules-tester-card = Route Tester
+rules-tester-desc = Instantly preview whether any domain, IP, or app will go Direct, Proxy, or Block.
+rules-tester-host = Domain or IP (e.g. openai.com, snapp.ir)
+rules-tester-app = Optional app (e.g. chrome.exe)
+rules-tester-result = Matched route
 rules-custom-card = Custom rules ({ $count })
 rules-add-placeholder = Domain, IP, CIDR, or app.exe
 rules-scope-placeholder = Optional app scope (e.g. chrome.exe)
@@ -191,6 +212,41 @@ rules-datasets-missing = Not downloaded
 rules-datasets-desc = Binary GeoIP and GeoSite rule-sets keep Iranian sites and banks direct.
 rules-import-title = Import rules JSON
 rules-import-placeholder = Paste exported LoneShield rules JSON…
+
+# LAN Sharing
+sharing-title = LAN Sharing
+sharing-subtitle = Share your encrypted LoneShield connection with phones, tablets, and consoles on the same Wi-Fi.
+sharing-enable = Enable LAN proxy sharing
+sharing-enable-desc = Exposes an HTTP/SOCKS5 mixed listener on 0.0.0.0 with a LocalSubnet-only Windows Firewall rule while connected.
+sharing-port = LAN proxy port
+sharing-auth = Require username & password
+sharing-user = Username
+sharing-password = Password (min 6 chars)
+sharing-regenerate = Regenerate
+sharing-reconnect-banner = LAN sharing settings changed. Reconnect to apply the new port or credentials.
+sharing-endpoints-title = Device connection details
+sharing-ip-label = This PC's LAN IP
+sharing-ip-unknown = Not detected (check Wi-Fi or Ethernet)
+sharing-qr-title = Scan on mobile (SOCKS5)
+sharing-qr-hint = Scan with v2rayNG, Streisand, or Shadowrocket — or enter the HTTP/SOCKS5 address in Wi-Fi proxy settings.
+sharing-connect-hint = Connect LoneShield so the LAN proxy listener becomes active.
+sharing-fw-open = Firewall open (LocalSubnet)
+
+# Quick Diagnostics
+diag-title = Quick Diagnostics
+diag-subtitle = Run 5 fast checks for domestic internet, international reachability, DNS poisoning/leaks, active server, and core health.
+diag-run = Run diagnostics
+diag-running = Running checks…
+diag-empty = Click "Run diagnostics" to inspect your domestic access, international route, DNS integrity, and active proxy server.
+diag-check-domestic = Domestic Iran HTTPS (Aparat)
+diag-check-international = International HTTPS (Google 204)
+diag-check-dns = DNS Integrity & Public Exit IP
+diag-check-server = Active Proxy Server
+diag-check-core = Core, Datasets & Privileges
+diag-status-pass = Pass
+diag-status-warn = Warning
+diag-status-fail = Failed
+diag-status-skipped = Skipped
 
 # Logs
 logs-title = Connection & System Logs
@@ -212,7 +268,7 @@ logs-empty = No log entries match the current filter.
 
 # Settings
 settings-title = Settings
-settings-subtitle = Configure appearance, language, core engine, DNS, protection, and updates.
+settings-subtitle = Configure appearance, language, core engine, DNS, protection, backups, and updates.
 settings-unsaved = You have unsaved changes.
 settings-section-interface = Interface & Language
 settings-interface-mode = Interface mode
@@ -224,10 +280,12 @@ settings-routing-mode = Routing mode
 
 settings-section-protection = Protection & Startup
 settings-kill-switch = Kill switch (block non-TUN traffic while connected)
+settings-block-ipv6 = Block IPv6 leaks in TUN mode (prevents ISP IPv6 bypass)
 settings-unlock-network = Emergency unlock network
 settings-system-proxy = Set Windows System Proxy automatically in Proxy mode
 settings-autostart = Start with Windows (minimized to tray)
 settings-minimize-tray = Keep running in system tray when window closes
+settings-global-hotkey = Global shortcut (Ctrl+Alt+L to toggle connect / disconnect)
 settings-auto-failover = Automatic server failover
 settings-failover-threshold = Failed checks before failover
 settings-tls-fragment = Default TLS fragmentation (anti-DPI for plain TLS nodes)
@@ -244,6 +302,7 @@ settings-check-core = Verify core
 settings-proxy-port = Local Proxy mode port
 settings-mtu = TUN MTU (1280–9000)
 settings-log-level = Core log level
+settings-expert-toggle = Expert options (MTU, Log level, Dataset URLs)
 
 settings-section-datasets = Datasets & Subscriptions
 settings-geoip-url = GeoIP IR URL (HTTPS)
@@ -257,6 +316,16 @@ interval-6h = 6 hours
 interval-12h = 12 hours
 interval-24h = 24 hours
 interval-off = Off
+
+settings-section-backup = Encrypted Backup & Restore
+settings-backup-desc = Export all servers, subscriptions, rules, and settings into an Argon2id + XChaCha20-Poly1305 encrypted .lsbackup file.
+settings-backup-export = Export encrypted backup
+settings-backup-restore = Restore from backup
+settings-backup-pw-title-export = Encrypt backup file
+settings-backup-pw-title-restore = Decrypt & restore backup
+settings-backup-pw-label = Backup password (min 6 characters)
+settings-backup-pw-confirm = Confirm password
+settings-backup-pw-mismatch = Passwords do not match
 
 settings-section-updates = Updates & About
 settings-version-label = LoneShield version { $version }
@@ -276,4 +345,7 @@ splash-downloading = Downloading and verifying update…
 tray-open = Open LoneShield
 tray-connect = Connect
 tray-disconnect = Disconnect
+tray-mode = Connection mode
+tray-servers = Switch server
+tray-auto-fastest = Auto (Fastest)
 tray-quit = Quit LoneShield

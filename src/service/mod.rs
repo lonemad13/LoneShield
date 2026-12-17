@@ -4,6 +4,7 @@
 pub mod logbook;
 
 use crate::core::datasets::{DatasetManager, DatasetMeta, DatasetStatus};
+use crate::core::diagnostics::{run_quick_diagnostics, DiagnosticsReport};
 use crate::core::probe::{measure_relay_delay, measure_speed, SpeedResult};
 use crate::core::singbox::TUN_ADAPTER_NAME;
 use crate::core::{ConnectionState, CoreSupervisor, TunnelSnapshot};
@@ -13,8 +14,9 @@ use crate::parser::subscription::{
 use crate::parser::parse_import_text;
 use crate::service::logbook::{LogEntry, LogKind, Logbook};
 use crate::state::{
-    new_id, now_ms, AppPaths, AppSettings, DayTraffic, DpapiStore, PersistedState, RoutingMode,
-    RoutingRule, RuleAction, RuleKind, ServerNode, Subscription, AUTO_DNS, FALLBACK_DIRECT_DNS,
+    backup, generate_lan_password, new_id, now_ms, AppPaths, AppSettings, DayTraffic, DpapiStore,
+    PersistedState, RoutingRule, RuleAction, RuleKind, ServerNode, Subscription, AUTO_DNS,
+    FALLBACK_DIRECT_DNS,
 };
 use crate::win::{
     autostart, firewall, is_elevated, proxy, resolve_physical_dns, updater, CREATE_NO_WINDOW,
@@ -252,7 +254,7 @@ impl AppController {
 
     async fn check_auto_failover(self: &Arc<Self>) {
         let snap = self.supervisor.snapshot();
-        if snap.state != ConnectionState::Connected || snap.routing_mode == RoutingMode::Direct {
+        if snap.state != ConnectionState::Connected || snap.auto_select_active {
             return;
         }
         let (enabled, threshold, current_id, others) = {
@@ -322,14 +324,22 @@ impl AppController {
     }
 
     pub async fn connect(self: &Arc<Self>) -> Result<(), String> {
-        let (node, settings, rules) = {
-            let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+        let (node, all_nodes, settings, rules) = {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if g.settings.lan_share && g.settings.lan_auth && g.settings.lan_password.is_empty() {
+                g.settings.lan_password = generate_lan_password();
+            }
             let node = g
                 .active_server_id
                 .as_ref()
                 .and_then(|id| g.servers.iter().find(|s| &s.id == id))
                 .cloned();
-            (node, g.settings.clone(), g.rules.clone())
+            (
+                node,
+                g.servers.clone(),
+                g.settings.clone(),
+                g.rules.clone(),
+            )
         };
 
         let c_traffic = Arc::clone(self);
@@ -347,12 +357,45 @@ impl AppController {
                 &self.datasets,
                 &self.logbook,
                 node,
+                all_nodes,
                 settings,
                 rules,
                 on_traffic,
                 on_notify,
             )
             .await
+    }
+
+    /// Selects a server and seamlessly reconnects if the tunnel is currently connected.
+    pub async fn switch_server(self: &Arc<Self>, id: String) -> Result<(), String> {
+        {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.servers.iter().any(|s| s.id == id) {
+                return Err("Server not found".into());
+            }
+            g.active_server_id = Some(id);
+            g.settings.auto_select_fastest = false;
+        }
+        self.save()?;
+        self.wake_ui();
+        if self.supervisor.snapshot().state == ConnectionState::Connected {
+            self.connect().await?;
+        }
+        Ok(())
+    }
+
+    /// Enables or disables native sing-box `urltest` auto-selection, reconnecting if connected.
+    pub async fn set_auto_select(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
+        {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            g.settings.auto_select_fastest = enabled;
+        }
+        self.save()?;
+        self.wake_ui();
+        if self.supervisor.snapshot().state == ConnectionState::Connected {
+            self.connect().await?;
+        }
+        Ok(())
     }
 
     pub async fn disconnect(self: &Arc<Self>) -> Result<(), String> {
@@ -373,15 +416,19 @@ impl AppController {
     pub async fn unlock_network(self: &Arc<Self>) -> Result<(), String> {
         let ks = self.paths.killswitch_file();
         let sp = self.paths.sysproxy_file();
+        let lan = self.paths.lan_firewall_file();
         tokio::task::spawn_blocking(move || {
             let _ = firewall::disable_kill_switch(&ks);
+            let _ = firewall::remove_lan_rules(&lan);
             let _ = proxy::restore_system_proxy(&sp);
             crate::win::remove_tun_routes(TUN_ADAPTER_NAME);
         })
         .await
         .map_err(|e| e.to_string())?;
-        self.supervisor
-            .update_snapshot(|s| s.kill_switch_engaged = false);
+        self.supervisor.update_snapshot(|s| {
+            s.kill_switch_engaged = false;
+            s.lan_firewall_open = false;
+        });
         self.logbook
             .push_system("info", "Network unlocked and firewall/proxy defaults restored");
         self.wake_ui();
@@ -924,7 +971,14 @@ impl AppController {
             mutate(&mut g.settings);
             g.settings.mtu = g.settings.mtu.clamp(1280, 9000);
             g.settings.proxy_port = g.settings.proxy_port.max(1024);
+            g.settings.lan_port = g.settings.lan_port.max(1024);
             g.settings.failover_threshold = g.settings.failover_threshold.clamp(1, 20);
+            if g.settings.lan_share
+                && g.settings.lan_auth
+                && g.settings.lan_password.trim().is_empty()
+            {
+                g.settings.lan_password = generate_lan_password();
+            }
             (prev, g.settings.clone())
         };
         self.save()?;
@@ -1068,6 +1122,93 @@ impl AppController {
         let _ = self.disconnect().await;
         updater::launch_installer(&installer)?;
         Ok(())
+    }
+
+    pub fn toggle_rule_pack(&self, pack_id: &str, enabled: bool) -> Result<(), String> {
+        {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let packs = &mut g.settings.enabled_packs;
+            if enabled {
+                if !packs.iter().any(|p| p == pack_id) {
+                    packs.push(pack_id.to_string());
+                }
+            } else {
+                packs.retain(|p| p != pack_id);
+            }
+        }
+        self.save()?;
+        self.wake_ui();
+        Ok(())
+    }
+
+    pub async fn export_encrypted_backup(
+        &self,
+        path: std::path::PathBuf,
+        password: String,
+    ) -> Result<(), String> {
+        let state = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        tokio::task::spawn_blocking(move || backup::write_backup_file(&path, &state, &password))
+            .await
+            .map_err(|e| e.to_string())??;
+        self.logbook
+            .push_system("info", "Exported encrypted LoneShield backup");
+        Ok(())
+    }
+
+    pub async fn restore_encrypted_backup(
+        self: &Arc<Self>,
+        path: std::path::PathBuf,
+        password: String,
+    ) -> Result<usize, String> {
+        let restored = tokio::task::spawn_blocking(move || backup::read_backup_file(&path, &password))
+            .await
+            .map_err(|e| e.to_string())??;
+        let server_count = restored.servers.len();
+        if self.supervisor.snapshot().state.is_active() {
+            let _ = self.disconnect().await;
+        }
+        {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            *g = restored;
+        }
+        self.latencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.speeds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        self.save()?;
+        self.logbook.push_system(
+            "info",
+            format!("Restored encrypted backup ({server_count} servers)"),
+        );
+        self.wake_ui();
+        Ok(server_count)
+    }
+
+    pub async fn run_diagnostics(self: &Arc<Self>) -> DiagnosticsReport {
+        let (settings, active_server) = {
+            let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let active = g
+                .active_server_id
+                .as_ref()
+                .and_then(|id| g.servers.iter().find(|s| &s.id == id))
+                .cloned();
+            (g.settings.clone(), active)
+        };
+        let snap = self.supervisor.snapshot();
+        let report = run_quick_diagnostics(
+            self.paths.clone(),
+            self.datasets.status(),
+            settings,
+            active_server,
+            snap,
+        )
+        .await;
+        self.wake_ui();
+        report
     }
 
     pub fn logs(&self, kind: Option<LogKind>, route: Option<&str>) -> Vec<LogEntry> {

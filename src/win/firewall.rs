@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 const KS_PREFIX: &str = "LoneShield-KillSwitch";
+const LAN_PREFIX: &str = "LoneShield-LAN";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct FirewallBaseline {
@@ -119,4 +120,36 @@ pub fn disable_kill_switch(state_file: &Path) -> Result<(), String> {
     run_ps(&script)?;
     let _ = std::fs::remove_file(state_file);
     Ok(())
+}
+
+/// Opens inbound TCP + UDP firewall rules for LAN proxy sharing, strictly scoped to `LocalSubnet`.
+pub fn allow_lan_port(marker_file: &Path, port: u16) -> Result<(), String> {
+    if let Some(dir) = marker_file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let marker = serde_json::json!({ "port": port });
+    std::fs::write(marker_file, marker.to_string())
+        .map_err(|e| format!("Failed to persist LAN firewall marker: {e}"))?;
+
+    let script = format!(
+        "$ErrorActionPreference = 'Stop'; \
+         Get-NetFirewallRule -DisplayName '{LAN_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; \
+         New-NetFirewallRule -DisplayName '{LAN_PREFIX}-TCP' -Direction Inbound -Protocol TCP -LocalPort {port} -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null; \
+         New-NetFirewallRule -DisplayName '{LAN_PREFIX}-UDP' -Direction Inbound -Protocol UDP -LocalPort {port} -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null",
+    );
+    if let Err(e) = run_ps(&script) {
+        let _ = remove_lan_rules(marker_file);
+        return Err(format!("Failed to open LAN firewall port {port}: {e}"));
+    }
+    Ok(())
+}
+
+/// Removes all LoneShield LAN sharing firewall rules and deletes the marker file.
+pub fn remove_lan_rules(marker_file: &Path) -> Result<(), String> {
+    let script = format!(
+        "Get-NetFirewallRule -DisplayName '{LAN_PREFIX}*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule"
+    );
+    let res = run_ps(&script);
+    let _ = std::fs::remove_file(marker_file);
+    res.map(|_| ())
 }

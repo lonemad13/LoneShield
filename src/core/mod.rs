@@ -4,6 +4,7 @@
 
 pub mod clash_api;
 pub mod datasets;
+pub mod diagnostics;
 pub mod probe;
 pub mod singbox;
 
@@ -76,6 +77,9 @@ pub struct TunnelSnapshot {
     pub kill_switch_engaged: bool,
     pub system_proxy_engaged: bool,
     pub active_direct_dns: Option<String>,
+    pub auto_select_active: bool,
+    pub lan_config_signature: Option<String>,
+    pub lan_firewall_open: bool,
 }
 
 impl Default for TunnelSnapshot {
@@ -105,6 +109,9 @@ impl Default for TunnelSnapshot {
             kill_switch_engaged: false,
             system_proxy_engaged: false,
             active_direct_dns: None,
+            auto_select_active: false,
+            lan_config_signature: None,
+            lan_firewall_open: false,
         }
     }
 }
@@ -222,6 +229,13 @@ impl CoreSupervisor {
             let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_clone)).await;
             logbook.push_system("info", "Restored Windows system proxy settings");
         }
+
+        let lan_file = paths.lan_firewall_file();
+        if lan_file.exists() {
+            let lan_clone = lan_file.clone();
+            let _ = tokio::task::spawn_blocking(move || firewall::remove_lan_rules(&lan_clone)).await;
+            logbook.push_system("info", "Cleaned up stale LAN sharing firewall rules");
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -231,6 +245,7 @@ impl CoreSupervisor {
         datasets: &DatasetManager,
         logbook: &Arc<Logbook>,
         node: Option<ServerNode>,
+        all_nodes: Vec<ServerNode>,
         settings: AppSettings,
         rules: Vec<RoutingRule>,
         on_traffic: Arc<dyn Fn((u64, u64), (u64, u64)) + Send + Sync>,
@@ -248,30 +263,58 @@ impl CoreSupervisor {
         // Ensure clean slate if a previous core is still around.
         self.stop_running_inner(paths, logbook, true).await;
 
-        let is_direct = settings.routing_mode == RoutingMode::Direct;
-        let server_name = node
-            .as_ref()
-            .map(|n| n.name.clone())
-            .unwrap_or_else(|| "Direct".into());
-        let server_addr = node
-            .as_ref()
-            .map(|n| n.address_display())
-            .unwrap_or_default();
-        let proto_label = node
-            .as_ref()
-            .map(|n| n.protocol.protocol_label().to_string())
-            .unwrap_or_else(|| "DIRECT".into());
+        let valid_count = all_nodes
+            .iter()
+            .filter(|n| crate::core::singbox::validate_node_for_singbox(n).is_ok())
+            .count();
+        let auto_urltest = settings.auto_select_fastest && valid_count >= 2;
+        let effective_single = if settings.auto_select_fastest && valid_count == 1 {
+            all_nodes
+                .iter()
+                .find(|n| crate::core::singbox::validate_node_for_singbox(n).is_ok())
+                .cloned()
+        } else {
+            node.clone()
+        };
+
+        let (server_name, server_addr, proto_label) = if auto_urltest {
+            (
+                "Auto (Fastest)".to_string(),
+                format!("{valid_count} servers (urltest)"),
+                "AUTO".to_string(),
+            )
+        } else {
+            (
+                effective_single
+                    .as_ref()
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default(),
+                effective_single
+                    .as_ref()
+                    .map(|n| n.address_display())
+                    .unwrap_or_default(),
+                effective_single
+                    .as_ref()
+                    .map(|n| n.protocol.protocol_label().to_string())
+                    .unwrap_or_default(),
+            )
+        };
 
         self.update_snapshot(|s| {
             *s = TunnelSnapshot {
                 state: ConnectionState::Starting,
                 start_step: 1,
-                server_id: node.as_ref().map(|n| n.id.clone()),
+                server_id: if auto_urltest {
+                    None
+                } else {
+                    effective_single.as_ref().map(|n| n.id.clone())
+                },
                 server_name: server_name.clone(),
                 server_address: server_addr.clone(),
                 protocol: proto_label.clone(),
                 tunnel_mode: settings.tunnel_mode,
                 routing_mode: settings.routing_mode,
+                auto_select_active: settings.auto_select_fastest,
                 ..Default::default()
             };
         });
@@ -322,13 +365,21 @@ impl CoreSupervisor {
         let clash_secret = new_id();
 
         let mut secrets = vec![clash_secret.clone()];
-        if let Some(n) = &node {
+        if settings.auto_select_fastest {
+            for n in &all_nodes {
+                n.collect_secrets(&mut secrets);
+            }
+        } else if let Some(n) = &node {
             n.collect_secrets(&mut secrets);
+        }
+        if !settings.lan_password.is_empty() {
+            secrets.push(settings.lan_password.clone());
         }
         *self.secrets.lock().unwrap_or_else(|e| e.into_inner()) = secrets;
 
         let config_json = match compile_tunnel_config(&CompileInput {
             node: node.as_ref(),
+            all_nodes: &all_nodes,
             settings: &settings,
             rules: &rules,
             datasets: resolved_ds.as_ref(),
@@ -538,9 +589,34 @@ impl CoreSupervisor {
             }
         }
 
+        let mut lan_fw_open = false;
+        if settings.lan_share {
+            if is_elevated() {
+                let lan_file = paths.lan_firewall_file();
+                let lan_port = settings.lan_port;
+                let res = tokio::task::spawn_blocking(move || {
+                    firewall::allow_lan_port(&lan_file, lan_port)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                match res {
+                    Ok(()) => lan_fw_open = true,
+                    Err(e) => {
+                        logbook.push_system("error", format!("LAN firewall rule could not open: {e}"));
+                    }
+                }
+            } else {
+                logbook.push_system(
+                    "info",
+                    "LAN sharing active without admin rights; allow port manually in Windows Firewall if devices cannot connect.",
+                );
+            }
+        }
+
         let (stop_tx, stop_rx) = watch::channel(false);
         *self.running.lock().await = Some(RunningCore { child, stop_tx });
 
+        let lan_sig = settings.lan_config_signature();
         self.update_snapshot(|s| {
             s.state = ConnectionState::Connected;
             s.start_step = 4;
@@ -549,6 +625,9 @@ impl CoreSupervisor {
             s.connected_at_ms = Some(now_ms());
             s.kill_switch_engaged = ks_engaged;
             s.system_proxy_engaged = sys_proxy_engaged;
+            s.auto_select_active = settings.auto_select_fastest;
+            s.lan_config_signature = lan_sig;
+            s.lan_firewall_open = lan_fw_open;
         });
         logbook.push_system(
             "info",
@@ -606,8 +685,8 @@ impl CoreSupervisor {
             }
         });
 
-        // Spawn decoupled periodic relay latency probe (skipped in Direct mode!)
-        if !is_direct {
+        // Spawn decoupled periodic relay latency probe
+        {
             let sup_probe = Arc::clone(self);
             let notify_probe = Arc::clone(&on_notify);
             let mut stop_probe = stop_rx;
@@ -713,6 +792,12 @@ impl CoreSupervisor {
         if sp_file.exists() {
             let sp_clone = sp_file.clone();
             let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_clone)).await;
+        }
+
+        let lan_file = paths.lan_firewall_file();
+        if lan_file.exists() {
+            let lan_clone = lan_file.clone();
+            let _ = tokio::task::spawn_blocking(move || firewall::remove_lan_rules(&lan_clone)).await;
         }
 
         let ks_file = paths.killswitch_file();

@@ -1,15 +1,21 @@
 //! Servers & Subscriptions management page + unified Add Connection page (reachable in BOTH Simple and Advanced modes).
 
+use crate::core::ConnectionState;
+use crate::parser::uri::encode_uri;
 use crate::parser::{looks_like_subscription_url, parse_import_text};
 use crate::service::AppSnapshot;
 use crate::state::ServerNode;
-use crate::ui::components::{card, card_header, page_container, page_header, pill};
+use crate::ui::components::{card, card_header, page_container, page_header, pill, qr_code_canvas};
 use crate::ui::{theme, LoneShieldApp, Page};
 use cpui::{t, IconName, TableColumn, Ui};
 
 pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
     let mut toggle_lang = false;
     let running = snap.tunnel.state.is_active();
+    let transitioning = matches!(
+        snap.tunnel.state,
+        ConnectionState::Starting | ConnectionState::Stopping | ConnectionState::Reconnecting
+    );
     let latencies = app.ctrl.latencies_snapshot();
     let speeds = app.ctrl.speeds_snapshot();
 
@@ -33,6 +39,7 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
     let mut select_id: Option<String> = None;
     let mut test_id: Option<String> = None;
     let mut speed_id: Option<String> = None;
+    let mut share_node: Option<(String, String)> = None;
     let mut edit_node: Option<ServerNode> = None;
     let mut ask_delete_id: Option<String> = None;
 
@@ -161,7 +168,7 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                                     .button(t!("action-use"))
                                     .primary()
                                     .small()
-                                    .disabled(running)
+                                    .disabled(transitioning)
                                     .clicked()
                             {
                                 select_id = Some(s.id.clone());
@@ -182,6 +189,13 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                                 .small()
                                 .response();
                             ui.dropdown_menu(&more).children(|ui| {
+                                if ui
+                                    .menu_item(t!("servers-share-qr"))
+                                    .icon(IconName::Share)
+                                    .clicked()
+                                {
+                                    share_node = Some((s.name.clone(), encode_uri(s)));
+                                }
                                 if ui
                                     .menu_item(t!("servers-speed-test"))
                                     .icon(IconName::Zap)
@@ -216,13 +230,17 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
     });
 
     if let Some(id) = select_id {
-        app.set_active_server(id);
+        app.trigger_switch_server(id);
     }
     if let Some(id) = test_id {
         app.trigger_test_server(id);
     }
     if let Some(id) = speed_id {
         app.trigger_speed_test(id);
+    }
+    if let Some(shared) = share_node {
+        app.share_server_node = Some(shared);
+        ui.open_dialog("share-server");
     }
     if let Some(node) = edit_node {
         app.edit_server_draft = Some((node.id.clone(), node.name.clone(), node.server.clone(), node.port));
@@ -374,6 +392,35 @@ fn render_server_dialogs(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSna
             }
         }
     }
+
+    // Share server QR & URI modal
+    ui.dialog("share-server")
+        .title(t!("servers-share-title"))
+        .children(|ui| {
+            if let Some((name, uri)) = app.share_server_node.clone() {
+                ui.column().w(440).gap(12).items_center().children(|ui| {
+                    ui.heading(&name).font_semibold();
+                    ui.text(t!("servers-share-desc")).text_sm().muted();
+                    qr_code_canvas(ui, &uri, 210.0);
+                    let mut uri_ro = uri.clone();
+                    ui.text_input(&mut uri_ro).w_fill();
+                    ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                        if ui
+                            .button(t!("action-copy"))
+                            .icon(IconName::Copy)
+                            .primary()
+                            .clicked()
+                        {
+                            ui.copy_text(&uri);
+                            ui.toast(t!("action-copied"));
+                        }
+                        if ui.button(t!("action-close")).outline().clicked() {
+                            ui.close_dialog("share-server");
+                        }
+                    });
+                });
+            }
+        });
 
     // Edit server modal
     let mut save_edit = false;

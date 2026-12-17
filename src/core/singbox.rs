@@ -1,8 +1,10 @@
 //! Pure sing-box 1.14 configuration compiler (zero I/O, fully unit-tested).
-//! Supports all 7 protocols, modern transports, TLS/REALITY/Fragment, TUN/Gaming/Proxy modes,
-//! Iranian smart split-routing, and anti-poisoning split DNS that respects BeforeIran overrides.
+//! Supports all 7 protocols, modern transports (with honest rejection of unsupported XHTTP),
+//! TLS/REALITY/Fragment, TUN/Gaming/Proxy modes, IPv6 leak blocking, native `urltest`
+//! auto-selection, LAN mixed inbound, built-in rule packs, and anti-poisoning split DNS.
 
 use crate::core::datasets::ResolvedDatasets;
+use crate::state::packs::expand_effective_rules;
 use crate::state::{
     AppSettings, DnsProtocol, ProtocolConfig, RoutingMode, RoutingRule, RuleAction, RuleKind,
     RulePriority, ServerNode, TlsConfig, TransportConfig, TunnelMode,
@@ -15,9 +17,11 @@ pub const OUTBOUND_DIRECT: &str = "direct";
 pub const OUTBOUND_PROXY: &str = "proxy";
 const DNS_DIRECT: &str = "dns-direct";
 const DNS_PROXY: &str = "dns-proxy";
+const MAX_URLTEST_NODES: usize = 32;
 
 pub struct CompileInput<'a> {
     pub node: Option<&'a ServerNode>,
+    pub all_nodes: &'a [ServerNode],
     pub settings: &'a AppSettings,
     pub rules: &'a [RoutingRule],
     pub datasets: Option<&'a ResolvedDatasets>,
@@ -26,19 +30,20 @@ pub struct CompileInput<'a> {
     pub clash_api_secret: &'a str,
 }
 
+/// Validates a node for sing-box 1.14 compatibility (rejecting Xray-only transports honestly).
+pub fn validate_node_for_singbox(node: &ServerNode) -> Result<(), String> {
+    node.validate()?;
+    if matches!(node.transport, TransportConfig::Xhttp { .. }) {
+        return Err(
+            "Xray XHTTP (SplitHTTP) transport is not supported by sing-box yet. Use WebSocket, gRPC, HTTPUpgrade, or REALITY TCP."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> {
     let settings = input.settings;
-    let is_direct_mode = settings.routing_mode == RoutingMode::Direct;
-
-    let node = if is_direct_mode {
-        None
-    } else {
-        let n = input
-            .node
-            .ok_or_else(|| "Select a proxy server before connecting".to_string())?;
-        n.validate()?;
-        Some(n)
-    };
 
     if input.resolved_direct_dns.parse::<IpAddr>().is_err() {
         return Err(format!(
@@ -52,11 +57,16 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
     match settings.tunnel_mode {
         TunnelMode::Vpn | TunnelMode::Gaming => {
             let mtu = settings.mtu.clamp(1280, 9000);
+            let addresses = if settings.block_ipv6_leaks {
+                json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+            } else {
+                json!(["172.19.0.1/30"])
+            };
             inbounds.push(json!({
                 "type": "tun",
                 "tag": "tun-in",
                 "interface_name": TUN_ADAPTER_NAME,
-                "address": ["172.19.0.1/30"],
+                "address": addresses,
                 "mtu": mtu,
                 "auto_route": true,
                 "strict_route": true,
@@ -73,78 +83,166 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         }
     }
 
-    // 2. Outbounds & Endpoints
+    // Optional LAN sharing mixed inbound (HTTP + SOCKS5 on 0.0.0.0:<lan_port>)
+    if settings.lan_share {
+        if settings.lan_port < 1024 {
+            return Err("LAN sharing port must be between 1024 and 65535".into());
+        }
+        if settings.tunnel_mode == TunnelMode::Proxy && settings.lan_port == settings.proxy_port {
+            return Err("LAN sharing port must differ from local proxy port".into());
+        }
+        let mut lan_in = Map::new();
+        lan_in.insert("type".into(), json!("mixed"));
+        lan_in.insert("tag".into(), json!("lan-in"));
+        lan_in.insert("listen".into(), json!("0.0.0.0"));
+        lan_in.insert("listen_port".into(), json!(settings.lan_port));
+        if settings.lan_auth {
+            let user = settings.lan_user.trim();
+            if user.is_empty() || settings.lan_password.chars().count() < 6 {
+                return Err(
+                    "LAN authentication requires a username and a password of at least 6 characters"
+                        .into(),
+                );
+            }
+            lan_in.insert(
+                "users".into(),
+                json!([{
+                    "username": user,
+                    "password": settings.lan_password
+                }]),
+            );
+        }
+        inbounds.push(Value::Object(lan_in));
+    }
+
+    // 2. Outbounds & Endpoints (single node OR native sing-box urltest auto-select)
     let mut outbounds = vec![json!({
         "type": "direct",
         "tag": OUTBOUND_DIRECT
     })];
     let mut endpoints = Vec::new();
+    let mut bootstrap_domains: Vec<String> = Vec::new();
 
-    if let Some(n) = node {
-        match &n.protocol {
-            ProtocolConfig::WireGuard { .. } => {
-                endpoints.push(build_wireguard_endpoint(n, OUTBOUND_PROXY));
-            }
-            _ => {
-                outbounds.push(build_proxy_outbound(
-                    n,
-                    OUTBOUND_PROXY,
-                    settings.tls_fragment_default,
-                ));
+    let push_bootstrap_host = |host: &str, list: &mut Vec<String>| {
+        if host.parse::<IpAddr>().is_err() {
+            let lower = host.trim().to_ascii_lowercase();
+            if !lower.is_empty() && !list.contains(&lower) {
+                list.push(lower);
             }
         }
-    }
+    };
 
-    // 3. DNS Servers & Rules
-    let mut dns_servers = vec![json!({
-        "tag": DNS_DIRECT,
-        "type": "udp",
-        "server": input.resolved_direct_dns
-    })];
+    if settings.auto_select_fastest {
+        let candidates: Vec<&ServerNode> = input
+            .all_nodes
+            .iter()
+            .filter(|n| validate_node_for_singbox(n).is_ok())
+            .take(MAX_URLTEST_NODES)
+            .collect();
 
-    if !is_direct_mode {
-        let proxy_dns = settings.proxy_dns.trim();
-        let server_obj = match settings.proxy_dns_protocol {
-            DnsProtocol::Udp => json!({
-                "tag": DNS_PROXY,
-                "type": "udp",
-                "server": proxy_dns,
-                "detour": OUTBOUND_PROXY
-            }),
-            DnsProtocol::Tls => json!({
-                "tag": DNS_PROXY,
-                "type": "tls",
-                "server": proxy_dns,
-                "server_port": 853,
-                "detour": OUTBOUND_PROXY
-            }),
-            DnsProtocol::Https => json!({
-                "tag": DNS_PROXY,
-                "type": "https",
-                "server": proxy_dns,
-                "server_port": 443,
-                "path": "/dns-query",
-                "detour": OUTBOUND_PROXY
-            }),
-        };
-        dns_servers.push(server_obj);
-    }
+        if candidates.is_empty() {
+            return Err("Add at least one valid server before connecting".into());
+        }
 
-    let mut dns_rules = Vec::new();
-    // Bootstrap proxy server hostname over direct DNS to avoid recursion loop.
-    if let Some(n) = node {
-        if n.server.parse::<IpAddr>().is_err() {
-            dns_rules.push(json!({
-                "domain": [n.server.to_ascii_lowercase()],
-                "action": "route",
-                "server": DNS_DIRECT
+        if candidates.len() == 1 {
+            let n = candidates[0];
+            push_bootstrap_host(&n.server, &mut bootstrap_domains);
+            emit_node_outbound(
+                n,
+                OUTBOUND_PROXY,
+                settings.tls_fragment_default,
+                &mut outbounds,
+                &mut endpoints,
+            )?;
+        } else {
+            let mut member_tags = Vec::with_capacity(candidates.len());
+            for (idx, n) in candidates.iter().enumerate() {
+                let tag = format!("srv-{idx}");
+                push_bootstrap_host(&n.server, &mut bootstrap_domains);
+                emit_node_outbound(
+                    n,
+                    &tag,
+                    settings.tls_fragment_default,
+                    &mut outbounds,
+                    &mut endpoints,
+                )?;
+                member_tags.push(tag);
+            }
+            outbounds.push(json!({
+                "type": "urltest",
+                "tag": OUTBOUND_PROXY,
+                "outbounds": member_tags,
+                "url": "https://www.gstatic.com/generate_204",
+                "interval": "3m",
+                "tolerance": 50,
+                "interrupt_exist_connections": false
             }));
         }
+    } else {
+        let n = input
+            .node
+            .ok_or_else(|| "Select a proxy server before connecting".to_string())?;
+        validate_node_for_singbox(n)?;
+        push_bootstrap_host(&n.server, &mut bootstrap_domains);
+        emit_node_outbound(
+            n,
+            OUTBOUND_PROXY,
+            settings.tls_fragment_default,
+            &mut outbounds,
+            &mut endpoints,
+        )?;
+    }
+
+    // Expand user rules + enabled built-in packs once for DNS & Route compilation.
+    let effective_rules = expand_effective_rules(input.rules, &settings.enabled_packs);
+
+    // 3. DNS Servers & Rules
+    let proxy_dns = settings.proxy_dns.trim();
+    let proxy_dns_obj = match settings.proxy_dns_protocol {
+        DnsProtocol::Udp => json!({
+            "tag": DNS_PROXY,
+            "type": "udp",
+            "server": proxy_dns,
+            "detour": OUTBOUND_PROXY
+        }),
+        DnsProtocol::Tls => json!({
+            "tag": DNS_PROXY,
+            "type": "tls",
+            "server": proxy_dns,
+            "server_port": 853,
+            "detour": OUTBOUND_PROXY
+        }),
+        DnsProtocol::Https => json!({
+            "tag": DNS_PROXY,
+            "type": "https",
+            "server": proxy_dns,
+            "server_port": 443,
+            "path": "/dns-query",
+            "detour": OUTBOUND_PROXY
+        }),
+    };
+    let dns_servers = vec![
+        json!({
+            "tag": DNS_DIRECT,
+            "type": "udp",
+            "server": input.resolved_direct_dns
+        }),
+        proxy_dns_obj,
+    ];
+
+    let mut dns_rules = Vec::new();
+    // Bootstrap all proxy server hostnames over direct DNS to avoid recursion loop.
+    if !bootstrap_domains.is_empty() {
+        dns_rules.push(json!({
+            "domain": bootstrap_domains,
+            "action": "route",
+            "server": DNS_DIRECT
+        }));
     }
 
     if settings.routing_mode == RoutingMode::Smart {
         let (user_direct_domains, user_direct_suffixes, user_proxy_domains, user_proxy_suffixes) =
-            collect_dns_rule_lists(input.rules);
+            collect_dns_rule_lists(&effective_rules);
 
         // If user rules have priority BEFORE Iran, route explicit Proxy domain overrides to dns-proxy first!
         if settings.rule_priority == RulePriority::BeforeIran
@@ -200,12 +298,6 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         }
     }
 
-    let dns_final = if is_direct_mode {
-        DNS_DIRECT
-    } else {
-        DNS_PROXY
-    };
-
     // 4. Route Rules
     let mut route_rules = Vec::new();
 
@@ -234,10 +326,18 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         "outbound": OUTBOUND_DIRECT
     }));
 
+    // Block public IPv6 in TUN mode so native ISP IPv6 never leaks around IPv4-only proxies
+    if settings.tunnel_mode.uses_tun() && settings.block_ipv6_leaks {
+        route_rules.push(json!({
+            "ip_version": 6,
+            "action": "reject"
+        }));
+    }
+
     let mut rule_sets = Vec::new();
     match settings.routing_mode {
         RoutingMode::Smart => {
-            let user_entries = build_custom_route_rules(input.rules);
+            let user_entries = build_custom_route_rules(&effective_rules);
             let mut ir_entries = vec![json!({
                 "domain_suffix": ["ir"],
                 "outbound": OUTBOUND_DIRECT
@@ -277,31 +377,22 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
             }
         }
         RoutingMode::Global => {
-            // Only apply explicit Block rules in Global mode; everything else goes to proxy.
-            for r in input.rules.iter().filter(|r| r.enabled && r.action == RuleAction::Block) {
-                route_rules.push(custom_rule_to_json(r));
-            }
-        }
-        RoutingMode::Direct => {
-            // Direct mode sends everything directly; only honor explicit Block rules.
-            for r in input.rules.iter().filter(|r| r.enabled && r.action == RuleAction::Block) {
+            // Apply explicit Block rules (including AdBlock pack) in Global mode; everything else goes to proxy.
+            for r in effective_rules
+                .iter()
+                .filter(|r| r.enabled && r.action == RuleAction::Block)
+            {
                 route_rules.push(custom_rule_to_json(r));
             }
         }
     }
-
-    let final_outbound = if is_direct_mode {
-        OUTBOUND_DIRECT
-    } else {
-        OUTBOUND_PROXY
-    };
 
     let mut route_obj = json!({
         "auto_detect_interface": true,
         "find_process": true,
         "default_domain_resolver": DNS_DIRECT,
         "rules": route_rules,
-        "final": final_outbound
+        "final": OUTBOUND_PROXY
     });
     if !rule_sets.is_empty() {
         route_obj["rule_set"] = Value::Array(rule_sets);
@@ -315,7 +406,7 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         "dns": {
             "servers": dns_servers,
             "rules": dns_rules,
-            "final": dns_final,
+            "final": DNS_PROXY,
             "strategy": "ipv4_only"
         },
         "inbounds": inbounds,
@@ -349,7 +440,7 @@ pub fn compile_probe_config(
     secret: &str,
     tls_fragment_default: bool,
 ) -> Result<Value, String> {
-    node.validate()?;
+    validate_node_for_singbox(node)?;
     let dns_ip = if direct_dns.parse::<IpAddr>().is_ok() {
         direct_dns
     } else {
@@ -358,18 +449,13 @@ pub fn compile_probe_config(
 
     let mut outbounds = vec![json!({ "type": "direct", "tag": OUTBOUND_DIRECT })];
     let mut endpoints = Vec::new();
-    match &node.protocol {
-        ProtocolConfig::WireGuard { .. } => {
-            endpoints.push(build_wireguard_endpoint(node, OUTBOUND_PROXY));
-        }
-        _ => {
-            outbounds.push(build_proxy_outbound(
-                node,
-                OUTBOUND_PROXY,
-                tls_fragment_default,
-            ));
-        }
-    }
+    emit_node_outbound(
+        node,
+        OUTBOUND_PROXY,
+        tls_fragment_default,
+        &mut outbounds,
+        &mut endpoints,
+    )?;
 
     let mut root = json!({
         "log": { "level": "error" },
@@ -405,6 +491,24 @@ pub fn compile_probe_config(
         root["endpoints"] = Value::Array(endpoints);
     }
     Ok(root)
+}
+
+fn emit_node_outbound(
+    node: &ServerNode,
+    tag: &str,
+    tls_fragment_default: bool,
+    outbounds: &mut Vec<Value>,
+    endpoints: &mut Vec<Value>,
+) -> Result<(), String> {
+    match &node.protocol {
+        ProtocolConfig::WireGuard { .. } => {
+            endpoints.push(build_wireguard_endpoint(node, tag));
+        }
+        _ => {
+            outbounds.push(build_proxy_outbound(node, tag, tls_fragment_default)?);
+        }
+    }
+    Ok(())
 }
 
 fn collect_dns_rule_lists(
@@ -534,9 +638,9 @@ fn build_tls_object(tls: &TlsConfig, server: &str, tls_fragment_default: bool) -
     Some(Value::Object(obj))
 }
 
-fn build_transport_object(transport: &TransportConfig) -> Option<Value> {
+fn build_transport_object(transport: &TransportConfig) -> Result<Option<Value>, String> {
     match transport {
-        TransportConfig::Tcp => None,
+        TransportConfig::Tcp => Ok(None),
         TransportConfig::Ws {
             path,
             host,
@@ -557,7 +661,7 @@ fn build_transport_object(transport: &TransportConfig) -> Option<Value> {
             if let Some(hdr) = early_data_header_name {
                 obj.insert("early_data_header_name".into(), json!(hdr));
             }
-            Some(Value::Object(obj))
+            Ok(Some(Value::Object(obj)))
         }
         TransportConfig::Grpc { service_name } => {
             let mut obj = Map::new();
@@ -565,7 +669,7 @@ fn build_transport_object(transport: &TransportConfig) -> Option<Value> {
             if let Some(sn) = service_name {
                 obj.insert("service_name".into(), json!(sn));
             }
-            Some(Value::Object(obj))
+            Ok(Some(Value::Object(obj)))
         }
         TransportConfig::HttpUpgrade { path, host } => {
             let mut obj = Map::new();
@@ -576,7 +680,7 @@ fn build_transport_object(transport: &TransportConfig) -> Option<Value> {
             if let Some(h) = host {
                 obj.insert("host".into(), json!(h));
             }
-            Some(Value::Object(obj))
+            Ok(Some(Value::Object(obj)))
         }
         TransportConfig::Http { path, host } => {
             let mut obj = Map::new();
@@ -587,24 +691,20 @@ fn build_transport_object(transport: &TransportConfig) -> Option<Value> {
             if let Some(h) = host {
                 obj.insert("host".into(), json!([h]));
             }
-            Some(Value::Object(obj))
+            Ok(Some(Value::Object(obj)))
         }
-        TransportConfig::Xhttp { path, host, mode } => {
-            let mut obj = Map::new();
-            obj.insert("type".into(), json!("httpupgrade"));
-            if let Some(p) = path {
-                obj.insert("path".into(), json!(p));
-            }
-            if let Some(h) = host {
-                obj.insert("host".into(), json!(h));
-            }
-            let _ = mode;
-            Some(Value::Object(obj))
-        }
+        TransportConfig::Xhttp { .. } => Err(
+            "Xray XHTTP (SplitHTTP) transport is not supported by sing-box yet. Use WebSocket, gRPC, HTTPUpgrade, or REALITY TCP."
+                .into(),
+        ),
     }
 }
 
-fn build_proxy_outbound(node: &ServerNode, tag: &str, tls_fragment_default: bool) -> Value {
+fn build_proxy_outbound(
+    node: &ServerNode,
+    tag: &str,
+    tls_fragment_default: bool,
+) -> Result<Value, String> {
     let mut obj = Map::new();
     obj.insert("tag".into(), json!(tag));
     obj.insert("server".into(), json!(node.server));
@@ -628,7 +728,7 @@ fn build_proxy_outbound(node: &ServerNode, tag: &str, tls_fragment_default: bool
                     obj.insert("packet_encoding".into(), json!(pe));
                 }
             }
-            if let Some(tr) = build_transport_object(&node.transport) {
+            if let Some(tr) = build_transport_object(&node.transport)? {
                 obj.insert("transport".into(), tr);
             }
             if let Some(tls) = build_tls_object(&node.tls, &node.server, tls_fragment_default) {
@@ -644,7 +744,7 @@ fn build_proxy_outbound(node: &ServerNode, tag: &str, tls_fragment_default: bool
             obj.insert("uuid".into(), json!(uuid));
             obj.insert("security".into(), json!(security));
             obj.insert("alter_id".into(), json!(alter_id));
-            if let Some(tr) = build_transport_object(&node.transport) {
+            if let Some(tr) = build_transport_object(&node.transport)? {
                 obj.insert("transport".into(), tr);
             }
             if let Some(tls) = build_tls_object(&node.tls, &node.server, tls_fragment_default) {
@@ -654,7 +754,7 @@ fn build_proxy_outbound(node: &ServerNode, tag: &str, tls_fragment_default: bool
         ProtocolConfig::Trojan { password } => {
             obj.insert("type".into(), json!("trojan"));
             obj.insert("password".into(), json!(password));
-            if let Some(tr) = build_transport_object(&node.transport) {
+            if let Some(tr) = build_transport_object(&node.transport)? {
                 obj.insert("transport".into(), tr);
             }
             if let Some(tls) = build_tls_object(&node.tls, &node.server, tls_fragment_default) {
@@ -725,7 +825,7 @@ fn build_proxy_outbound(node: &ServerNode, tag: &str, tls_fragment_default: bool
         }
     }
 
-    Value::Object(obj)
+    Ok(Value::Object(obj))
 }
 
 fn build_wireguard_endpoint(node: &ServerNode, tag: &str) -> Value {
@@ -792,6 +892,7 @@ mod tests {
         };
         let cfg = compile_tunnel_config(&CompileInput {
             node: Some(&node),
+            all_nodes: &[node.clone()],
             settings: &settings,
             rules: &rules,
             datasets: Some(&ds),
@@ -817,6 +918,7 @@ mod tests {
         settings.games = vec!["valorant.exe".into()];
         let cfg = compile_tunnel_config(&CompileInput {
             node: Some(&node),
+            all_nodes: &[node.clone()],
             settings: &settings,
             rules: &[],
             datasets: None,
@@ -841,6 +943,7 @@ mod tests {
         let settings = AppSettings::default();
         let cfg = compile_tunnel_config(&CompileInput {
             node: Some(&node),
+            all_nodes: &[node.clone()],
             settings: &settings,
             rules: &[],
             datasets: None,
@@ -852,5 +955,95 @@ mod tests {
         assert_eq!(cfg["endpoints"][0]["type"], "wireguard");
         assert_eq!(cfg["endpoints"][0]["tag"], OUTBOUND_PROXY);
         assert_eq!(cfg["outbounds"].as_array().unwrap().len(), 1); // only "direct"
+    }
+
+    #[test]
+    fn urltest_emits_multi_server_outbound_and_bootstrap_dns() {
+        let n1 = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        let n2 = parse_uri("trojan://pw2@b.example.com:443?sni=b.example.com#B", None).unwrap();
+        let mut settings = AppSettings::default();
+        settings.auto_select_fastest = true;
+        let cfg = compile_tunnel_config(&CompileInput {
+            node: None,
+            all_nodes: &[n1, n2],
+            settings: &settings,
+            rules: &[],
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+        })
+        .unwrap();
+
+        let outbounds = cfg["outbounds"].as_array().unwrap();
+        let urltest = outbounds
+            .iter()
+            .find(|o| o["tag"] == OUTBOUND_PROXY)
+            .unwrap();
+        assert_eq!(urltest["type"], "urltest");
+        assert_eq!(urltest["outbounds"], json!(["srv-0", "srv-1"]));
+        let bootstrap = &cfg["dns"]["rules"][0]["domain"];
+        assert_eq!(bootstrap, &json!(["a.example.com", "b.example.com"]));
+    }
+
+    #[test]
+    fn tun_ipv6_leak_block_and_lan_inbound_and_packs() {
+        let n1 = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        let mut settings = AppSettings::default();
+        settings.block_ipv6_leaks = true;
+        settings.lan_share = true;
+        settings.lan_port = 10809;
+        settings.lan_auth = true;
+        settings.lan_user = "ls".into();
+        settings.lan_password = "Secret123".into();
+        settings.enabled_packs = vec!["adblock".into()];
+
+        let cfg = compile_tunnel_config(&CompileInput {
+            node: Some(&n1),
+            all_nodes: &[n1.clone()],
+            settings: &settings,
+            rules: &[],
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+        })
+        .unwrap();
+
+        let inbounds = cfg["inbounds"].as_array().unwrap();
+        assert_eq!(inbounds[0]["address"].as_array().unwrap().len(), 2);
+        assert_eq!(inbounds[1]["tag"], "lan-in");
+        assert_eq!(inbounds[1]["listen"], "0.0.0.0");
+        assert_eq!(inbounds[1]["users"][0]["username"], "ls");
+
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(route_rules
+            .iter()
+            .any(|r| r["ip_version"] == 6 && r["action"] == "reject"));
+        assert!(route_rules
+            .iter()
+            .any(|r| r["domain_suffix"] == json!(["doubleclick.net"]) && r["action"] == "reject"));
+    }
+
+    #[test]
+    fn xhttp_transport_returns_honest_error() {
+        let node = parse_uri(
+            "vless://11111111-2222-3333-4444-555555555555@x.example.com:443?type=xhttp&security=tls#XH",
+            None,
+        )
+        .unwrap();
+        let settings = AppSettings::default();
+        let err = compile_tunnel_config(&CompileInput {
+            node: Some(&node),
+            all_nodes: &[node.clone()],
+            settings: &settings,
+            rules: &[],
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+        })
+        .unwrap_err();
+        assert!(err.contains("XHTTP"));
     }
 }

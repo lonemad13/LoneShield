@@ -68,8 +68,7 @@ fn render_prerequisites(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnap
         return;
     }
     let settings = &snap.persisted.settings;
-    let needs_server =
-        settings.routing_mode != RoutingMode::Direct && snap.persisted.servers.is_empty();
+    let needs_server = snap.persisted.servers.is_empty();
     let needs_datasets = settings.routing_mode == RoutingMode::Smart && !snap.datasets.ready;
     let needs_singbox = !snap.singbox_found;
     let needs_admin = settings.tunnel_mode.uses_tun() && !snap.elevated;
@@ -207,6 +206,10 @@ fn render_hero_card(
                                     });
                                     let subline = if running {
                                         format!("{} · {}", tun.server_name, tun.server_address)
+                                    } else if snap.persisted.settings.auto_select_fastest
+                                        && snap.persisted.servers.len() >= 2
+                                    {
+                                        t!("dash-auto-fastest").to_string()
                                     } else if let Some(s) = active_server {
                                         format!(
                                             "{} · {} · {}",
@@ -268,8 +271,9 @@ fn render_hero_card(
                                     t!("action-connect")
                                 };
                                 let can_connect = snap.singbox_found
-                                    && (snap.persisted.settings.routing_mode == RoutingMode::Direct
-                                        || active_server.is_some());
+                                    && (active_server.is_some()
+                                        || (snap.persisted.settings.auto_select_fastest
+                                            && !snap.persisted.servers.is_empty()));
                                 if ui
                                     .button(label)
                                     .icon(IconName::Power)
@@ -353,29 +357,40 @@ fn render_hero_card(
                     });
             }
 
-            // Server picker row
+            // Server picker row (supports 1-click live switching while connected + native urltest Auto mode!)
             if !snap.persisted.servers.is_empty() {
-                let options: Vec<(String, String)> = snap
-                    .persisted
-                    .servers
-                    .iter()
-                    .map(|s| {
-                        (
-                            s.id.clone(),
-                            format!(
-                                "{} · {} ({})",
-                                s.name,
-                                s.protocol.protocol_label(),
-                                s.address_display()
-                            ),
-                        )
-                    })
-                    .collect();
-                let mut selected = snap
-                    .persisted
-                    .active_server_id
-                    .clone()
-                    .unwrap_or_else(|| options[0].0.clone());
+                const AUTO_KEY: &str = "__auto_fastest__";
+                let transitioning = matches!(
+                    tun.state,
+                    ConnectionState::Starting
+                        | ConnectionState::Stopping
+                        | ConnectionState::Reconnecting
+                );
+                let mut options: Vec<(String, String)> = Vec::new();
+                if snap.persisted.servers.len() >= 2 {
+                    options.push((AUTO_KEY.to_string(), t!("dash-auto-fastest").to_string()));
+                }
+                for s in &snap.persisted.servers {
+                    options.push((
+                        s.id.clone(),
+                        format!(
+                            "{} · {} ({})",
+                            s.name,
+                            s.protocol.protocol_label(),
+                            s.address_display()
+                        ),
+                    ));
+                }
+                let mut selected = if snap.persisted.settings.auto_select_fastest
+                    && snap.persisted.servers.len() >= 2
+                {
+                    AUTO_KEY.to_string()
+                } else {
+                    snap.persisted
+                        .active_server_id
+                        .clone()
+                        .unwrap_or_else(|| snap.persisted.servers[0].id.clone())
+                };
                 ui.row()
                     .w_fill()
                     .items_center()
@@ -383,10 +398,14 @@ fn render_hero_card(
                     .children(|ui| {
                         let sel = ui
                             .select(&mut selected, &options)
-                            .disabled(running)
+                            .disabled(transitioning)
                             .w_fill();
                         if sel.changed() {
-                            app.set_active_server(selected);
+                            if selected == AUTO_KEY {
+                                app.trigger_set_auto_select(true);
+                            } else {
+                                app.trigger_switch_server(selected);
+                            }
                         }
                         if ui
                             .button(t!("nav-add-connection"))
@@ -535,7 +554,6 @@ fn render_simple_routing_summary(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap:
     let (mode_title, mode_desc) = match snap.persisted.settings.routing_mode {
         RoutingMode::Smart => (t!("routing-smart"), t!("routing-smart-desc")),
         RoutingMode::Global => (t!("routing-global"), t!("routing-global-desc")),
-        RoutingMode::Direct => (t!("routing-direct"), t!("routing-direct-desc")),
     };
     card(ui, |ui| {
         card_header(ui, mode_title.to_string(), Some(mode_desc.to_string()), |ui| {

@@ -3,17 +3,21 @@
 
 pub mod components;
 pub mod dashboard;
+pub mod diagnostics;
 pub mod locale;
 pub mod logs;
 pub mod rules;
 pub mod servers;
 pub mod settings;
+pub mod sharing;
 pub mod splash;
 pub mod theme;
 
+use crate::core::diagnostics::DiagnosticsReport;
+use crate::core::singbox::TUN_ADAPTER_NAME;
 use crate::core::ConnectionState;
 use crate::service::{AppController, AppSnapshot};
-use crate::state::{AppSettings, InterfaceMode, Language, RuleAction, RuleKind};
+use crate::state::{AppSettings, InterfaceMode, Language, RuleAction, RuleKind, TunnelMode};
 use crate::ui::components::{pill, state_color, state_label};
 use crate::ui::logs::{LogFilterKind, LogRouteFilter};
 use crate::ui::splash::{render_splash, SplashAction, SplashState};
@@ -21,9 +25,11 @@ use crate::win::autostart::{self, RunningApp};
 use crate::win::updater::{DownloadProgress, UpdateInfo};
 use cpui::{
     t, App, AppControl, Appearance, Bitmap, ClipboardImage, Context, IconName, Offscreen, Options,
-    Ui, Window,
+    Shortcut, Ui, Window,
 };
-use cpui_desktop::{SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu};
+use cpui_desktop::{
+    Event as HotkeyEvent, GlobalShortcuts, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu,
+};
 use cpui_notify::{Notification, Notifications};
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -43,6 +49,8 @@ pub enum Page {
     Servers,
     Add,
     Rules,
+    Sharing,
+    Diagnostics,
     Logs,
     Settings,
 }
@@ -50,6 +58,8 @@ pub enum Page {
 enum BgResult {
     Connected(Result<(), String>),
     Disconnected(Result<(), String>),
+    SwitchedServer(Result<(), String>),
+    AutoSelectUpdated(Result<(), String>),
     Unlocked(Result<(), String>),
     DatasetsUpdated(Result<(), String>),
     SubAdded(Result<String, String>),
@@ -60,6 +70,10 @@ enum BgResult {
     SpeedTested(String, Result<(f64, f64), String>),
     FastestSelected(Result<(String, u64), String>),
     PublicIp(Option<String>),
+    LanIp(Option<String>),
+    DiagnosticsDone(DiagnosticsReport),
+    BackupExported(Result<(), String>),
+    BackupRestored(Result<usize, String>),
     SingboxVersion(Result<String, String>),
     UpdateChecked {
         from_splash: bool,
@@ -78,6 +92,8 @@ pub struct LoneShieldApp {
     instance: Option<SingleInstance>,
     tray: Option<Tray>,
     tray_signature: String,
+    shortcuts: Option<GlobalShortcuts>,
+    hotkey_registered: bool,
     notifications: Option<Notifications>,
     brand_mark: Option<Bitmap>,
     window_icon: Option<Bitmap>,
@@ -101,6 +117,7 @@ pub struct LoneShieldApp {
     pub add_feedback: Option<String>,
     pub renaming_sub: Option<(String, String)>,
     pub edit_server_draft: Option<(String, String, String, u16)>,
+    pub share_server_node: Option<(String, String)>,
     pub pending_delete_server: Option<String>,
     pub pending_remove_sub: Option<String>,
 
@@ -110,11 +127,21 @@ pub struct LoneShieldApp {
     pub new_rule_action: RuleAction,
     pub rule_error: Option<String>,
     pub import_rules_text: String,
+    pub route_test_host: String,
+    pub route_test_app: String,
+
+    pub lan_ip: Option<String>,
+    pub lan_draft: Option<(u16, String, String)>,
+    pub diag_report: Option<DiagnosticsReport>,
 
     pub log_kind: LogFilterKind,
     pub log_route: LogRouteFilter,
 
     pub settings_draft: Option<AppSettings>,
+    pub backup_export_path: Option<std::path::PathBuf>,
+    pub backup_restore_path: Option<std::path::PathBuf>,
+    pub backup_pw: String,
+    pub backup_pw_confirm: String,
     pub singbox_version_text: Option<String>,
     pub update_info: Option<UpdateInfo>,
     pending_quit: bool,
@@ -170,6 +197,8 @@ impl LoneShieldApp {
             instance,
             tray: None,
             tray_signature: String::new(),
+            shortcuts: None,
+            hotkey_registered: false,
             notifications: None,
             brand_mark: Bitmap::from_png(BRAND_MARK_PNG).ok(),
             window_icon: Bitmap::from_png(WINDOW_PNG).ok(),
@@ -190,6 +219,7 @@ impl LoneShieldApp {
             add_feedback: None,
             renaming_sub: None,
             edit_server_draft: None,
+            share_server_node: None,
             pending_delete_server: None,
             pending_remove_sub: None,
             new_rule_kind: RuleKind::DomainSuffix,
@@ -198,9 +228,18 @@ impl LoneShieldApp {
             new_rule_action: RuleAction::Direct,
             rule_error: None,
             import_rules_text: String::new(),
+            route_test_host: String::new(),
+            route_test_app: String::new(),
+            lan_ip: None,
+            lan_draft: None,
+            diag_report: None,
             log_kind: LogFilterKind::Connections,
             log_route: LogRouteFilter::Any,
             settings_draft: None,
+            backup_export_path: None,
+            backup_restore_path: None,
+            backup_pw: String::new(),
+            backup_pw_confirm: String::new(),
             singbox_version_text: None,
             update_info: None,
             pending_quit: false,
@@ -250,7 +289,17 @@ impl LoneShieldApp {
                     d.subscription_refresh = updated.subscription_refresh;
                     d.games = updated.games;
                     d.tls_fragment_default = updated.tls_fragment_default;
+                    d.auto_select_fastest = updated.auto_select_fastest;
+                    d.enabled_packs = updated.enabled_packs;
+                    d.block_ipv6_leaks = updated.block_ipv6_leaks;
+                    d.lan_share = updated.lan_share;
+                    d.lan_port = updated.lan_port;
+                    d.lan_auth = updated.lan_auth;
+                    d.lan_user = updated.lan_user;
+                    d.lan_password = updated.lan_password;
+                    d.global_hotkey_enabled = updated.global_hotkey_enabled;
                 }
+                self.tray_signature.clear();
             }
             Err(e) => self.pending_toasts.push(e),
         }
@@ -275,13 +324,6 @@ impl LoneShieldApp {
         self.set_language(ui, cur.toggle());
     }
 
-    pub fn set_active_server(&mut self, id: String) {
-        if let Err(e) = self.ctrl.set_active_server(id) {
-            self.pending_toasts.push(e);
-        }
-        self.tray_signature.clear();
-    }
-
     pub fn refresh_running_apps(&mut self) {
         self.running_apps = autostart::running_programs();
     }
@@ -297,6 +339,53 @@ impl LoneShieldApp {
         let ctrl = Arc::clone(&self.ctrl);
         self.spawn_job("tunnel-stop", async move {
             BgResult::Disconnected(ctrl.disconnect().await)
+        });
+    }
+
+    pub fn trigger_switch_server(&mut self, id: String) {
+        let ctrl = Arc::clone(&self.ctrl);
+        self.spawn_job("tunnel", async move {
+            BgResult::SwitchedServer(ctrl.switch_server(id).await)
+        });
+        self.tray_signature.clear();
+    }
+
+    pub fn trigger_set_auto_select(&mut self, enabled: bool) {
+        let ctrl = Arc::clone(&self.ctrl);
+        self.spawn_job("tunnel", async move {
+            BgResult::AutoSelectUpdated(ctrl.set_auto_select(enabled).await)
+        });
+        self.tray_signature.clear();
+    }
+
+    pub fn trigger_refresh_lan_ip(&mut self) {
+        self.spawn_job("lan-ip", async move {
+            let ip = tokio::task::spawn_blocking(|| crate::win::local_lan_ipv4(TUN_ADAPTER_NAME))
+                .await
+                .ok()
+                .flatten();
+            BgResult::LanIp(ip)
+        });
+    }
+
+    pub fn trigger_run_diagnostics(&mut self) {
+        let ctrl = Arc::clone(&self.ctrl);
+        self.spawn_job("diagnostics", async move {
+            BgResult::DiagnosticsDone(ctrl.run_diagnostics().await)
+        });
+    }
+
+    pub fn trigger_export_backup(&mut self, path: std::path::PathBuf, password: String) {
+        let ctrl = Arc::clone(&self.ctrl);
+        self.spawn_job("backup-export", async move {
+            BgResult::BackupExported(ctrl.export_encrypted_backup(path, password).await)
+        });
+    }
+
+    pub fn trigger_restore_backup(&mut self, path: std::path::PathBuf, password: String) {
+        let ctrl = Arc::clone(&self.ctrl);
+        self.spawn_job("backup-restore", async move {
+            BgResult::BackupRestored(ctrl.restore_encrypted_backup(path, password).await)
         });
     }
 
@@ -433,6 +522,36 @@ impl LoneShieldApp {
                     self.pending_toasts.push(e);
                 }
                 BgResult::Disconnected(Ok(())) => {}
+                BgResult::SwitchedServer(Ok(())) => {
+                    self.tray_signature.clear();
+                }
+                BgResult::SwitchedServer(Err(e)) => self.pending_toasts.push(e),
+                BgResult::AutoSelectUpdated(Ok(())) => {
+                    self.tray_signature.clear();
+                }
+                BgResult::AutoSelectUpdated(Err(e)) => self.pending_toasts.push(e),
+                BgResult::LanIp(ip) => {
+                    self.lan_ip = ip;
+                }
+                BgResult::DiagnosticsDone(report) => {
+                    if let Some(ip) = &report.public_ip {
+                        self.public_ip = Some(ip.clone());
+                    }
+                    self.diag_report = Some(report);
+                }
+                BgResult::BackupExported(Ok(())) => {
+                    self.pending_toasts.push("Encrypted backup saved".into());
+                }
+                BgResult::BackupExported(Err(e)) => self.pending_toasts.push(e),
+                BgResult::BackupRestored(Ok(count)) => {
+                    self.settings_draft = None;
+                    self.lan_draft = None;
+                    self.language_synced = None;
+                    self.tray_signature.clear();
+                    self.pending_toasts
+                        .push(format!("Backup restored ({count} servers)"));
+                }
+                BgResult::BackupRestored(Err(e)) => self.pending_toasts.push(e),
                 BgResult::Unlocked(Ok(())) => {
                     self.pending_toasts.push("Network unlocked".into());
                 }
@@ -545,16 +664,38 @@ impl LoneShieldApp {
         }
     }
 
+    fn sync_hotkey(&mut self, enabled: bool) {
+        let Some(shortcuts) = &self.shortcuts else {
+            return;
+        };
+        let Some(combo) = Shortcut::parse("ctrl-alt-l") else {
+            return;
+        };
+        if enabled && !self.hotkey_registered {
+            if shortcuts.register(combo, "Toggle LoneShield VPN").is_ok() {
+                self.hotkey_registered = true;
+            }
+        } else if !enabled && self.hotkey_registered {
+            let _ = shortcuts.unregister(combo);
+            self.hotkey_registered = false;
+        }
+    }
+
     fn sync_tray(&mut self, snap: &AppSnapshot) {
         let Some(tray) = &self.tray else {
             return;
         };
+        let s = &snap.persisted.settings;
         let sig = format!(
-            "{:?}|{}|{:?}|{:?}",
+            "{:?}|{}|{:?}|{:?}|{:?}|{}|{:?}|{}",
             snap.tunnel.state,
             snap.tunnel.server_name,
             snap.tunnel.latency_ms,
-            snap.persisted.settings.language
+            s.language,
+            s.tunnel_mode,
+            s.auto_select_fastest,
+            snap.persisted.active_server_id,
+            snap.persisted.servers.len(),
         );
         if sig == self.tray_signature {
             return;
@@ -580,11 +721,56 @@ impl LoneShieldApp {
             t!("tray-connect").to_string()
         };
 
-        let menu = TrayMenu::new()
+        let mode_menu = TrayMenu::new()
+            .item(
+                TrayItem::new("mode:vpn", t!("mode-vpn").to_string())
+                    .checked(s.tunnel_mode == TunnelMode::Vpn)
+                    .disabled(active),
+            )
+            .item(
+                TrayItem::new("mode:gaming", t!("mode-gaming").to_string())
+                    .checked(s.tunnel_mode == TunnelMode::Gaming)
+                    .disabled(active),
+            )
+            .item(
+                TrayItem::new("mode:proxy", t!("mode-proxy").to_string())
+                    .checked(s.tunnel_mode == TunnelMode::Proxy)
+                    .disabled(active),
+            );
+
+        let mut menu = TrayMenu::new()
             .item(TrayItem::new("status", status_text).disabled(true))
             .separator()
             .item(TrayItem::new("open", t!("tray-open").to_string()))
             .item(TrayItem::new(toggle_id, toggle_label))
+            .separator()
+            .submenu(t!("tray-mode").to_string(), mode_menu);
+
+        if !snap.persisted.servers.is_empty() {
+            let mut srv_menu = TrayMenu::new();
+            if snap.persisted.servers.len() >= 2 {
+                srv_menu = srv_menu
+                    .item(
+                        TrayItem::new("srv:auto", t!("tray-auto-fastest").to_string())
+                            .checked(s.auto_select_fastest),
+                    )
+                    .separator();
+            }
+            for node in snap.persisted.servers.iter().take(12) {
+                let is_sel = !s.auto_select_fastest
+                    && snap.persisted.active_server_id.as_deref() == Some(node.id.as_str());
+                srv_menu = srv_menu.item(
+                    TrayItem::new(
+                        format!("srv:{}", node.id),
+                        format!("{} ({})", node.name, node.protocol.protocol_label()),
+                    )
+                    .checked(is_sel),
+                );
+            }
+            menu = menu.submenu(t!("tray-servers").to_string(), srv_menu);
+        }
+
+        menu = menu
             .separator()
             .item(TrayItem::new("quit", t!("tray-quit").to_string()));
         tray.set_menu(&menu);
@@ -675,6 +861,20 @@ impl LoneShieldApp {
                         self.page = Page::Rules;
                     }
                     if ui
+                        .sidebar_item(&mut current, Page::Sharing, t!("nav-sharing"))
+                        .icon(IconName::Wifi)
+                        .clicked()
+                    {
+                        self.page = Page::Sharing;
+                    }
+                    if ui
+                        .sidebar_item(&mut current, Page::Diagnostics, t!("nav-diagnostics"))
+                        .icon(IconName::Wrench)
+                        .clicked()
+                    {
+                        self.page = Page::Diagnostics;
+                    }
+                    if ui
                         .sidebar_item(&mut current, Page::Logs, t!("nav-logs"))
                         .icon(IconName::FileText)
                         .clicked()
@@ -763,6 +963,8 @@ impl LoneShieldApp {
             Page::Servers => servers::render_servers(ui, self, snap),
             Page::Add => servers::render_add_connection(ui, self, snap),
             Page::Rules => rules::render_rules(ui, self, snap),
+            Page::Sharing => sharing::render_sharing(ui, self, snap),
+            Page::Diagnostics => diagnostics::render_diagnostics(ui, self, snap),
             Page::Logs => logs::render_logs(ui, self, snap),
             Page::Settings => settings::render_settings(ui, self, snap),
         });
@@ -861,9 +1063,13 @@ impl App for LoneShieldApp {
             }
             if let Ok(tray_bmp) = Bitmap::from_png(TRAY_PNG) {
                 if let Ok(tray) = Tray::new(APP_INSTANCE_ID, &tray_bmp) {
-                    tray.wake_with(waker);
+                    tray.wake_with(waker.clone());
                     self.tray = Some(tray);
                 }
+            }
+            if let Ok(sc) = GlobalShortcuts::new(APP_INSTANCE_ID) {
+                sc.wake_with(waker);
+                self.shortcuts = Some(sc);
             }
 
             if !self.start_hidden {
@@ -885,6 +1091,20 @@ impl App for LoneShieldApp {
             }
         }
 
+        // Handle global shortcut (Ctrl+Alt+L toggles connect/disconnect)
+        let hotkey_pressed = self
+            .shortcuts
+            .iter()
+            .flat_map(GlobalShortcuts::events)
+            .any(|ev| matches!(ev, HotkeyEvent::Pressed(_)));
+        if hotkey_pressed {
+            if self.ctrl.supervisor.snapshot().state.is_active() {
+                self.trigger_disconnect();
+            } else {
+                self.trigger_connect();
+            }
+        }
+
         // Handle tray icon events
         let tray_events: Vec<TrayEvent> = self
             .tray
@@ -897,6 +1117,22 @@ impl App for LoneShieldApp {
                 TrayEvent::Menu(id) if id == "open" => focus_main = true,
                 TrayEvent::Menu(id) if id == "connect" => self.trigger_connect(),
                 TrayEvent::Menu(id) if id == "disconnect" => self.trigger_disconnect(),
+                TrayEvent::Menu(id) if id == "mode:vpn" => {
+                    self.update_settings(|s| s.tunnel_mode = TunnelMode::Vpn);
+                }
+                TrayEvent::Menu(id) if id == "mode:gaming" => {
+                    self.update_settings(|s| s.tunnel_mode = TunnelMode::Gaming);
+                }
+                TrayEvent::Menu(id) if id == "mode:proxy" => {
+                    self.update_settings(|s| s.tunnel_mode = TunnelMode::Proxy);
+                }
+                TrayEvent::Menu(id) if id == "srv:auto" => {
+                    self.trigger_set_auto_select(true);
+                }
+                TrayEvent::Menu(id) if id.starts_with("srv:") => {
+                    let srv_id = id["srv:".len()..].to_string();
+                    self.trigger_switch_server(srv_id);
+                }
                 TrayEvent::Menu(id) if id == "quit" => self.pending_quit = true,
                 _ => {}
             }
@@ -908,6 +1144,7 @@ impl App for LoneShieldApp {
         }
 
         let snap = self.ctrl.snapshot();
+        self.sync_hotkey(snap.persisted.settings.global_hotkey_enabled);
         self.sync_tray(&snap);
 
         if self.pending_quit {
@@ -919,6 +1156,7 @@ impl App for LoneShieldApp {
             if let Some(n) = &self.notifications {
                 n.clear();
             }
+            self.shortcuts = None;
             self.tray = None;
             self.instance = None;
             app.quit();
@@ -944,6 +1182,12 @@ pub fn render_screenshots(
         {
             let mut g = app.ctrl.data.lock().unwrap_or_else(|e| e.into_inner());
             g.settings.interface_mode = InterfaceMode::Advanced;
+            g.settings.enabled_packs = vec!["adblock".into(), "ai".into(), "dev".into()];
+            g.settings.lan_share = true;
+            g.settings.lan_port = 10809;
+            g.settings.lan_auth = true;
+            g.settings.lan_user = "loneshield".into();
+            g.settings.lan_password = "LS92kX7mPq".into();
             g.subscriptions.push(crate::state::Subscription {
                 id: "demo-sub".into(),
                 name: "LoneShield Global".into(),
@@ -968,6 +1212,45 @@ pub fn render_screenshots(
             ];
         }
         app.public_ip = Some("185.199.110.153".into());
+        app.lan_ip = Some("192.168.1.42".into());
+        app.route_test_host = "api.openai.com".into();
+        app.diag_report = Some(DiagnosticsReport {
+            ran_at_ms: 0,
+            public_ip: Some("185.199.110.153".into()),
+            checks: vec![
+                crate::core::diagnostics::DiagnosticCheck {
+                    id: "domestic",
+                    status: crate::core::diagnostics::CheckStatus::Pass,
+                    latency_ms: Some(34),
+                    detail: "HTTP 200 (34 ms)".into(),
+                },
+                crate::core::diagnostics::DiagnosticCheck {
+                    id: "international",
+                    status: crate::core::diagnostics::CheckStatus::Pass,
+                    latency_ms: Some(118),
+                    detail: "HTTP 204 (118 ms)".into(),
+                },
+                crate::core::diagnostics::DiagnosticCheck {
+                    id: "dns_integrity",
+                    status: crate::core::diagnostics::CheckStatus::Pass,
+                    latency_ms: Some(42),
+                    detail: "Clean DNS (142.250.185.46) | Exit IP: 185.199.110.153".into(),
+                },
+                crate::core::diagnostics::DiagnosticCheck {
+                    id: "active_server",
+                    status: crate::core::diagnostics::CheckStatus::Pass,
+                    latency_ms: Some(112),
+                    detail: "Germany REALITY — active tunnel (112 ms)".into(),
+                },
+                crate::core::diagnostics::DiagnosticCheck {
+                    id: "system_core",
+                    status: crate::core::diagnostics::CheckStatus::Pass,
+                    latency_ms: None,
+                    detail: "sing-box: OK · Iran GeoIP/GeoSite: OK · Admin: Yes".into(),
+                },
+            ],
+        });
+        let lan_sig = app.ctrl.snapshot().persisted.settings.lan_config_signature();
         app.ctrl.supervisor.update_snapshot(|s| {
             s.state = ConnectionState::Connected;
             s.server_name = "Germany REALITY".into();
@@ -979,6 +1262,8 @@ pub fn render_screenshots(
             s.direct_down_total = 312 * 1024 * 1024;
             s.proxy_up_total = 86 * 1024 * 1024;
             s.proxy_down_total = 790 * 1024 * 1024;
+            s.lan_config_signature = lan_sig;
+            s.lan_firewall_open = true;
         });
     }
 
@@ -987,6 +1272,8 @@ pub fn render_screenshots(
         ("dashboard-fa.png", Page::Dashboard, Language::Fa),
         ("servers-en.png", Page::Servers, Language::En),
         ("rules-en.png", Page::Rules, Language::En),
+        ("sharing-en.png", Page::Sharing, Language::En),
+        ("diagnostics-fa.png", Page::Diagnostics, Language::Fa),
         ("settings-fa.png", Page::Settings, Language::Fa),
     ];
 
@@ -1114,6 +1401,8 @@ mod tests {
             Page::Servers,
             Page::Add,
             Page::Rules,
+            Page::Sharing,
+            Page::Diagnostics,
             Page::Logs,
             Page::Settings,
         ] {

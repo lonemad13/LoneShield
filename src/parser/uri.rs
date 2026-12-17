@@ -6,7 +6,7 @@ use crate::state::{
 };
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use base64::Engine;
-use percent_encoding::percent_decode_str;
+use percent_encoding::{percent_decode_str, utf8_percent_encode, AsciiSet, CONTROLS};
 use serde_json::Value;
 use std::collections::HashMap;
 use url::Url;
@@ -667,6 +667,374 @@ fn split_host_port(hp: &str) -> Result<(String, u16), String> {
     }
 }
 
+const URI_COMPONENT_SET: &AsciiSet = &CONTROLS
+    .add(b' ')
+    .add(b'"')
+    .add(b'#')
+    .add(b'%')
+    .add(b'&')
+    .add(b'+')
+    .add(b'/')
+    .add(b':')
+    .add(b'<')
+    .add(b'=')
+    .add(b'>')
+    .add(b'?')
+    .add(b'@')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
+    .add(b'`')
+    .add(b'{')
+    .add(b'|')
+    .add(b'}');
+
+fn pct_encode(s: &str) -> String {
+    utf8_percent_encode(s, URI_COMPONENT_SET).to_string()
+}
+
+fn format_host_port(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+fn push_query(pairs: &mut Vec<String>, key: &str, val: &str) {
+    if !val.is_empty() {
+        pairs.push(format!("{key}={}", pct_encode(val)));
+    }
+}
+
+fn append_transport_query(pairs: &mut Vec<String>, transport: &TransportConfig) {
+    match transport {
+        TransportConfig::Tcp => push_query(pairs, "type", "tcp"),
+        TransportConfig::Ws {
+            path,
+            host,
+            max_early_data,
+            ..
+        } => {
+            push_query(pairs, "type", "ws");
+            let mut full_path = path.clone().unwrap_or_else(|| "/".to_string());
+            if let Some(ed) = max_early_data {
+                if *ed > 0 {
+                    if full_path.contains('?') {
+                        full_path.push_str(&format!("&ed={ed}"));
+                    } else {
+                        full_path.push_str(&format!("?ed={ed}"));
+                    }
+                }
+            }
+            push_query(pairs, "path", &full_path);
+            if let Some(h) = host {
+                push_query(pairs, "host", h);
+            }
+        }
+        TransportConfig::Grpc { service_name } => {
+            push_query(pairs, "type", "grpc");
+            if let Some(sn) = service_name {
+                push_query(pairs, "serviceName", sn);
+            }
+        }
+        TransportConfig::HttpUpgrade { path, host } => {
+            push_query(pairs, "type", "httpupgrade");
+            if let Some(p) = path {
+                push_query(pairs, "path", p);
+            }
+            if let Some(h) = host {
+                push_query(pairs, "host", h);
+            }
+        }
+        TransportConfig::Http { path, host } => {
+            push_query(pairs, "type", "http");
+            if let Some(p) = path {
+                push_query(pairs, "path", p);
+            }
+            if let Some(h) = host {
+                push_query(pairs, "host", h);
+            }
+        }
+        TransportConfig::Xhttp { path, host, mode } => {
+            push_query(pairs, "type", "xhttp");
+            if let Some(p) = path {
+                push_query(pairs, "path", p);
+            }
+            if let Some(h) = host {
+                push_query(pairs, "host", h);
+            }
+            if let Some(m) = mode {
+                push_query(pairs, "mode", m);
+            }
+        }
+    }
+}
+
+fn append_tls_query(pairs: &mut Vec<String>, tls: &TlsConfig) {
+    if !tls.enabled {
+        push_query(pairs, "security", "none");
+        return;
+    }
+    if let Some(r) = &tls.reality {
+        push_query(pairs, "security", "reality");
+        push_query(pairs, "pbk", &r.public_key);
+        if let Some(sid) = &r.short_id {
+            push_query(pairs, "sid", sid);
+        }
+    } else {
+        push_query(pairs, "security", "tls");
+        if tls.insecure {
+            push_query(pairs, "allowInsecure", "1");
+        }
+        if !tls.alpn.is_empty() {
+            push_query(pairs, "alpn", &tls.alpn.join(","));
+        }
+        if let Some(frag) = &tls.fragment {
+            if frag.enabled {
+                push_query(pairs, "fragment", "1");
+                if let Some(d) = &frag.fallback_delay {
+                    push_query(pairs, "fragment_fallback_delay", d);
+                }
+            }
+        }
+    }
+    if let Some(sni) = &tls.server_name {
+        push_query(pairs, "sni", sni);
+    }
+    if let Some(fp) = &tls.fingerprint {
+        push_query(pairs, "fp", fp);
+    }
+}
+
+fn finalize_uri(scheme: &str, userinfo: &str, host: &str, port: u16, pairs: &[String], name: &str) -> String {
+    let mut uri = format!("{scheme}://{userinfo}@{}", format_host_port(host, port));
+    if !pairs.is_empty() {
+        uri.push('?');
+        uri.push_str(&pairs.join("&"));
+    }
+    if !name.trim().is_empty() {
+        uri.push('#');
+        uri.push_str(&pct_encode(name.trim()));
+    }
+    uri
+}
+
+/// Encodes any `ServerNode` back into a standard shareable URI (`vless://`, `vmess://`,
+/// `trojan://`, `ss://`, `hysteria2://`, `tuic://`, `wireguard://`) suitable for Copy & QR codes.
+pub fn encode_uri(node: &ServerNode) -> String {
+    match &node.protocol {
+        ProtocolConfig::Vless {
+            uuid,
+            flow,
+            packet_encoding,
+        } => {
+            let mut pairs = Vec::new();
+            push_query(&mut pairs, "encryption", "none");
+            append_transport_query(&mut pairs, &node.transport);
+            append_tls_query(&mut pairs, &node.tls);
+            if let Some(f) = flow {
+                push_query(&mut pairs, "flow", f);
+            }
+            if let Some(pe) = packet_encoding {
+                push_query(&mut pairs, "packetEncoding", pe);
+            }
+            finalize_uri("vless", &pct_encode(uuid), &node.server, node.port, &pairs, &node.name)
+        }
+        ProtocolConfig::Vmess {
+            uuid,
+            security,
+            alter_id,
+        } => {
+            let (net, host, path) = match &node.transport {
+                TransportConfig::Tcp => ("tcp", String::new(), String::new()),
+                TransportConfig::Ws {
+                    path,
+                    host,
+                    max_early_data,
+                    ..
+                } => {
+                    let mut p = path.clone().unwrap_or_else(|| "/".to_string());
+                    if let Some(ed) = max_early_data {
+                        if *ed > 0 {
+                            if p.contains('?') {
+                                p.push_str(&format!("&ed={ed}"));
+                            } else {
+                                p.push_str(&format!("?ed={ed}"));
+                            }
+                        }
+                    }
+                    ("ws", host.clone().unwrap_or_default(), p)
+                }
+                TransportConfig::Grpc { service_name } => (
+                    "grpc",
+                    String::new(),
+                    service_name.clone().unwrap_or_default(),
+                ),
+                TransportConfig::HttpUpgrade { path, host } => (
+                    "httpupgrade",
+                    host.clone().unwrap_or_default(),
+                    path.clone().unwrap_or_default(),
+                ),
+                TransportConfig::Http { path, host } => (
+                    "h2",
+                    host.clone().unwrap_or_default(),
+                    path.clone().unwrap_or_default(),
+                ),
+                TransportConfig::Xhttp { path, host, .. } => (
+                    "xhttp",
+                    host.clone().unwrap_or_default(),
+                    path.clone().unwrap_or_default(),
+                ),
+            };
+            let payload = serde_json::json!({
+                "v": "2",
+                "ps": node.name,
+                "add": node.server,
+                "port": node.port.to_string(),
+                "id": uuid,
+                "aid": alter_id.to_string(),
+                "scy": security,
+                "net": net,
+                "type": "none",
+                "host": host,
+                "path": path,
+                "tls": if node.tls.enabled { "tls" } else { "" },
+                "sni": node.tls.server_name.clone().unwrap_or_default(),
+                "alpn": node.tls.alpn.join(","),
+                "fp": node.tls.fingerprint.clone().unwrap_or_default(),
+                "allowInsecure": node.tls.insecure,
+            });
+            format!("vmess://{}", STANDARD.encode(payload.to_string().as_bytes()))
+        }
+        ProtocolConfig::Trojan { password } => {
+            let mut pairs = Vec::new();
+            append_transport_query(&mut pairs, &node.transport);
+            append_tls_query(&mut pairs, &node.tls);
+            finalize_uri(
+                "trojan",
+                &pct_encode(password),
+                &node.server,
+                node.port,
+                &pairs,
+                &node.name,
+            )
+        }
+        ProtocolConfig::Shadowsocks {
+            method,
+            password,
+            udp_over_tcp,
+        } => {
+            let userinfo = URL_SAFE_NO_PAD.encode(format!("{method}:{password}").as_bytes());
+            let mut pairs = Vec::new();
+            if *udp_over_tcp {
+                push_query(&mut pairs, "uot", "1");
+            }
+            finalize_uri("ss", &userinfo, &node.server, node.port, &pairs, &node.name)
+        }
+        ProtocolConfig::Hysteria2 {
+            password,
+            obfs_type,
+            obfs_password,
+            up_mbps,
+            down_mbps,
+        } => {
+            let mut pairs = Vec::new();
+            if let Some(sni) = &node.tls.server_name {
+                push_query(&mut pairs, "sni", sni);
+            }
+            if node.tls.insecure {
+                push_query(&mut pairs, "insecure", "1");
+            }
+            if !node.tls.alpn.is_empty() {
+                push_query(&mut pairs, "alpn", &node.tls.alpn.join(","));
+            }
+            if let Some(ot) = obfs_type {
+                push_query(&mut pairs, "obfs", ot);
+            }
+            if let Some(op) = obfs_password {
+                push_query(&mut pairs, "obfs-password", op);
+            }
+            if let Some(up) = up_mbps {
+                push_query(&mut pairs, "upmbps", &up.to_string());
+            }
+            if let Some(dn) = down_mbps {
+                push_query(&mut pairs, "downmbps", &dn.to_string());
+            }
+            finalize_uri(
+                "hysteria2",
+                &pct_encode(password),
+                &node.server,
+                node.port,
+                &pairs,
+                &node.name,
+            )
+        }
+        ProtocolConfig::Tuic {
+            uuid,
+            password,
+            congestion_control,
+            udp_relay_mode,
+        } => {
+            let userinfo = if password.is_empty() {
+                pct_encode(uuid)
+            } else {
+                format!("{}:{}", pct_encode(uuid), pct_encode(password))
+            };
+            let mut pairs = Vec::new();
+            if let Some(sni) = &node.tls.server_name {
+                push_query(&mut pairs, "sni", sni);
+            }
+            if node.tls.insecure {
+                push_query(&mut pairs, "allow_insecure", "1");
+            }
+            if !node.tls.alpn.is_empty() {
+                push_query(&mut pairs, "alpn", &node.tls.alpn.join(","));
+            }
+            if let Some(cc) = congestion_control {
+                push_query(&mut pairs, "congestion_control", cc);
+            }
+            if let Some(urm) = udp_relay_mode {
+                push_query(&mut pairs, "udp_relay_mode", urm);
+            }
+            finalize_uri("tuic", &userinfo, &node.server, node.port, &pairs, &node.name)
+        }
+        ProtocolConfig::WireGuard {
+            private_key,
+            peer_public_key,
+            pre_shared_key,
+            local_addresses,
+            reserved,
+            mtu,
+        } => {
+            let mut pairs = Vec::new();
+            push_query(&mut pairs, "publickey", peer_public_key);
+            if let Some(psk) = pre_shared_key {
+                push_query(&mut pairs, "presharedkey", psk);
+            }
+            if !local_addresses.is_empty() {
+                push_query(&mut pairs, "address", &local_addresses.join(","));
+            }
+            if let Some(res) = reserved {
+                let s: Vec<String> = res.iter().map(|b| b.to_string()).collect();
+                push_query(&mut pairs, "reserved", &s.join(","));
+            }
+            if let Some(m) = mtu {
+                push_query(&mut pairs, "mtu", &m.to_string());
+            }
+            finalize_uri(
+                "wireguard",
+                &pct_encode(private_key),
+                &node.server,
+                node.port,
+                &pairs,
+                &node.name,
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -738,5 +1106,38 @@ mod tests {
         let wg = "wg://privkey123@198.51.100.10:51820?publickey=pubkey456&address=10.0.0.2/32&reserved=1,2,3&mtu=1280#WG";
         let n3 = parse_uri(wg, None).unwrap();
         assert_eq!(n3.protocol.protocol_slug(), "wireguard");
+    }
+
+    #[test]
+    fn encode_uri_roundtrips_all_protocols() {
+        let samples = [
+            "vless://11111111-2222-3333-4444-555555555555@edge.example.com:443?type=ws&path=%2Fws%3Fed%3D2048&host=cdn.example.com&security=reality&pbk=AbCdEf123456&sid=abcd&sni=www.cloudflare.com&fp=chrome#Iran%20Edge",
+            "trojan://user:pass:with:colons@tr.example.com:443?sni=tr.example.com#MyTrojan",
+            "ss://YWVzLTI1Ni1nY206c2VjcmV0cGFzcw%3D%3D@ss.example.com:8388?uot=1#FastSS",
+            "hy2://my-pass@hy.example.com:8443?sni=hy.example.com&obfs=salamander&obfs-password=obfspw&insecure=1#HY2",
+            "tuic://11111111-2222-3333-4444-555555555555:pw123@tuic.example.com:443?congestion_control=bbr&sni=tuic.example.com#TUIC",
+            "wg://privkey123@198.51.100.10:51820?publickey=pubkey456&address=10.0.0.2/32&reserved=1,2,3&mtu=1280#WG",
+        ];
+        for link in samples {
+            let parsed = parse_uri(link, None).unwrap();
+            let encoded = encode_uri(&parsed);
+            let reparsed = parse_uri(&encoded, None).unwrap();
+            assert_eq!(parsed.identity_key(), reparsed.identity_key(), "mismatch on {link} -> {encoded}");
+            assert_eq!(parsed.name, reparsed.name);
+        }
+
+        // Also verify VMess roundtrip
+        let vmess_json = serde_json::json!({
+            "v": "2", "ps": "VMess Edge", "add": "vm.example.com", "port": "443",
+            "id": "11111111-2222-3333-4444-555555555555", "aid": "0", "scy": "auto",
+            "net": "ws", "type": "none", "host": "cdn.example.com", "path": "/vm?ed=2048",
+            "tls": "tls", "sni": "vm.example.com", "alpn": "h2,http/1.1", "fp": "chrome"
+        });
+        let vmess_link = format!("vmess://{}", STANDARD.encode(vmess_json.to_string()));
+        let parsed = parse_uri(&vmess_link, None).unwrap();
+        let encoded = encode_uri(&parsed);
+        let reparsed = parse_uri(&encoded, None).unwrap();
+        assert_eq!(parsed.identity_key(), reparsed.identity_key());
+        assert_eq!(parsed.name, "VMess Edge");
     }
 }

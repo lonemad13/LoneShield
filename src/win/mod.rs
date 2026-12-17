@@ -130,3 +130,40 @@ pub fn resolve_physical_dns(tun_name: &str) -> Option<String> {
     }
     None
 }
+
+/// Detects the machine's local LAN IPv4 address (e.g. `192.168.1.42`) for LAN sharing.
+/// Avoids returning the LoneShield TUN subnet (`172.19.0.x`) even while VPN mode is connected.
+pub fn local_lan_ipv4(tun_name: &str) -> Option<String> {
+    if let Ok(sock) = std::net::UdpSocket::bind("0.0.0.0:0") {
+        if sock.connect("8.8.8.8:80").is_ok() {
+            if let Ok(std::net::SocketAddr::V4(addr)) = sock.local_addr() {
+                let ip = *addr.ip();
+                let oct = ip.octets();
+                let is_tun = oct[0] == 172 && oct[1] == 19 && oct[2] == 0;
+                if ip.is_private() && !ip.is_loopback() && !ip.is_link_local() && !is_tun {
+                    return Some(ip.to_string());
+                }
+            }
+        }
+    }
+
+    let script = format!(
+        "Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | \
+         Where-Object {{ $_.InterfaceAlias -ne {tun} -and $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' -and $_.IPAddress -notlike '172.19.0.*' }} | \
+         Sort-Object -Property InterfaceMetric | Select-Object -ExpandProperty IPAddress",
+        tun = ps_quote(tun_name),
+    );
+    let out = run_ps(&script).ok()?;
+    let mut fallback = None;
+    for line in out.lines() {
+        if let Ok(ip) = line.trim().parse::<Ipv4Addr>() {
+            if ip.is_private() {
+                return Some(ip.to_string());
+            }
+            if fallback.is_none() && !ip.is_loopback() && !ip.is_link_local() {
+                fallback = Some(ip.to_string());
+            }
+        }
+    }
+    fallback
+}

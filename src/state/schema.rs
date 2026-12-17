@@ -27,6 +27,16 @@ pub fn new_id() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// Generates a 10-character unambiguous alphanumeric password for LAN sharing.
+pub fn generate_lan_password() -> String {
+    use rand::Rng;
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+    let mut rng = rand::thread_rng();
+    (0..10)
+        .map(|_| ALPHABET[rng.gen_range(0..ALPHABET.len())] as char)
+        .collect()
+}
+
 /// Normalizes an executable name or path (e.g. `C:\Games\Valorant.EXE`) into `valorant.exe`.
 pub fn normalize_program_name(input: &str) -> Result<String, String> {
     let name = input
@@ -576,11 +586,10 @@ impl TunnelMode {
 pub enum RoutingMode {
     /// Iranian domains/IPs direct; international traffic via selected proxy.
     #[default]
+    #[serde(alias = "direct")]
     Smart,
     /// All public traffic via selected proxy.
     Global,
-    /// All traffic direct (diagnostics / bypass without disconnecting).
-    Direct,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -711,6 +720,33 @@ pub struct AppSettings {
     pub games: Vec<String>,
     /// Enable TLS fragmentation globally for TLS-based proxies if not explicitly configured on node.
     pub tls_fragment_default: bool,
+    /// Automatically pick the lowest-latency valid server via native sing-box `urltest`.
+    pub auto_select_fastest: bool,
+    /// Enabled built-in rule pack IDs (`adblock`, `ai`, `dev`, `gaming_stores`).
+    pub enabled_packs: Vec<String>,
+    /// Capture & reject IPv6 outbound traffic in TUN mode so native IPv6 cannot leak outside tunnel.
+    pub block_ipv6_leaks: bool,
+    /// Expose a local LAN mixed (HTTP + SOCKS5) proxy for phones/consoles on the same Wi-Fi.
+    pub lan_share: bool,
+    pub lan_port: u16,
+    pub lan_auth: bool,
+    pub lan_user: String,
+    pub lan_password: String,
+    /// Register global desktop shortcut `Ctrl+Alt+L` to toggle VPN connect/disconnect.
+    pub global_hotkey_enabled: bool,
+}
+
+impl AppSettings {
+    /// Returns a comparable signature of the active LAN sharing config, or `None` when disabled.
+    pub fn lan_config_signature(&self) -> Option<String> {
+        if !self.lan_share {
+            return None;
+        }
+        Some(format!(
+            "{}:{}:{}:{}",
+            self.lan_port, self.lan_auth, self.lan_user, self.lan_password
+        ))
+    }
 }
 
 impl Default for AppSettings {
@@ -742,6 +778,15 @@ impl Default for AppSettings {
             subscription_refresh: RefreshInterval::Hours6,
             games: Vec::new(),
             tls_fragment_default: false,
+            auto_select_fastest: false,
+            enabled_packs: Vec::new(),
+            block_ipv6_leaks: true,
+            lan_share: false,
+            lan_port: 10809,
+            lan_auth: true,
+            lan_user: "loneshield".to_string(),
+            lan_password: String::new(),
+            global_hotkey_enabled: true,
         }
     }
 }
@@ -840,5 +885,14 @@ mod tests {
         b.server = "example.com".into();
         b.created_at = 200;
         assert_eq!(a.identity_key(), b.identity_key());
+    }
+
+    #[test]
+    fn legacy_direct_routing_mode_deserializes_to_smart() {
+        let mode: RoutingMode = serde_json::from_str("\"direct\"").unwrap();
+        assert_eq!(mode, RoutingMode::Smart);
+        let pw = generate_lan_password();
+        assert_eq!(pw.len(), 10);
+        assert!(pw.chars().all(|c| c.is_ascii_alphanumeric()));
     }
 }
