@@ -67,15 +67,15 @@ pub fn page_banner(
         });
 }
 
-/// Primary Bento surface card with subtle elevated hairline border.
+/// Primary Bento surface card with calm hairline border.
 pub fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .w_fill()
-        .p(14)
-        .gap(10)
+        .p(16)
+        .gap(12)
         .bg(p.surface)
-        .border(1, p.border)
+        .border(1, p.border.alpha(0.85))
         .rounded_lg()
         .items_stretch()
         .children(body);
@@ -86,24 +86,24 @@ pub fn card_fill(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .fill()
-        .p(14)
-        .gap(10)
+        .p(16)
+        .gap(12)
         .bg(p.surface)
-        .border(1, p.border)
+        .border(1, p.border.alpha(0.85))
         .rounded_lg()
         .items_stretch()
         .children(body);
 }
 
-/// Inset tile container inside a Bento card.
+/// Soft borderless-feel inset tile inside a Bento card (reduces nested-box visual noise).
 pub fn inset(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .w_fill()
-        .p(10)
+        .p(11)
         .gap(6)
         .bg(p.surface_elevated)
-        .border(1, p.border)
+        .border(1, p.border.alpha(0.35))
         .rounded_md()
         .items_stretch()
         .children(body);
@@ -286,12 +286,12 @@ pub fn mini_kpi(
     let col = ui
         .column()
         .w_fill()
-        .px(10)
-        .py(8)
-        .gap(3)
-        .bg(p.surface_elevated)
-        .border(1, p.border)
-        .rounded_md();
+        .px(12)
+        .py(10)
+        .gap(4)
+        .bg(p.surface)
+        .border(1, p.border.alpha(0.75))
+        .rounded_lg();
     let col = if rtl { col.items_end() } else { col.items_start() };
     col.children(|ui| {
         ui.row().items_center().gap(5).children(|ui| {
@@ -410,7 +410,7 @@ pub fn power_shield_orb(
         state,
         ConnectionState::Starting | ConnectionState::Stopping | ConnectionState::Reconnecting
     );
-    let orb_size = 118.0;
+    let orb_size = 148.0;
 
     let mut canvas = ui
         .canvas(orb_size, orb_size)
@@ -508,7 +508,7 @@ pub fn power_shield_orb(
         );
 
         // 4. Center vector icon (high-contrast dark ink on amber busy disc; white on violet/emerald/crimson)
-        let icon_sz = 28.0;
+        let icon_sz = 34.0;
         let icon_rect = Rect::new(cx - icon_sz * 0.5, cy - icon_sz * 0.5, icon_sz, icon_sz);
         let icon_name = if connected {
             IconName::ShieldCheck
@@ -537,7 +537,7 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
     let down_vec = down.to_vec();
     let up_vec = up.to_vec();
 
-    ui.canvas(Sizing::FILL, 76).paint(move |p| {
+    ui.canvas(Sizing::FILL, 64).paint(move |p| {
         let (w, h) = p.size();
         let pad_top = 8.0;
         let pad_bot = 6.0;
@@ -661,16 +661,16 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
     };
     let proxy_pct = (proxy_frac * 100.0).round() as u32;
 
-    ui.canvas(60, 60).paint(move |p| {
+    ui.canvas(76, 76).paint(move |p| {
         let (w, h) = p.size();
         let center = (w * 0.5, h * 0.5);
         let radius = w * 0.38;
-        let stroke = StrokeStyle::new(6.5).cap(LineCap::Round);
+        let stroke = StrokeStyle::new(7.5).cap(LineCap::Round);
 
         p.circle(
             center,
             radius,
-            6.5,
+            7.5,
             if total > 0 {
                 pal.route_direct
             } else {
@@ -691,9 +691,9 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
         } else {
             "—".to_string()
         };
-        let font = Font::ui(12.0);
+        let font = Font::ui(13.0);
         let tw = p.measure(font, &label);
-        p.text(font, (center.0 - tw * 0.5, center.1 - 7.0), &label, pal.text);
+        p.text(font, (center.0 - tw * 0.5, center.1 - 7.5), &label, pal.text);
     });
 }
 
@@ -731,7 +731,7 @@ pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic]) {
     }
 
     let bars = data.clone();
-    ui.canvas(Sizing::FILL, 54).paint(move |p| {
+    ui.canvas(Sizing::FILL, 72).paint(move |p| {
         let (w, h) = p.size();
         let count = bars.len().max(1);
         let slot = w / count as f32;

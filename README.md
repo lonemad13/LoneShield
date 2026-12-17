@@ -10,8 +10,8 @@
 
 ## English
 
-**LoneShield v2.1** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
-Designed with a **static zero-page-scroll symmetrical Bento layout** (from `1160×760` to `1920×1080+`), crisp **vector country flags**, single-core **keep-alive 1-RTT relay latency engine**, unified **3-panel collapsible Tools accordion**, interactive **Power Shield Orb**, real-time **throughput sparkline**, **Dark & Light Cosmic Violet themes**, embedded **Vazirmatn** Persian typography, and full bilingual English/Persian RTL support—with zero WebView overhead.
+**LoneShield v2.2** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
+Designed with a **serene minimal static layout** (zero outer page scroll from `940×640` to `1920×1080+`), crisp **vector country flags**, single-core **keep-alive 1-RTT relay latency engine**, unified **4-panel collapsible Tools accordion** (Traffic & Active Apps, LAN Sharing, Diagnostics, Logs), **4-category sidebar Settings**, interactive **Power Shield Orb**, real-time **throughput sparkline**, **Dark & Light Cosmic Violet themes**, embedded **Vazirmatn** Persian typography, and full bilingual English/Persian RTL support—with zero WebView overhead.
 
 ### Screenshots
 
@@ -57,15 +57,15 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=2.1.0 installer\loneshield.nsi
+makensis /DVERSION=2.2.0 installer\loneshield.nsi
 ```
 
 ---
 
 ## فارسی
 
-**LoneShield v2.1** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-نسخه ۲.۱ دارای **چیدمان کاملاً استاتیک و متقارن بدون اسکرول صفحه** (از `1160×760` تا `1920×1080+`)، **پرچم‌های وکتور کشورها** کنار نام سرورها، موتور تست پینگ سریع و دقیق تک‌هسته‌ای (`1-RTT`)، **مرکز ابزارهای آکاردئونی یکپارچه**، گوی تعاملی اتصال، نمودار لحظه‌ای سرعت، تم تاریک و روشن، فونت داخلی **وزیرمتن (Vazirmatn)** و پشتیبانی کامل راست‌به‌چپ (RTL) است.
+**LoneShield v2.2** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
+نسخه ۲.۲ دارای **طراحی مینیمال، خلوت و کاملاً استاتیک بدون اسکرول صفحه** (از `940×640` تا `1920×1080+`)، **پرچم‌های وکتور کشورها**، موتور تست پینگ دقیق تک‌هسته‌ای (`1-RTT`)، **مرکز ابزارهای آکاردئونی ۴ بخشی** (ترافیک و برنامه‌ها، اشتراک LAN، عیب‌یابی، گزارش‌ها)، **تنظیمات دسته‌بندی‌شده سایدباری**، گوی تعاملی اتصال، تم تاریک و روشن، فونت داخلی **وزیرمتن (Vazirmatn)** و پشتیبانی کامل راست‌به‌چپ (RTL) است.
 
 ### امکانات کلیدی
 

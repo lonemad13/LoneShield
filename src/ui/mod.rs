@@ -14,6 +14,7 @@ pub mod settings;
 pub mod sharing;
 pub mod splash;
 pub mod theme;
+pub mod traffic;
 
 use crate::core::diagnostics::{CheckStatus, DiagnosticCheck, DiagnosticDetail, DiagnosticsReport};
 use crate::core::singbox::TUN_ADAPTER_NAME;
@@ -23,6 +24,7 @@ use crate::state::{AppSettings, Language, RuleAction, RuleKind, TunnelMode};
 use crate::ui::components::{page_banner, pill, state_label, static_page};
 use crate::ui::flags::clean_server_label;
 use crate::ui::logs::{LogFilterKind, LogRouteFilter};
+use crate::ui::settings::SettingsCategory;
 use crate::ui::splash::{render_splash, SplashAction, SplashState};
 use crate::win::autostart::{self, RunningApp};
 use crate::win::updater::{DownloadProgress, UpdateInfo};
@@ -60,6 +62,7 @@ pub enum Page {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToolTab {
     #[default]
+    Traffic,
     Sharing,
     Diagnostics,
     Logs,
@@ -169,6 +172,7 @@ pub struct LoneShieldApp {
     pub log_kind: LogFilterKind,
     pub log_route: LogRouteFilter,
 
+    pub settings_category: SettingsCategory,
     pub settings_draft: Option<AppSettings>,
     pub backup_export_path: Option<std::path::PathBuf>,
     pub backup_restore_path: Option<std::path::PathBuf>,
@@ -228,7 +232,7 @@ impl LoneShieldApp {
             rt,
             page: Page::Home,
             add_return_page: Page::Servers,
-            open_tool: Some(ToolTab::Sharing),
+            open_tool: Some(ToolTab::Traffic),
             splash,
             start_hidden,
             started: false,
@@ -283,6 +287,7 @@ impl LoneShieldApp {
             diag_report: None,
             log_kind: LogFilterKind::Connections,
             log_route: LogRouteFilter::Any,
+            settings_category: SettingsCategory::General,
             settings_draft: None,
             backup_export_path: None,
             backup_restore_path: None,
@@ -1177,12 +1182,71 @@ impl LoneShieldApp {
             page_banner(
                 ui,
                 t!("tools-title").to_string(),
-                t!("tools-subtitle").to_string(),
+                String::new(),
                 |_| {},
             );
 
-            // Helper closure style via explicit blocks for the 3 accordion panels
-            // ── Panel 1: LAN Sharing ────────────────────────────────────────
+            // ── Panel 1: Traffic & Active Applications ──────────────────────
+            {
+                let is_open = self.open_tool == Some(ToolTab::Traffic);
+                let col = if is_open || all_collapsed {
+                    ui.column().fill()
+                } else {
+                    ui.column().w_fill()
+                };
+                col.p(13)
+                    .gap(10)
+                    .bg(pal.surface)
+                    .border(
+                        1,
+                        if is_open {
+                            pal.border_strong
+                        } else {
+                            pal.border.alpha(0.75)
+                        },
+                    )
+                    .rounded_lg()
+                    .items_stretch()
+                    .children(|ui| {
+                        let mut toggled = false;
+                        render_tool_accordion_header(
+                            ui,
+                            rtl,
+                            IconName::Layers,
+                            pal.primary_hover,
+                            t!("tools-traffic-title").to_string(),
+                            if is_open || all_collapsed {
+                                Some(t!("tools-traffic-subtitle").to_string())
+                            } else {
+                                None
+                            },
+                            is_open,
+                            |ui| {
+                                if snap.tunnel.open_connections > 0 {
+                                    pill(
+                                        ui,
+                                        format!(
+                                            "{} {}",
+                                            snap.tunnel.open_connections,
+                                            t!("logs-open")
+                                        ),
+                                        pal.primary_hover,
+                                    );
+                                }
+                            },
+                            &mut toggled,
+                        );
+                        if toggled {
+                            toggle_target = Some(ToolTab::Traffic);
+                        }
+                        if is_open {
+                            ui.separator();
+                            traffic::render_traffic_body(ui, self, snap);
+                        }
+                    });
+            }
+
+            // ── Panel 2: LAN Sharing ────────────────────────────────────────
             {
                 let is_open = self.open_tool == Some(ToolTab::Sharing);
                 let col = if is_open || all_collapsed {
@@ -1190,10 +1254,17 @@ impl LoneShieldApp {
                 } else {
                     ui.column().w_fill()
                 };
-                col.p(14)
+                col.p(13)
                     .gap(10)
                     .bg(pal.surface)
-                    .border(1, if is_open { pal.border_strong } else { pal.border })
+                    .border(
+                        1,
+                        if is_open {
+                            pal.border_strong
+                        } else {
+                            pal.border.alpha(0.75)
+                        },
+                    )
                     .rounded_lg()
                     .items_stretch()
                     .children(|ui| {
@@ -1971,6 +2042,7 @@ pub fn render_screenshots(
         ("rules-en.png", Page::Rules, Some(ToolTab::Sharing), Language::En, true),
         ("rules-fa.png", Page::Rules, Some(ToolTab::Sharing), Language::Fa, true),
         ("sharing-en.png", Page::Tools, Some(ToolTab::Sharing), Language::En, true),
+        ("traffic-fa.png", Page::Tools, Some(ToolTab::Traffic), Language::Fa, true),
         ("diagnostics-fa.png", Page::Tools, Some(ToolTab::Diagnostics), Language::Fa, true),
         ("settings-fa.png", Page::Settings, Some(ToolTab::Sharing), Language::Fa, true),
     ];
@@ -2012,12 +2084,12 @@ pub fn render_screenshots(
 }
 
 #[cfg(test)]
+pub(crate) static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use cpui_test::{Harness, Role, Setup};
-    use std::sync::Mutex;
-
-    static UI_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn make_test_app(dir: &std::path::Path) -> LoneShieldApp {
         locale::install_translations(Language::En);
@@ -2095,18 +2167,29 @@ mod tests {
         assert_eq!(harness.app.ctrl.snapshot().persisted.servers.len(), 2);
 
         for (p, tab) in [
-            (Page::Home, Some(ToolTab::Sharing)),
-            (Page::Servers, Some(ToolTab::Sharing)),
-            (Page::Add, Some(ToolTab::Sharing)),
-            (Page::Rules, Some(ToolTab::Sharing)),
+            (Page::Home, Some(ToolTab::Traffic)),
+            (Page::Servers, Some(ToolTab::Traffic)),
+            (Page::Add, Some(ToolTab::Traffic)),
+            (Page::Rules, Some(ToolTab::Traffic)),
+            (Page::Tools, Some(ToolTab::Traffic)),
             (Page::Tools, Some(ToolTab::Sharing)),
             (Page::Tools, Some(ToolTab::Diagnostics)),
             (Page::Tools, Some(ToolTab::Logs)),
             (Page::Tools, None),
-            (Page::Settings, Some(ToolTab::Sharing)),
+            (Page::Settings, Some(ToolTab::Traffic)),
         ] {
             harness.app.page = p;
             harness.app.open_tool = tab;
+            harness.frame();
+        }
+        for cat in [
+            SettingsCategory::General,
+            SettingsCategory::Protection,
+            SettingsCategory::Network,
+            SettingsCategory::Backup,
+        ] {
+            harness.app.page = Page::Settings;
+            harness.app.settings_category = cat;
             harness.frame();
         }
 
