@@ -115,9 +115,6 @@ mod tests {
 
     #[test]
     fn install_translations_respects_persian_startup_language() {
-        let _guard = crate::ui::UI_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         install_translations(Language::Fa);
         assert!(is_rtl());
         assert_eq!(cpui::t!("nav-home").to_string(), "خانه");
