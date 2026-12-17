@@ -1,0 +1,742 @@
+//! Parsers for share link URIs: vless, vmess, trojan, ss, hysteria2/hy2, tuic, wireguard/wg.
+
+use crate::state::{
+    new_id, now_ms, ProtocolConfig, RealityConfig, ServerNode, TlsConfig, TlsFragmentConfig,
+    TransportConfig,
+};
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use base64::Engine;
+use percent_encoding::percent_decode_str;
+use serde_json::Value;
+use std::collections::HashMap;
+use url::Url;
+
+pub fn decode_base64_flex(input: &str) -> Option<Vec<u8>> {
+    let cleaned: String = input.chars().filter(|c| !c.is_whitespace()).collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+    STANDARD
+        .decode(&cleaned)
+        .or_else(|_| STANDARD_NO_PAD.decode(&cleaned))
+        .or_else(|_| URL_SAFE.decode(&cleaned))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(&cleaned))
+        .ok()
+}
+
+pub fn decode_base64_string(input: &str) -> Option<String> {
+    decode_base64_flex(input).and_then(|b| String::from_utf8(b).ok())
+}
+
+fn pct_decode(s: &str) -> String {
+    percent_decode_str(s).decode_utf8_lossy().into_owned()
+}
+
+fn query_map_ci(u: &Url) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for (k, v) in u.query_pairs() {
+        map.insert(k.to_ascii_lowercase(), v.into_owned());
+    }
+    map
+}
+
+fn parse_bool(val: Option<&String>) -> bool {
+    matches!(
+        val.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
+}
+
+fn non_empty(val: Option<&String>) -> Option<String> {
+    val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn split_csv(val: Option<&String>) -> Vec<String> {
+    val.map(|s| {
+        s.split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Splits WebSocket `?ed=2048` early-data hint out of the path into sing-box fields.
+pub fn split_ws_early_data(raw_path: Option<String>) -> (Option<String>, Option<u32>, Option<String>) {
+    let Some(path) = raw_path else {
+        return (None, None, None);
+    };
+    if let Some((base, query)) = path.split_once('?') {
+        let mut ed: Option<u32> = None;
+        let mut kept = Vec::new();
+        for pair in query.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k.eq_ignore_ascii_case("ed") {
+                    if let Ok(n) = v.parse::<u32>() {
+                        if n > 0 {
+                            ed = Some(n);
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !pair.is_empty() {
+                kept.push(pair);
+            }
+        }
+        let final_path = if kept.is_empty() {
+            if base.is_empty() {
+                "/".to_string()
+            } else {
+                base.to_string()
+            }
+        } else {
+            format!("{base}?{}", kept.join("&"))
+        };
+        let header = ed.map(|_| "Sec-WebSocket-Protocol".to_string());
+        (Some(final_path), ed, header)
+    } else {
+        (Some(path), None, None)
+    }
+}
+
+fn parse_transport_from_query(q: &HashMap<String, String>) -> Result<TransportConfig, String> {
+    let kind = q
+        .get("type")
+        .or_else(|| q.get("net"))
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "tcp".to_string());
+    match kind.as_str() {
+        "" | "tcp" | "raw" => {
+            if let Some(ht) = q.get("headertype") {
+                if !ht.eq_ignore_ascii_case("none") && !ht.trim().is_empty() {
+                    return Err(format!("Unsupported TCP headerType: {ht}"));
+                }
+            }
+            Ok(TransportConfig::Tcp)
+        }
+        "ws" | "websocket" => {
+            let (path, max_early_data, early_data_header_name) =
+                split_ws_early_data(non_empty(q.get("path")));
+            Ok(TransportConfig::Ws {
+                path,
+                host: non_empty(q.get("host")),
+                max_early_data,
+                early_data_header_name,
+            })
+        }
+        "grpc" => Ok(TransportConfig::Grpc {
+            service_name: non_empty(q.get("servicename").or_else(|| q.get("path"))),
+        }),
+        "httpupgrade" => Ok(TransportConfig::HttpUpgrade {
+            path: non_empty(q.get("path")),
+            host: non_empty(q.get("host")),
+        }),
+        "http" | "h2" => Ok(TransportConfig::Http {
+            path: non_empty(q.get("path")),
+            host: non_empty(q.get("host")),
+        }),
+        "xhttp" | "splithttp" => Ok(TransportConfig::Xhttp {
+            path: non_empty(q.get("path")),
+            host: non_empty(q.get("host")),
+            mode: non_empty(q.get("mode")),
+        }),
+        other => Err(format!("Unsupported transport type: {other}")),
+    }
+}
+
+fn parse_tls_from_query(q: &HashMap<String, String>, default_tls: bool) -> Result<TlsConfig, String> {
+    let sec = q
+        .get("security")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| if default_tls { "tls".into() } else { "none".into() });
+
+    let insecure = parse_bool(
+        q.get("allowinsecure")
+            .or_else(|| q.get("insecure"))
+            .or_else(|| q.get("allow_insecure")),
+    );
+    let sni = non_empty(q.get("sni").or_else(|| q.get("peer")));
+    let fp = non_empty(q.get("fp"));
+    let alpn = split_csv(q.get("alpn"));
+    let fragment = if parse_bool(q.get("fragment")) {
+        Some(TlsFragmentConfig {
+            enabled: true,
+            fallback_delay: non_empty(q.get("fragment_fallback_delay")),
+        })
+    } else {
+        None
+    };
+
+    match sec.as_str() {
+        "" | "none" => Ok(TlsConfig::default()),
+        "tls" | "xtls" => Ok(TlsConfig {
+            enabled: true,
+            server_name: sni,
+            insecure,
+            alpn,
+            fingerprint: fp,
+            reality: None,
+            fragment,
+        }),
+        "reality" => {
+            let pbk = non_empty(q.get("pbk"))
+                .ok_or_else(|| "REALITY link is missing public key (pbk)".to_string())?;
+            let sid = non_empty(q.get("sid"));
+            Ok(TlsConfig {
+                enabled: true,
+                server_name: sni,
+                insecure: false,
+                alpn: Vec::new(), // REALITY does not negotiate custom ALPN in sing-box
+                fingerprint: Some(fp.unwrap_or_else(|| "chrome".to_string())),
+                reality: Some(RealityConfig {
+                    public_key: pbk,
+                    short_id: sid,
+                }),
+                fragment: None,
+            })
+        }
+        other => Err(format!("Unsupported TLS security mode: {other}")),
+    }
+}
+
+fn extract_host_port(u: &Url) -> Result<(String, u16), String> {
+    let host = u
+        .host_str()
+        .ok_or_else(|| "Link is missing host".to_string())?
+        .trim_matches(['[', ']'])
+        .to_string();
+    let port = u
+        .port()
+        .ok_or_else(|| "Link is missing port".to_string())?;
+    Ok((host, port))
+}
+
+fn extract_name(u: &Url, fallback: &str) -> String {
+    u.fragment()
+        .map(pct_decode)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
+pub fn parse_uri(line: &str, subscription_id: Option<String>) -> Result<ServerNode, String> {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let mut node = if lower.starts_with("vless://") {
+        parse_vless(trimmed)?
+    } else if lower.starts_with("vmess://") {
+        parse_vmess(trimmed)?
+    } else if lower.starts_with("trojan://") {
+        parse_trojan(trimmed)?
+    } else if lower.starts_with("ss://") {
+        parse_shadowsocks(trimmed)?
+    } else if lower.starts_with("hysteria2://") || lower.starts_with("hy2://") {
+        parse_hysteria2(trimmed)?
+    } else if lower.starts_with("tuic://") {
+        parse_tuic(trimmed)?
+    } else if lower.starts_with("wireguard://") || lower.starts_with("wg://") {
+        parse_wireguard(trimmed)?
+    } else {
+        return Err("Unsupported link scheme".into());
+    };
+    node.subscription_id = subscription_id;
+    node.validate()?;
+    Ok(node)
+}
+
+fn parse_vless(raw: &str) -> Result<ServerNode, String> {
+    let u = Url::parse(raw).map_err(|e| format!("Invalid VLESS URI: {e}"))?;
+    let (server, port) = extract_host_port(&u)?;
+    let uuid = pct_decode(u.username());
+    let q = query_map_ci(&u);
+    if let Some(enc) = q.get("encryption") {
+        if !enc.is_empty() && !enc.eq_ignore_ascii_case("none") {
+            return Err(format!("Unsupported VLESS encryption: {enc}"));
+        }
+    }
+    let transport = parse_transport_from_query(&q)?;
+    let tls = parse_tls_from_query(&q, false)?;
+    let flow = non_empty(q.get("flow"));
+    let packet_encoding = non_empty(q.get("packetencoding").or_else(|| q.get("packet_encoding")));
+    let name = extract_name(&u, &format!("VLESS {server}:{port}"));
+    Ok(ServerNode {
+        id: new_id(),
+        name,
+        server,
+        port,
+        protocol: ProtocolConfig::Vless {
+            uuid,
+            flow,
+            packet_encoding,
+        },
+        transport,
+        tls,
+        subscription_id: None,
+        created_at: now_ms(),
+    })
+}
+
+fn parse_trojan(raw: &str) -> Result<ServerNode, String> {
+    let u = Url::parse(raw).map_err(|e| format!("Invalid Trojan URI: {e}"))?;
+    let (server, port) = extract_host_port(&u)?;
+    // Preserve passwords containing ':' (Url splits user:pass into username & password).
+    let password = match u.password() {
+        Some(p) => format!("{}:{}", pct_decode(u.username()), pct_decode(p)),
+        None => pct_decode(u.username()),
+    };
+    let q = query_map_ci(&u);
+    let transport = parse_transport_from_query(&q)?;
+    let tls = parse_tls_from_query(&q, true)?;
+    let name = extract_name(&u, &format!("Trojan {server}:{port}"));
+    Ok(ServerNode {
+        id: new_id(),
+        name,
+        server,
+        port,
+        protocol: ProtocolConfig::Trojan { password },
+        transport,
+        tls,
+        subscription_id: None,
+        created_at: now_ms(),
+    })
+}
+
+fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
+    let body = &raw["vmess://".len()..];
+    let decoded = decode_base64_string(body)
+        .ok_or_else(|| "VMess payload is not valid base64 JSON".to_string())?;
+    let v: Value =
+        serde_json::from_str(&decoded).map_err(|e| format!("Invalid VMess JSON: {e}"))?;
+
+    let str_field = |k: &str| -> Option<String> {
+        v.get(k)
+            .and_then(|x| x.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    };
+    let server = str_field("add").ok_or_else(|| "VMess missing server (add)".to_string())?;
+    let port: u16 = match v.get("port") {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|p| u16::try_from(p).ok())
+            .ok_or_else(|| "Invalid VMess port".to_string())?,
+        Some(Value::String(s)) => s
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| "Invalid VMess port".to_string())?,
+        _ => return Err("VMess missing port".into()),
+    };
+    let uuid = str_field("id").ok_or_else(|| "VMess missing UUID (id)".to_string())?;
+    let alter_id: u16 = match v.get("aid") {
+        Some(Value::Number(n)) => n.as_u64().unwrap_or(0).min(u16::MAX as u64) as u16,
+        Some(Value::String(s)) => s.trim().parse().unwrap_or(0),
+        _ => 0,
+    };
+    let security = str_field("scy")
+        .or_else(|| str_field("security"))
+        .unwrap_or_else(|| "auto".to_string());
+    let net = str_field("net")
+        .unwrap_or_else(|| "tcp".to_string())
+        .to_ascii_lowercase();
+    let host = str_field("host");
+    let path = str_field("path");
+
+    let transport = match net.as_str() {
+        "" | "tcp" | "raw" => {
+            if let Some(ht) = str_field("type") {
+                if !ht.eq_ignore_ascii_case("none") {
+                    return Err(format!("Unsupported VMess TCP header type: {ht}"));
+                }
+            }
+            TransportConfig::Tcp
+        }
+        "ws" | "websocket" => {
+            let (clean_path, max_early_data, early_data_header_name) = split_ws_early_data(path);
+            TransportConfig::Ws {
+                path: clean_path,
+                host: host.clone(),
+                max_early_data,
+                early_data_header_name,
+            }
+        }
+        "grpc" => TransportConfig::Grpc { service_name: path },
+        "httpupgrade" => TransportConfig::HttpUpgrade {
+            path,
+            host: host.clone(),
+        },
+        "h2" | "http" => TransportConfig::Http {
+            path,
+            host: host.clone(),
+        },
+        other => return Err(format!("Unsupported VMess transport: {other}")),
+    };
+
+    let tls_enabled = str_field("tls")
+        .map(|s| s.eq_ignore_ascii_case("tls") || s == "1" || s.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let sni = str_field("sni").or_else(|| if tls_enabled { host.clone() } else { None });
+    let alpn = str_field("alpn")
+        .map(|s| {
+            s.split(',')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let insecure = v
+        .get("allowInsecure")
+        .or_else(|| v.get("skip-cert-verify"))
+        .or_else(|| v.get("insecure"))
+        .map(|x| match x {
+            Value::Bool(b) => *b,
+            Value::Number(n) => n.as_u64().unwrap_or(0) != 0,
+            Value::String(s) => matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes"),
+            _ => false,
+        })
+        .unwrap_or(false);
+
+    let tls = if tls_enabled {
+        TlsConfig {
+            enabled: true,
+            server_name: sni,
+            insecure,
+            alpn,
+            fingerprint: str_field("fp"),
+            reality: None,
+            fragment: None,
+        }
+    } else {
+        TlsConfig::default()
+    };
+
+    let name = str_field("ps").unwrap_or_else(|| format!("VMess {server}:{port}"));
+    Ok(ServerNode {
+        id: new_id(),
+        name,
+        server,
+        port,
+        protocol: ProtocolConfig::Vmess {
+            uuid,
+            security,
+            alter_id,
+        },
+        transport,
+        tls,
+        subscription_id: None,
+        created_at: now_ms(),
+    })
+}
+
+fn parse_shadowsocks(raw: &str) -> Result<ServerNode, String> {
+    let body = &raw["ss://".len()..];
+    let (before_frag, frag) = match body.split_once('#') {
+        Some((a, b)) => (a, Some(pct_decode(b))),
+        None => (body, None),
+    };
+    let (main_part, query_part) = match before_frag.split_once('?') {
+        Some((a, b)) => (a, Some(b)),
+        None => (before_frag, None),
+    };
+
+    let mut udp_over_tcp = false;
+    if let Some(qs) = query_part {
+        for pair in qs.split('&') {
+            if let Some((k, v)) = pair.split_once('=') {
+                if k.eq_ignore_ascii_case("plugin") && !v.trim().is_empty() {
+                    return Err("Shadowsocks SIP003 plugins are not supported".into());
+                }
+                if k.eq_ignore_ascii_case("uot") && (v == "1" || v.eq_ignore_ascii_case("true")) {
+                    udp_over_tcp = true;
+                }
+            }
+        }
+    }
+
+    let (method, password, server, port) = if let Some((userinfo, hostport)) = main_part.rsplit_once('@')
+    {
+        // Percent-decode SIP002 userinfo BEFORE attempting base64 decode or method:pass split.
+        let decoded_ui = pct_decode(userinfo);
+        let creds = if decoded_ui.contains(':') {
+            decoded_ui
+        } else {
+            decode_base64_string(&decoded_ui)
+                .ok_or_else(|| "Invalid Shadowsocks credentials".to_string())?
+        };
+        let (m, p) = creds
+            .split_once(':')
+            .ok_or_else(|| "Shadowsocks credentials must be method:password".to_string())?;
+        let (h, pt) = split_host_port(hostport)?;
+        (m.to_string(), p.to_string(), h, pt)
+    } else {
+        // Legacy full-base64 form: ss://base64(method:password@host:port)
+        let decoded = decode_base64_string(main_part)
+            .ok_or_else(|| "Invalid legacy Shadowsocks base64 URI".to_string())?;
+        let (creds, hostport) = decoded
+            .rsplit_once('@')
+            .ok_or_else(|| "Invalid legacy Shadowsocks format".to_string())?;
+        let (m, p) = creds
+            .split_once(':')
+            .ok_or_else(|| "Shadowsocks credentials must be method:password".to_string())?;
+        let (h, pt) = split_host_port(hostport)?;
+        (m.to_string(), p.to_string(), h, pt)
+    };
+
+    let name = frag
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| format!("SS {server}:{port}"));
+
+    Ok(ServerNode {
+        id: new_id(),
+        name,
+        server,
+        port,
+        protocol: ProtocolConfig::Shadowsocks {
+            method,
+            password,
+            udp_over_tcp,
+        },
+        transport: TransportConfig::Tcp,
+        tls: TlsConfig::default(),
+        subscription_id: None,
+        created_at: now_ms(),
+    })
+}
+
+fn parse_hysteria2(raw: &str) -> Result<ServerNode, String> {
+    // Normalize hy2:// to hysteria2:// for standard URL parsing.
+    let normalized = if raw.to_ascii_lowercase().starts_with("hy2://") {
+        format!("hysteria2://{}", &raw["hy2://".len()..])
+    } else {
+        raw.to_string()
+    };
+    let u = Url::parse(&normalized).map_err(|e| format!("Invalid Hysteria2 URI: {e}"))?;
+    let (server, port) = extract_host_port(&u)?;
+    let password = match u.password() {
+        Some(p) => format!("{}:{}", pct_decode(u.username()), pct_decode(p)),
+        None => pct_decode(u.username()),
+    };
+    let q = query_map_ci(&u);
+    let obfs_type = non_empty(q.get("obfs")).filter(|s| !s.eq_ignore_ascii_case("none"));
+    let obfs_password = non_empty(q.get("obfs-password").or_else(|| q.get("obfspassword")));
+    let up_mbps = q.get("upmbps").and_then(|s| s.parse().ok());
+    let down_mbps = q.get("downmbps").and_then(|s| s.parse().ok());
+
+    let tls = TlsConfig {
+        enabled: true,
+        server_name: non_empty(q.get("sni").or_else(|| q.get("peer"))),
+        insecure: parse_bool(q.get("insecure").or_else(|| q.get("allowinsecure"))),
+        alpn: split_csv(q.get("alpn")),
+        fingerprint: None,
+        reality: None,
+        fragment: None,
+    };
+
+    let name = extract_name(&u, &format!("Hysteria2 {server}:{port}"));
+    Ok(ServerNode {
+        id: new_id(),
+        name,
+        server,
+        port,
+        protocol: ProtocolConfig::Hysteria2 {
+            password,
+            obfs_type,
+            obfs_password,
+            up_mbps,
+            down_mbps,
+        },
+        transport: TransportConfig::Tcp,
+        tls,
+        subscription_id: None,
+        created_at: now_ms(),
+    })
+}
+
+fn parse_tuic(raw: &str) -> Result<ServerNode, String> {
+    let u = Url::parse(raw).map_err(|e| format!("Invalid TUIC URI: {e}"))?;
+    let (server, port) = extract_host_port(&u)?;
+    let uuid = pct_decode(u.username());
+    let password = u.password().map(pct_decode).unwrap_or_default();
+    let q = query_map_ci(&u);
+    let congestion_control = non_empty(q.get("congestion_control"));
+    let udp_relay_mode = non_empty(q.get("udp_relay_mode"));
+
+    let tls = TlsConfig {
+        enabled: true,
+        server_name: non_empty(q.get("sni")),
+        insecure: parse_bool(
+            q.get("allow_insecure")
+                .or_else(|| q.get("allowinsecure"))
+                .or_else(|| q.get("insecure")),
+        ),
+        alpn: {
+            let list = split_csv(q.get("alpn"));
+            if list.is_empty() {
+                vec!["h3".to_string()]
+            } else {
+                list
+            }
+        },
+        fingerprint: None,
+        reality: None,
+        fragment: None,
+    };
+
+    let name = extract_name(&u, &format!("TUIC {server}:{port}"));
+    Ok(ServerNode {
+        id: new_id(),
+        name,
+        server,
+        port,
+        protocol: ProtocolConfig::Tuic {
+            uuid,
+            password,
+            congestion_control,
+            udp_relay_mode,
+        },
+        transport: TransportConfig::Tcp,
+        tls,
+        subscription_id: None,
+        created_at: now_ms(),
+    })
+}
+
+fn parse_wireguard(raw: &str) -> Result<ServerNode, String> {
+    let normalized = if raw.to_ascii_lowercase().starts_with("wg://") {
+        format!("wireguard://{}", &raw["wg://".len()..])
+    } else {
+        raw.to_string()
+    };
+    let u = Url::parse(&normalized).map_err(|e| format!("Invalid WireGuard URI: {e}"))?;
+    let (server, port) = extract_host_port(&u)?;
+    let private_key = pct_decode(u.username());
+    let q = query_map_ci(&u);
+    let peer_public_key = non_empty(q.get("publickey").or_else(|| q.get("peer_public_key")))
+        .ok_or_else(|| "WireGuard URI is missing publickey".to_string())?;
+    let pre_shared_key = non_empty(q.get("presharedkey").or_else(|| q.get("psk")));
+    let mut local_addresses = split_csv(q.get("address"));
+    if local_addresses.is_empty() {
+        local_addresses.push("172.16.0.2/32".to_string());
+    }
+    let reserved = non_empty(q.get("reserved")).and_then(|s| {
+        let nums: Result<Vec<u8>, _> = s.split(',').map(|x| x.trim().parse::<u8>()).collect();
+        nums.ok().filter(|v| v.len() == 3)
+    });
+    let mtu = q.get("mtu").and_then(|s| s.parse().ok());
+    let name = extract_name(&u, &format!("WireGuard {server}:{port}"));
+
+    Ok(ServerNode {
+        id: new_id(),
+        name,
+        server,
+        port,
+        protocol: ProtocolConfig::WireGuard {
+            private_key,
+            peer_public_key,
+            pre_shared_key,
+            local_addresses,
+            reserved,
+            mtu,
+        },
+        transport: TransportConfig::Tcp,
+        tls: TlsConfig::default(),
+        subscription_id: None,
+        created_at: now_ms(),
+    })
+}
+
+fn split_host_port(hp: &str) -> Result<(String, u16), String> {
+    let hp = hp.trim().trim_end_matches('/');
+    if let Some(rest) = hp.strip_prefix('[') {
+        let (h, port_str) = rest
+            .split_once("]:")
+            .ok_or_else(|| format!("Invalid IPv6 host:port: {hp}"))?;
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| format!("Invalid port: {port_str}"))?;
+        Ok((h.to_string(), port))
+    } else {
+        let (h, port_str) = hp
+            .rsplit_once(':')
+            .ok_or_else(|| format!("Missing port in {hp}"))?;
+        let port = port_str
+            .parse::<u16>()
+            .map_err(|_| format!("Invalid port: {port_str}"))?;
+        Ok((h.to_string(), port))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_vless_reality_and_ws_early_data() {
+        let link = "vless://11111111-2222-3333-4444-555555555555@edge.example.com:443?type=ws&path=%2Fws%3Fed%3D2048&host=cdn.example.com&security=reality&pbk=AbCdEf123456&sid=abcd&sni=www.cloudflare.com&fp=chrome#Iran%20Edge";
+        let node = parse_uri(link, Some("sub-1".into())).unwrap();
+        assert_eq!(node.name, "Iran Edge");
+        assert_eq!(node.subscription_id.as_deref(), Some("sub-1"));
+        assert!(node.tls.reality.is_some());
+        match node.transport {
+            TransportConfig::Ws {
+                path,
+                max_early_data,
+                early_data_header_name,
+                ..
+            } => {
+                assert_eq!(path.as_deref(), Some("/ws"));
+                assert_eq!(max_early_data, Some(2048));
+                assert_eq!(
+                    early_data_header_name.as_deref(),
+                    Some("Sec-WebSocket-Protocol")
+                );
+            }
+            _ => panic!("expected ws transport"),
+        }
+    }
+
+    #[test]
+    fn parse_trojan_with_colon_in_password() {
+        let link = "trojan://user:pass:with:colons@tr.example.com:443?sni=tr.example.com#MyTrojan";
+        let node = parse_uri(link, None).unwrap();
+        match node.protocol {
+            ProtocolConfig::Trojan { password } => assert_eq!(password, "user:pass:with:colons"),
+            _ => panic!("expected trojan"),
+        }
+    }
+
+    #[test]
+    fn parse_ss_percent_encoded_sip002() {
+        // base64("aes-256-gcm:secretpass") = "YWVzLTI1Ni1nY206c2VjcmV0cGFzcw=="
+        let link = "ss://YWVzLTI1Ni1nY206c2VjcmV0cGFzcw%3D%3D@ss.example.com:8388?uot=1#FastSS";
+        let node = parse_uri(link, None).unwrap();
+        match node.protocol {
+            ProtocolConfig::Shadowsocks {
+                method,
+                password,
+                udp_over_tcp,
+            } => {
+                assert_eq!(method, "aes-256-gcm");
+                assert_eq!(password, "secretpass");
+                assert!(udp_over_tcp);
+            }
+            _ => panic!("expected ss"),
+        }
+    }
+
+    #[test]
+    fn parse_hysteria2_tuic_and_wireguard() {
+        let hy2 = "hy2://my-pass@hy.example.com:8443?sni=hy.example.com&obfs=salamander&obfs-password=obfspw&insecure=1#HY2";
+        let n1 = parse_uri(hy2, None).unwrap();
+        assert_eq!(n1.protocol.protocol_slug(), "hysteria2");
+
+        let tuic = "tuic://11111111-2222-3333-4444-555555555555:pw123@tuic.example.com:443?congestion_control=bbr&sni=tuic.example.com#TUIC";
+        let n2 = parse_uri(tuic, None).unwrap();
+        assert_eq!(n2.protocol.protocol_slug(), "tuic");
+
+        let wg = "wg://privkey123@198.51.100.10:51820?publickey=pubkey456&address=10.0.0.2/32&reserved=1,2,3&mtu=1280#WG";
+        let n3 = parse_uri(wg, None).unwrap();
+        assert_eq!(n3.protocol.protocol_slug(), "wireguard");
+    }
+}

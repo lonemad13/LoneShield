@@ -1,0 +1,90 @@
+// Hide the console window in release builds on Windows.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod core;
+mod parser;
+mod service;
+mod state;
+mod ui;
+mod win;
+
+use cpui_desktop::{Acquired, SingleInstance};
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let start_hidden = args.iter().any(|a| a == "--minimized");
+    let screenshots_dir = args
+        .iter()
+        .position(|a| a == "--screenshots")
+        .and_then(|i| args.get(i + 1))
+        .map(std::path::PathBuf::from);
+    let demo_mode = args.iter().any(|a| a == "--demo");
+
+    // Isolate single-instance pipe name when LONESHIELD_DATA_DIR is set for dev builds.
+    let instance_id = match std::env::var("LONESHIELD_DATA_DIR") {
+        Ok(dir) if !dir.trim().is_empty() => {
+            use sha2::{Digest, Sha256};
+            let hash = hex::encode(Sha256::digest(dir.trim().to_ascii_lowercase().as_bytes()));
+            format!("{}.dev.{}", ui::APP_INSTANCE_ID, &hash[..12])
+        }
+        _ => ui::APP_INSTANCE_ID.to_string(),
+    };
+
+    let instance = if screenshots_dir.is_some() {
+        None
+    } else {
+        match SingleInstance::acquire(&instance_id) {
+            Ok(Acquired::Held(inst)) => Some(inst),
+            Ok(Acquired::Forwarded) => return,
+            Err(e) => {
+                eprintln!("LoneShield: single-instance check skipped ({e})");
+                None
+            }
+        }
+    };
+
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("LoneShield: failed to initialize async runtime: {e}");
+            return;
+        }
+    };
+
+    let (ctrl, warning) = match service::AppController::initialize() {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("LoneShield: initialization failed: {e}");
+            return;
+        }
+    };
+
+    let initial_lang = ctrl
+        .data
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settings
+        .language;
+    ui::locale::install_translations(initial_lang);
+
+    if let Some(dir) = screenshots_dir {
+        let app = ui::LoneShieldApp::new(ctrl, rt, None, true, None);
+        if let Err(e) = ui::render_screenshots(app, &dir, demo_mode) {
+            eprintln!("LoneShield: screenshot render failed: {e}");
+        }
+        return;
+    }
+
+    {
+        let _guard = rt.enter();
+        ctrl.start_background_tasks();
+    }
+
+    let app = ui::LoneShieldApp::new(ctrl, rt, instance, start_hidden, warning);
+    if let Err(e) = cpui::run_in_background(ui::shared_options(), app) {
+        eprintln!("LoneShield: fatal UI error: {e:?}");
+    }
+}

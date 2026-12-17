@@ -1,0 +1,317 @@
+//! Routing Rules & Iranian Dataset management page.
+
+use crate::service::AppSnapshot;
+use crate::state::{new_id, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority};
+use crate::ui::components::{
+    action_color, action_label, card, card_header, page_container, page_header, pill, setting_row,
+};
+use crate::ui::{theme, LoneShieldApp};
+use cpui::{t, IconName, TableColumn, Ui};
+
+pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
+    let mut toggle_lang = false;
+    let running = snap.tunnel.state.is_active();
+
+    page_container(ui, |ui| {
+        page_header(
+            ui,
+            t!("rules-title").to_string(),
+            t!("rules-subtitle").to_string(),
+            snap.persisted.settings.language,
+            &mut toggle_lang,
+            |_| {},
+        );
+
+        // 1. Routing mode selector card
+        card(ui, |ui| {
+            card_header(ui, t!("rules-mode-card").to_string(), None, |_| {});
+            let mut rmode = snap.persisted.settings.routing_mode;
+            let mut rmode_changed = false;
+            ui.row().disabled(running).children(|ui| {
+                rmode_changed = ui.segmented(&mut rmode).children(|g| {
+                    g.item(RoutingMode::Smart, t!("routing-smart"));
+                    g.item(RoutingMode::Global, t!("routing-global"));
+                    g.item(RoutingMode::Direct, t!("routing-direct"));
+                });
+            });
+            if rmode_changed {
+                app.update_settings(|s| s.routing_mode = rmode);
+            }
+            let desc = match rmode {
+                RoutingMode::Smart => t!("routing-smart-desc"),
+                RoutingMode::Global => t!("routing-global-desc"),
+                RoutingMode::Direct => t!("routing-direct-desc"),
+            };
+            ui.text(desc).text_sm().muted();
+        });
+
+        // 2. Evaluation order & priority card (shown in Smart mode)
+        if snap.persisted.settings.routing_mode == RoutingMode::Smart {
+            card(ui, |ui| {
+                let mut priority = snap.persisted.settings.rule_priority;
+                let opts = [
+                    (RulePriority::AfterIran, t!("rules-priority-after").to_string()),
+                    (
+                        RulePriority::BeforeIran,
+                        t!("rules-priority-before").to_string(),
+                    ),
+                ];
+                setting_row(ui, t!("rules-priority-label").to_string(), None, |ui| {
+                    if ui.select(&mut priority, &opts).disabled(running).changed() {
+                        app.update_settings(|s| s.rule_priority = priority);
+                    }
+                });
+            });
+        }
+
+        // 3. Custom Rules editor card
+        let rules = snap.persisted.rules.clone();
+        let mut remove_idx: Option<usize> = None;
+        let mut toggle_idx: Option<usize> = None;
+        let mut cycle_idx: Option<usize> = None;
+
+        card(ui, |ui| {
+            card_header(
+                ui,
+                t!("rules-custom-card", count = rules.len()).to_string(),
+                None,
+                |ui| {
+                    if ui
+                        .button(t!("action-export"))
+                        .icon(IconName::Copy)
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        let json = app.ctrl.export_rules_json();
+                        ui.copy_text(&json);
+                        ui.toast(t!("action-copied"));
+                    }
+                    if ui
+                        .button(t!("action-import"))
+                        .icon(IconName::Upload)
+                        .outline()
+                        .small()
+                        .clicked()
+                    {
+                        app.import_rules_text.clear();
+                        ui.open_dialog("import-rules");
+                    }
+                },
+            );
+
+            // Add rule bar with persistent validation error message
+            let kind_opts = [
+                (RuleKind::DomainSuffix, t!("rules-kind-suffix").to_string()),
+                (RuleKind::Domain, t!("rules-kind-domain").to_string()),
+                (RuleKind::Ip, t!("rules-kind-ip").to_string()),
+                (RuleKind::Cidr, t!("rules-kind-cidr").to_string()),
+                (RuleKind::ProcessName, t!("rules-kind-process").to_string()),
+            ];
+            let action_opts = [
+                (RuleAction::Direct, t!("rules-action-direct").to_string()),
+                (RuleAction::Proxy, t!("rules-action-proxy").to_string()),
+                (RuleAction::Block, t!("rules-action-block").to_string()),
+            ];
+
+            ui.row().w_fill().items_center().gap(8).children(|ui| {
+                ui.select(&mut app.new_rule_kind, &kind_opts).w(140);
+                if ui
+                    .text_input(&mut app.new_rule_value)
+                    .placeholder(t!("rules-add-placeholder"))
+                    .w_fill()
+                    .changed()
+                {
+                    app.rule_error = None;
+                }
+                if app.new_rule_kind != RuleKind::ProcessName {
+                    ui.text_input(&mut app.new_rule_scope)
+                        .placeholder(t!("rules-scope-placeholder"))
+                        .w(150);
+                }
+                ui.select(&mut app.new_rule_action, &action_opts).w(115);
+                if ui
+                    .button(t!("action-add"))
+                    .icon(IconName::Plus)
+                    .primary()
+                    .clicked()
+                {
+                    let candidate = RoutingRule {
+                        id: new_id(),
+                        kind: app.new_rule_kind,
+                        value: app.new_rule_value.clone(),
+                        action: app.new_rule_action,
+                        enabled: true,
+                        program: if app.new_rule_scope.trim().is_empty() {
+                            None
+                        } else {
+                            Some(app.new_rule_scope.clone())
+                        },
+                    };
+                    match candidate.normalize() {
+                        Ok(clean) => {
+                            let mut next = rules.clone();
+                            next.insert(0, clean);
+                            if let Err(e) = app.ctrl.save_rules(next) {
+                                app.rule_error = Some(e);
+                            } else {
+                                app.new_rule_value.clear();
+                                app.new_rule_scope.clear();
+                                app.rule_error = None;
+                            }
+                        }
+                        Err(e) => app.rule_error = Some(e),
+                    }
+                }
+            });
+
+            if let Some(err) = &app.rule_error {
+                ui.text(err).text_sm().text_color(theme::DANGER);
+            }
+
+            if rules.is_empty() {
+                ui.text(t!("rules-empty")).text_sm().muted();
+            } else {
+                let c_act = t!("servers-col-actions").to_string();
+                let cols = [
+                    TableColumn::new("On").w(52),
+                    TableColumn::new("Type").w(120),
+                    TableColumn::new("Match").w(240),
+                    TableColumn::new("App").w(120),
+                    TableColumn::new("Action").w(115),
+                    TableColumn::new(&c_act).w_fill(),
+                ];
+                ui.table(&cols, rules.len()).show(|row, idx| {
+                    let r = &rules[idx];
+                    row.cell(|ui| {
+                        let mut en = r.enabled;
+                        if ui.checkbox(&mut en, "").changed() {
+                            toggle_idx = Some(idx);
+                        }
+                    });
+                    row.text(match r.kind {
+                        RuleKind::Domain => t!("rules-kind-domain").to_string(),
+                        RuleKind::DomainSuffix => t!("rules-kind-suffix").to_string(),
+                        RuleKind::Ip => t!("rules-kind-ip").to_string(),
+                        RuleKind::Cidr => t!("rules-kind-cidr").to_string(),
+                        RuleKind::ProcessName => t!("rules-kind-process").to_string(),
+                    });
+                    row.text(&r.value);
+                    row.text(r.program.as_deref().unwrap_or("—"));
+                    row.cell(|ui| {
+                        if ui
+                            .button(action_label(r.action))
+                            .small()
+                            .outline()
+                            .clicked()
+                        {
+                            cycle_idx = Some(idx);
+                        }
+                    });
+                    row.cell(|ui| {
+                        ui.row().items_center().gap(6).children(|ui| {
+                            pill(ui, action_label(r.action), action_color(r.action));
+                            if ui
+                                .button(t!("action-delete"))
+                                .ghost()
+                                .small()
+                                .clicked()
+                            {
+                                remove_idx = Some(idx);
+                            }
+                        });
+                    });
+                });
+            }
+        });
+
+        if let Some(idx) = toggle_idx {
+            let mut next = rules.clone();
+            next[idx].enabled = !next[idx].enabled;
+            let _ = app.ctrl.save_rules(next);
+        }
+        if let Some(idx) = cycle_idx {
+            let mut next = rules.clone();
+            next[idx].action = match next[idx].action {
+                RuleAction::Direct => RuleAction::Proxy,
+                RuleAction::Proxy => RuleAction::Block,
+                RuleAction::Block => RuleAction::Direct,
+            };
+            let _ = app.ctrl.save_rules(next);
+        }
+        if let Some(idx) = remove_idx {
+            let mut next = rules.clone();
+            next.remove(idx);
+            let _ = app.ctrl.save_rules(next);
+        }
+
+        // 4. Iranian Rule-sets card
+        card(ui, |ui| {
+            card_header(
+                ui,
+                t!("rules-datasets-card").to_string(),
+                Some(t!("rules-datasets-desc").to_string()),
+                |ui| {
+                    if snap.datasets.ready {
+                        pill(ui, t!("rules-datasets-ready").to_string(), theme::SUCCESS);
+                    } else {
+                        pill(ui, t!("rules-datasets-missing").to_string(), theme::WARNING);
+                    }
+                    if ui
+                        .button(t!("action-update-now"))
+                        .icon(IconName::Download)
+                        .primary()
+                        .small()
+                        .loading(app.is_busy("datasets"))
+                        .clicked()
+                    {
+                        app.trigger_update_datasets();
+                    }
+                },
+            );
+        });
+    });
+
+    // Import rules JSON dialog
+    let mut do_import = false;
+    ui.dialog("import-rules")
+        .title(t!("rules-import-title"))
+        .children(|ui| {
+            ui.column().w(460).gap(12).children(|ui| {
+                ui.text_input(&mut app.import_rules_text)
+                    .placeholder(t!("rules-import-placeholder"))
+                    .multiline(8)
+                    .h(180)
+                    .w_fill();
+                ui.row().w_fill().justify_end().gap(8).children(|ui| {
+                    if ui.button(t!("action-cancel")).outline().clicked() {
+                        ui.close_dialog("import-rules");
+                    }
+                    if ui
+                        .button(t!("action-import"))
+                        .primary()
+                        .disabled(app.import_rules_text.trim().is_empty())
+                        .clicked()
+                    {
+                        do_import = true;
+                    }
+                });
+            });
+        });
+
+    if do_import {
+        match app.ctrl.import_rules_json(&app.import_rules_text) {
+            Ok(count) => {
+                ui.close_dialog("import-rules");
+                ui.toast(format!("Imported {count} rule(s)"));
+            }
+            Err(e) => {
+                ui.toast(e);
+            }
+        }
+    }
+
+    if toggle_lang {
+        app.toggle_language(ui);
+    }
+}

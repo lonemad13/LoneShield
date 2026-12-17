@@ -1,0 +1,781 @@
+//! Core tunnel supervisor: manages sing-box lifecycle, 4-step startup progress,
+//! Clash API live monitoring, decoupled periodic latency probes, UTF-8 safe secret redaction,
+//! and unclean-exit crash recovery.
+
+pub mod clash_api;
+pub mod datasets;
+pub mod probe;
+pub mod singbox;
+
+use crate::core::clash_api::{probe_proxy_delay, AppStats, ClashMonitor};
+use crate::core::datasets::DatasetManager;
+use crate::core::probe::pick_free_port;
+use crate::core::singbox::{compile_tunnel_config, CompileInput, OUTBOUND_PROXY, TUN_ADAPTER_NAME};
+use crate::service::logbook::Logbook;
+use crate::state::{
+    new_id, now_ms, AppPaths, AppSettings, RoutingMode, RoutingRule, ServerNode, TunnelMode,
+    AUTO_DNS, FALLBACK_DIRECT_DNS,
+};
+use crate::win::{firewall, is_elevated, is_singbox_pid, kill_pid, proxy, remove_tun_routes, resolve_physical_dns, CREATE_NO_WINDOW};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::watch;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConnectionState {
+    Disconnected,
+    Starting,
+    Connected,
+    Reconnecting,
+    Stopping,
+    Error,
+}
+
+impl ConnectionState {
+    pub fn is_active(self) -> bool {
+        matches!(
+            self,
+            ConnectionState::Starting
+                | ConnectionState::Connected
+                | ConnectionState::Reconnecting
+                | ConnectionState::Stopping
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TunnelSnapshot {
+    pub state: ConnectionState,
+    /// 1..=4 during `Starting`
+    pub start_step: u8,
+    pub failed_step: Option<u8>,
+    pub server_id: Option<String>,
+    pub server_name: String,
+    pub server_address: String,
+    #[allow(dead_code)]
+    pub protocol: String,
+    pub tunnel_mode: TunnelMode,
+    pub routing_mode: RoutingMode,
+    pub error: Option<String>,
+    pub connected_at_ms: Option<u64>,
+    pub latency_ms: Option<u64>,
+    pub consecutive_probe_failures: u32,
+    pub up_speed_bps: u64,
+    pub down_speed_bps: u64,
+    pub direct_up_total: u64,
+    pub direct_down_total: u64,
+    pub proxy_up_total: u64,
+    pub proxy_down_total: u64,
+    pub open_connections: usize,
+    pub apps: Vec<AppStats>,
+    pub kill_switch_engaged: bool,
+    pub system_proxy_engaged: bool,
+    pub active_direct_dns: Option<String>,
+}
+
+impl Default for TunnelSnapshot {
+    fn default() -> Self {
+        Self {
+            state: ConnectionState::Disconnected,
+            start_step: 0,
+            failed_step: None,
+            server_id: None,
+            server_name: String::new(),
+            server_address: String::new(),
+            protocol: String::new(),
+            tunnel_mode: TunnelMode::Vpn,
+            routing_mode: RoutingMode::Smart,
+            error: None,
+            connected_at_ms: None,
+            latency_ms: None,
+            consecutive_probe_failures: 0,
+            up_speed_bps: 0,
+            down_speed_bps: 0,
+            direct_up_total: 0,
+            direct_down_total: 0,
+            proxy_up_total: 0,
+            proxy_down_total: 0,
+            open_connections: 0,
+            apps: Vec::new(),
+            kill_switch_engaged: false,
+            system_proxy_engaged: false,
+            active_direct_dns: None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SessionMarker {
+    pid: Option<u32>,
+    started_at: u64,
+    uses_tun: bool,
+}
+
+struct RunningCore {
+    child: tokio::process::Child,
+    stop_tx: watch::Sender<bool>,
+}
+
+pub struct CoreSupervisor {
+    snapshot: Mutex<TunnelSnapshot>,
+    running: tokio::sync::Mutex<Option<RunningCore>>,
+    secrets: Mutex<Vec<String>>,
+    busy: AtomicBool,
+}
+
+impl Default for CoreSupervisor {
+    fn default() -> Self {
+        Self {
+            snapshot: Mutex::new(TunnelSnapshot::default()),
+            running: tokio::sync::Mutex::new(None),
+            secrets: Mutex::new(Vec::new()),
+            busy: AtomicBool::new(false),
+        }
+    }
+}
+
+struct BusyGuard<'a>(&'a AtomicBool);
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Redacts credentials and truncates safely at a UTF-8 character boundary (never panics on Farsi/Unicode).
+pub fn redact_and_truncate(text: &str, secrets: &[String], max_bytes: usize) -> String {
+    let mut out = text.to_string();
+    for s in secrets.iter().filter(|s| s.len() >= 3) {
+        out = out.replace(s.as_str(), "[redacted]");
+    }
+    if out.len() > max_bytes {
+        let mut end = max_bytes;
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push('…');
+    }
+    out
+}
+
+impl CoreSupervisor {
+    pub fn snapshot(&self) -> TunnelSnapshot {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn update_snapshot(&self, f: impl FnOnce(&mut TunnelSnapshot)) {
+        let mut guard = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard);
+    }
+
+    fn redact(&self, text: &str) -> String {
+        let secrets = self.secrets.lock().unwrap_or_else(|e| e.into_inner());
+        redact_and_truncate(text, &secrets, 600)
+    }
+
+    /// Cleans up orphaned sing-box processes, leftover TUN routes, Kill Switch firewall lock,
+    /// and WinINET proxy state after an unclean exit.
+    pub async fn recover_stale_session(&self, paths: &AppPaths, logbook: &Arc<Logbook>) {
+        let session_path = paths.session_file();
+        if let Ok(bytes) = std::fs::read(&session_path) {
+            if let Ok(marker) = serde_json::from_slice::<SessionMarker>(&bytes) {
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Some(pid) = marker.pid {
+                        if is_singbox_pid(pid) {
+                            kill_pid(pid);
+                        }
+                    }
+                    if marker.uses_tun {
+                        remove_tun_routes(TUN_ADAPTER_NAME);
+                    }
+                })
+                .await;
+                logbook.push_system("info", "Recovered previous LoneShield session cleanly");
+            }
+            let _ = std::fs::remove_file(&session_path);
+            let _ = std::fs::remove_file(paths.config_file());
+        }
+
+        let ks_file = paths.killswitch_file();
+        if ks_file.exists() {
+            let ks_clone = ks_file.clone();
+            let res = tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_clone))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            match res {
+                Ok(()) => logbook.push_system("info", "Restored Windows Firewall defaults from previous session"),
+                Err(e) => logbook.push_system("error", format!("Failed to restore firewall defaults: {e}")),
+            }
+        }
+
+        let sp_file = paths.sysproxy_file();
+        if sp_file.exists() {
+            let sp_clone = sp_file.clone();
+            let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_clone)).await;
+            logbook.push_system("info", "Restored Windows system proxy settings");
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn connect(
+        self: &Arc<Self>,
+        paths: &AppPaths,
+        datasets: &DatasetManager,
+        logbook: &Arc<Logbook>,
+        node: Option<ServerNode>,
+        settings: AppSettings,
+        rules: Vec<RoutingRule>,
+        on_traffic: Arc<dyn Fn((u64, u64), (u64, u64)) + Send + Sync>,
+        on_notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("A connection transition is already in progress".into());
+        }
+        let _busy_guard = BusyGuard(&self.busy);
+
+        // Ensure clean slate if a previous core is still around.
+        self.stop_running_inner(paths, logbook, true).await;
+
+        let is_direct = settings.routing_mode == RoutingMode::Direct;
+        let server_name = node
+            .as_ref()
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| "Direct".into());
+        let server_addr = node
+            .as_ref()
+            .map(|n| n.address_display())
+            .unwrap_or_default();
+        let proto_label = node
+            .as_ref()
+            .map(|n| n.protocol.protocol_label().to_string())
+            .unwrap_or_else(|| "DIRECT".into());
+
+        self.update_snapshot(|s| {
+            *s = TunnelSnapshot {
+                state: ConnectionState::Starting,
+                start_step: 1,
+                server_id: node.as_ref().map(|n| n.id.clone()),
+                server_name: server_name.clone(),
+                server_address: server_addr.clone(),
+                protocol: proto_label.clone(),
+                tunnel_mode: settings.tunnel_mode,
+                routing_mode: settings.routing_mode,
+                ..Default::default()
+            };
+        });
+        on_notify();
+
+        // Step 1: Validate elevation, sing-box binary, datasets, DNS, and generate config.
+        if settings.tunnel_mode.uses_tun() && !is_elevated() {
+            return self.fail_start(
+                1,
+                "Administrator rights are required for VPN/Gaming TUN mode. Run LoneShield as administrator or switch to Proxy mode.",
+                logbook,
+                &on_notify,
+            );
+        }
+
+        let Some(singbox_exe) = paths.find_singbox(&settings.singbox_path) else {
+            return self.fail_start(
+                1,
+                "sing-box.exe was not found. Install the full LoneShield package or set the sing-box path in Settings.",
+                logbook,
+                &on_notify,
+            );
+        };
+
+        let resolved_ds = if settings.routing_mode == RoutingMode::Smart {
+            match datasets.resolve() {
+                Ok(ds) => Some(ds),
+                Err(e) => return self.fail_start(1, &e, logbook, &on_notify),
+            }
+        } else {
+            None
+        };
+
+        let direct_dns = if settings.direct_dns.trim().eq_ignore_ascii_case(AUTO_DNS) {
+            tokio::task::spawn_blocking(|| resolve_physical_dns(TUN_ADAPTER_NAME))
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| FALLBACK_DIRECT_DNS.to_string())
+        } else {
+            settings.direct_dns.trim().to_string()
+        };
+
+        let clash_port = match pick_free_port() {
+            Ok(p) => p,
+            Err(e) => return self.fail_start(1, &e, logbook, &on_notify),
+        };
+        let clash_secret = new_id();
+
+        let mut secrets = vec![clash_secret.clone()];
+        if let Some(n) = &node {
+            n.collect_secrets(&mut secrets);
+        }
+        *self.secrets.lock().unwrap_or_else(|e| e.into_inner()) = secrets;
+
+        let config_json = match compile_tunnel_config(&CompileInput {
+            node: node.as_ref(),
+            settings: &settings,
+            rules: &rules,
+            datasets: resolved_ds.as_ref(),
+            resolved_direct_dns: &direct_dns,
+            clash_api_port: clash_port,
+            clash_api_secret: &clash_secret,
+        }) {
+            Ok(v) => v,
+            Err(e) => return self.fail_start(1, &e, logbook, &on_notify),
+        };
+
+        let config_path = paths.config_file();
+        if let Err(e) = std::fs::write(
+            &config_path,
+            serde_json::to_vec_pretty(&config_json).unwrap_or_default(),
+        ) {
+            return self.fail_start(
+                1,
+                &format!("Cannot write sing-box config: {e}"),
+                logbook,
+                &on_notify,
+            );
+        }
+
+        // Validate config with `sing-box check`
+        let check_out = tokio::time::timeout(
+            Duration::from_secs(15),
+            tokio::process::Command::new(&singbox_exe)
+                .args(["check", "-c"])
+                .arg(&config_path)
+                .creation_flags(CREATE_NO_WINDOW)
+                .output(),
+        )
+        .await;
+        match check_out {
+            Ok(Ok(out)) if out.status.success() => {}
+            Ok(Ok(out)) => {
+                let err_txt = String::from_utf8_lossy(&out.stderr);
+                let msg = format!("sing-box config validation failed: {}", self.redact(err_txt.trim()));
+                return self.fail_start(1, &msg, logbook, &on_notify);
+            }
+            Ok(Err(e)) => {
+                return self.fail_start(
+                    1,
+                    &format!("Cannot execute sing-box.exe: {e}"),
+                    logbook,
+                    &on_notify,
+                );
+            }
+            Err(_) => {
+                return self.fail_start(1, "sing-box config check timed out", logbook, &on_notify);
+            }
+        }
+
+        // Step 2: Spawn sing-box core and record session marker
+        self.update_snapshot(|s| {
+            s.start_step = 2;
+            s.active_direct_dns = Some(direct_dns.clone());
+        });
+        on_notify();
+
+        let _ = write_session_marker(
+            &paths.session_file(),
+            None,
+            settings.tunnel_mode.uses_tun(),
+        );
+
+        let mut cmd = tokio::process::Command::new(&singbox_exe);
+        cmd.args(["run", "-c"])
+            .arg(&config_path)
+            .arg("-D")
+            .arg(&paths.runtime_dir)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .creation_flags(CREATE_NO_WINDOW)
+            .kill_on_drop(true);
+
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                let _ = std::fs::remove_file(paths.session_file());
+                return self.fail_start(
+                    2,
+                    &format!("Failed to launch sing-box: {e}"),
+                    logbook,
+                    &on_notify,
+                );
+            }
+        };
+
+        let _ = write_session_marker(
+            &paths.session_file(),
+            child.id(),
+            settings.tunnel_mode.uses_tun(),
+        );
+
+        // Pipe stdout/stderr to logbook with UTF-8 safe secret redaction
+        if let Some(stdout) = child.stdout.take() {
+            let sup = Arc::clone(self);
+            let lb = Arc::clone(logbook);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let clean = sup.redact(&line);
+                    lb.push_core("info", clean);
+                }
+            });
+        }
+        if let Some(stderr) = child.stderr.take() {
+            let sup = Arc::clone(self);
+            let lb = Arc::clone(logbook);
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stderr).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let clean = sup.redact(&line);
+                    let lvl = if clean.contains("ERROR") || clean.contains("FATAL") {
+                        "error"
+                    } else {
+                        "info"
+                    };
+                    lb.push_core(lvl, clean);
+                }
+            });
+        }
+
+        // Step 3: Wait for Clash API readiness
+        self.update_snapshot(|s| s.start_step = 3);
+        on_notify();
+
+        let ready_client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(400))
+            .build()
+            .map_err(|e| e.to_string())?;
+
+        let mut api_ready = false;
+        for _ in 0..60 {
+            if let Ok(Some(exit_status)) = child.try_wait() {
+                let _ = std::fs::remove_file(paths.session_file());
+                return self.fail_start(
+                    3,
+                    &format!("sing-box stopped unexpectedly during startup ({exit_status})"),
+                    logbook,
+                    &on_notify,
+                );
+            }
+            if let Ok(r) = ready_client
+                .get(format!("http://127.0.0.1:{clash_port}/version"))
+                .bearer_auth(&clash_secret)
+                .send()
+                .await
+            {
+                if r.status().is_success() {
+                    api_ready = true;
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+
+        if !api_ready {
+            let _ = child.kill().await;
+            let _ = std::fs::remove_file(paths.session_file());
+            return self.fail_start(
+                3,
+                "Timed out waiting for sing-box control API",
+                logbook,
+                &on_notify,
+            );
+        }
+
+        // Step 4: Apply Kill Switch / System Proxy and start background monitors
+        self.update_snapshot(|s| s.start_step = 4);
+        on_notify();
+
+        let mut ks_engaged = false;
+        if settings.kill_switch && settings.tunnel_mode.uses_tun() {
+            if let Ok(app_exe) = std::env::current_exe() {
+                let ks_file = paths.killswitch_file();
+                let sb_clone = singbox_exe.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    firewall::enable_kill_switch(&ks_file, &sb_clone, &app_exe, TUN_ADAPTER_NAME)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                match res {
+                    Ok(()) => ks_engaged = true,
+                    Err(e) => {
+                        logbook.push_system("error", format!("Kill switch could not engage: {e}"));
+                    }
+                }
+            }
+        }
+
+        let mut sys_proxy_engaged = false;
+        if settings.tunnel_mode == TunnelMode::Proxy && settings.system_proxy {
+            let sp_file = paths.sysproxy_file();
+            let port = settings.proxy_port;
+            let res = tokio::task::spawn_blocking(move || proxy::enable_system_proxy(&sp_file, port))
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            match res {
+                Ok(()) => sys_proxy_engaged = true,
+                Err(e) => {
+                    logbook.push_system("error", format!("System proxy could not be enabled: {e}"));
+                }
+            }
+        }
+
+        let (stop_tx, stop_rx) = watch::channel(false);
+        *self.running.lock().await = Some(RunningCore { child, stop_tx });
+
+        self.update_snapshot(|s| {
+            s.state = ConnectionState::Connected;
+            s.start_step = 4;
+            s.failed_step = None;
+            s.error = None;
+            s.connected_at_ms = Some(now_ms());
+            s.kill_switch_engaged = ks_engaged;
+            s.system_proxy_engaged = sys_proxy_engaged;
+        });
+        logbook.push_system(
+            "info",
+            format!(
+                "Connected to {} ({:?} / {:?})",
+                server_name, settings.tunnel_mode, settings.routing_mode
+            ),
+        );
+        on_notify();
+
+        // Spawn 1-second Clash traffic & process monitor
+        let sup_mon = Arc::clone(self);
+        let paths_mon = paths.clone();
+        let lb_mon = Arc::clone(logbook);
+        let notify_mon = Arc::clone(&on_notify);
+        let secret_mon = clash_secret.clone();
+        let mut stop_mon = stop_rx.clone();
+        tokio::spawn(async move {
+            let Ok(mut monitor) = ClashMonitor::new(clash_port, secret_mon) else {
+                return;
+            };
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            loop {
+                tokio::select! {
+                    _ = stop_mon.changed() => break,
+                    _ = ticker.tick() => {
+                        // Check unexpected sing-box exit
+                        let crashed = {
+                            let mut guard = sup_mon.running.lock().await;
+                            match guard.as_mut() {
+                                Some(rc) => matches!(rc.child.try_wait(), Ok(Some(_))),
+                                None => true,
+                            }
+                        };
+                        if crashed {
+                            sup_mon.handle_unexpected_exit(&paths_mon, &lb_mon, &notify_mon).await;
+                            break;
+                        }
+                        if let Ok(tick) = monitor.poll_once(&lb_mon).await {
+                            on_traffic(tick.delta_direct, tick.delta_proxy);
+                            sup_mon.update_snapshot(|s| {
+                                s.up_speed_bps = tick.up_speed_bps;
+                                s.down_speed_bps = tick.down_speed_bps;
+                                s.direct_up_total = tick.direct_up_total;
+                                s.direct_down_total = tick.direct_down_total;
+                                s.proxy_up_total = tick.proxy_up_total;
+                                s.proxy_down_total = tick.proxy_down_total;
+                                s.open_connections = tick.open_connections;
+                                s.apps = tick.apps;
+                            });
+                            notify_mon();
+                        }
+                    }
+                }
+            }
+        });
+
+        // Spawn decoupled periodic relay latency probe (skipped in Direct mode!)
+        if !is_direct {
+            let sup_probe = Arc::clone(self);
+            let notify_probe = Arc::clone(&on_notify);
+            let mut stop_probe = stop_rx;
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(Duration::from_secs(15));
+                loop {
+                    tokio::select! {
+                        _ = stop_probe.changed() => break,
+                        _ = ticker.tick() => {
+                            match probe_proxy_delay(clash_port, &clash_secret, OUTBOUND_PROXY).await {
+                                Ok(ms) => {
+                                    sup_probe.update_snapshot(|s| {
+                                        s.latency_ms = Some(ms);
+                                        s.consecutive_probe_failures = 0;
+                                    });
+                                }
+                                Err(_) => {
+                                    sup_probe.update_snapshot(|s| {
+                                        s.latency_ms = None;
+                                        s.consecutive_probe_failures =
+                                            s.consecutive_probe_failures.saturating_add(1);
+                                    });
+                                }
+                            }
+                            notify_probe();
+                        }
+                    }
+                }
+            });
+        }
+
+        Ok(())
+    }
+
+    pub async fn disconnect(
+        &self,
+        paths: &AppPaths,
+        logbook: &Arc<Logbook>,
+        on_notify: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err("A connection transition is already in progress".into());
+        }
+        let _busy_guard = BusyGuard(&self.busy);
+
+        self.update_snapshot(|s| s.state = ConnectionState::Stopping);
+        on_notify();
+
+        self.stop_running_inner(paths, logbook, true).await;
+
+        self.update_snapshot(|s| {
+            *s = TunnelSnapshot {
+                state: ConnectionState::Disconnected,
+                tunnel_mode: s.tunnel_mode,
+                routing_mode: s.routing_mode,
+                ..Default::default()
+            };
+        });
+        logbook.push_system("info", "Disconnected");
+        on_notify();
+        Ok(())
+    }
+
+    async fn handle_unexpected_exit(
+        &self,
+        paths: &AppPaths,
+        logbook: &Arc<Logbook>,
+        on_notify: &Arc<dyn Fn() + Send + Sync>,
+    ) {
+        // Leave kill switch engaged on crash so traffic does not leak unexpectedly!
+        self.stop_running_inner(paths, logbook, false).await;
+        let ks_still_on = paths.killswitch_file().exists();
+        self.update_snapshot(|s| {
+            s.state = ConnectionState::Error;
+            s.error = Some("sing-box core exited unexpectedly".into());
+            s.up_speed_bps = 0;
+            s.down_speed_bps = 0;
+            s.open_connections = 0;
+            s.kill_switch_engaged = ks_still_on;
+        });
+        logbook.push_system("error", "sing-box core exited unexpectedly");
+        on_notify();
+    }
+
+    async fn stop_running_inner(
+        &self,
+        paths: &AppPaths,
+        logbook: &Arc<Logbook>,
+        disable_kill_switch: bool,
+    ) {
+        let running = self.running.lock().await.take();
+        if let Some(mut rc) = running {
+            let _ = rc.stop_tx.send(true);
+            let _ = rc.child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(4), rc.child.wait()).await;
+        }
+
+        let sp_file = paths.sysproxy_file();
+        if sp_file.exists() {
+            let sp_clone = sp_file.clone();
+            let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_clone)).await;
+        }
+
+        let ks_file = paths.killswitch_file();
+        if disable_kill_switch && ks_file.exists() {
+            let ks_clone = ks_file.clone();
+            if let Ok(Err(e)) =
+                tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_clone)).await
+            {
+                logbook.push_system("error", format!("Failed to disable kill switch: {e}"));
+            }
+        }
+
+        let uses_tun = self.snapshot().tunnel_mode.uses_tun();
+        if uses_tun {
+            let _ = tokio::task::spawn_blocking(|| remove_tun_routes(TUN_ADAPTER_NAME)).await;
+        }
+
+        let _ = std::fs::remove_file(paths.session_file());
+        let _ = std::fs::remove_file(paths.config_file());
+        self.secrets.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    fn fail_start(
+        &self,
+        step: u8,
+        msg: &str,
+        logbook: &Arc<Logbook>,
+        on_notify: &Arc<dyn Fn() + Send + Sync>,
+    ) -> Result<(), String> {
+        let clean = self.redact(msg);
+        self.update_snapshot(|s| {
+            s.state = ConnectionState::Error;
+            s.failed_step = Some(step);
+            s.error = Some(clean.clone());
+        });
+        logbook.push_system("error", clean.clone());
+        on_notify();
+        Err(clean)
+    }
+}
+
+fn write_session_marker(path: &Path, pid: Option<u32>, uses_tun: bool) -> Result<(), String> {
+    let marker = SessionMarker {
+        pid,
+        started_at: now_ms(),
+        uses_tun,
+    };
+    std::fs::write(
+        path,
+        serde_json::to_vec(&marker).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_safe_redaction_and_truncation_never_panics_on_persian() {
+        let persian = "سرور-ایران-".repeat(120) + "secret-uuid-1234";
+        let out = redact_and_truncate(&persian, &["secret-uuid-1234".into()], 600);
+        assert!(out.ends_with('…'));
+        assert!(out.len() <= 604);
+    }
+}

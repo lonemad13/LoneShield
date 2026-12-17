@@ -1,0 +1,384 @@
+//! Async Clash-compatible API monitor for live speeds, per-app/per-site traffic breakdown,
+//! connection logs, and decoupled non-blocking relay latency checks.
+
+use crate::core::singbox::OUTBOUND_DIRECT;
+use crate::service::logbook::{LogEntry, LogKind, Logbook};
+use crate::state::now_ms;
+use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MAX_TRACKED_APPS: usize = 120;
+const MAX_HOSTS_PER_APP: usize = 80;
+pub const DELAY_TEST_URL: &str = "https://www.gstatic.com/generate_204";
+
+#[derive(Clone, Debug, Default)]
+pub struct HostStats {
+    pub host: String,
+    pub direct_bytes: u64,
+    pub proxy_bytes: u64,
+    #[allow(dead_code)]
+    pub open_conns: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct AppStats {
+    pub process: String,
+    pub direct_bytes: u64,
+    pub proxy_bytes: u64,
+    pub open_conns: usize,
+    pub hosts: Vec<HostStats>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TrafficTick {
+    pub up_speed_bps: u64,
+    pub down_speed_bps: u64,
+    pub direct_up_total: u64,
+    pub direct_down_total: u64,
+    pub proxy_up_total: u64,
+    pub proxy_down_total: u64,
+    pub delta_direct: (u64, u64),
+    pub delta_proxy: (u64, u64),
+    pub open_connections: usize,
+    pub apps: Vec<AppStats>,
+}
+
+#[derive(Deserialize)]
+struct ClashConnectionsResp {
+    #[serde(default)]
+    connections: Vec<ClashConn>,
+}
+
+#[derive(Deserialize)]
+struct ClashConn {
+    id: String,
+    #[serde(default)]
+    upload: u64,
+    #[serde(default)]
+    download: u64,
+    #[serde(default)]
+    chains: Vec<String>,
+    #[serde(default)]
+    metadata: ClashMeta,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct ClashMeta {
+    #[serde(default)]
+    network: String,
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    destination_ip: String,
+    #[serde(default)]
+    destination_port: String,
+    #[serde(default)]
+    process_path: String,
+    #[serde(default)]
+    process: String,
+}
+
+struct TrackedConn {
+    started_at: Instant,
+    last_up: u64,
+    last_down: u64,
+    is_direct: bool,
+    process: String,
+    host: String,
+}
+
+#[derive(Default)]
+struct AppBucket {
+    direct_bytes: u64,
+    proxy_bytes: u64,
+    hosts: HashMap<String, (u64, u64)>,
+}
+
+pub struct ClashMonitor {
+    client: reqwest::Client,
+    base_url: String,
+    secret: String,
+    active: HashMap<String, TrackedConn>,
+    apps: HashMap<String, AppBucket>,
+    direct_up_total: u64,
+    direct_down_total: u64,
+    proxy_up_total: u64,
+    proxy_down_total: u64,
+    last_tick: Instant,
+}
+
+impl ClashMonitor {
+    pub fn new(port: u16, secret: String) -> Result<Self, String> {
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .map_err(|e| format!("Failed to build Clash API client: {e}"))?;
+        Ok(Self {
+            client,
+            base_url: format!("http://127.0.0.1:{port}"),
+            secret,
+            active: HashMap::new(),
+            apps: HashMap::new(),
+            direct_up_total: 0,
+            direct_down_total: 0,
+            proxy_up_total: 0,
+            proxy_down_total: 0,
+            last_tick: Instant::now(),
+        })
+    }
+
+    pub async fn poll_once(&mut self, logbook: &Arc<Logbook>) -> Result<TrafficTick, String> {
+        let resp = self
+            .client
+            .get(format!("{}/connections", self.base_url))
+            .bearer_auth(&self.secret)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Clash API HTTP {}", resp.status()));
+        }
+        let body: ClashConnectionsResp = resp.json().await.map_err(|e| e.to_string())?;
+
+        let elapsed = self.last_tick.elapsed().as_secs_f64().max(0.2);
+        self.last_tick = Instant::now();
+
+        let mut seen = HashSet::with_capacity(body.connections.len());
+        let mut delta_dir_up = 0u64;
+        let mut delta_dir_down = 0u64;
+        let mut delta_prx_up = 0u64;
+        let mut delta_prx_down = 0u64;
+        let mut open_app_counts: HashMap<String, usize> = HashMap::new();
+        let mut open_host_counts: HashMap<(String, String), usize> = HashMap::new();
+
+        for c in body.connections {
+            seen.insert(c.id.clone());
+            let is_direct = c
+                .chains
+                .iter()
+                .any(|ch| ch.eq_ignore_ascii_case(OUTBOUND_DIRECT));
+            let process = extract_process(&c.metadata);
+            let host = extract_host(&c.metadata);
+
+            *open_app_counts.entry(process.clone()).or_insert(0) += 1;
+            *open_host_counts
+                .entry((process.clone(), host.clone()))
+                .or_insert(0) += 1;
+
+            let (du, dd) = match self.active.get_mut(&c.id) {
+                Some(prev) => {
+                    let du = c.upload.saturating_sub(prev.last_up);
+                    let dd = c.download.saturating_sub(prev.last_down);
+                    prev.last_up = c.upload;
+                    prev.last_down = c.download;
+                    (du, dd)
+                }
+                None => {
+                    logbook.push_connection(LogEntry {
+                        id: c.id.clone(),
+                        timestamp_ms: now_ms(),
+                        kind: LogKind::Connection,
+                        level: "info".into(),
+                        route: if is_direct {
+                            "DIRECT".into()
+                        } else {
+                            "PROXY".into()
+                        },
+                        target: if c.metadata.destination_port.is_empty() {
+                            host.clone()
+                        } else {
+                            format!("{host}:{}", c.metadata.destination_port)
+                        },
+                        protocol: c.metadata.network.to_ascii_uppercase(),
+                        process: process.clone(),
+                        duration_ms: None,
+                        message: String::new(),
+                    });
+                    self.active.insert(
+                        c.id.clone(),
+                        TrackedConn {
+                            started_at: Instant::now(),
+                            last_up: c.upload,
+                            last_down: c.download,
+                            is_direct,
+                            process: process.clone(),
+                            host: host.clone(),
+                        },
+                    );
+                    (c.upload, c.download)
+                }
+            };
+
+            if is_direct {
+                delta_dir_up = delta_dir_up.saturating_add(du);
+                delta_dir_down = delta_dir_down.saturating_add(dd);
+            } else {
+                delta_prx_up = delta_prx_up.saturating_add(du);
+                delta_prx_down = delta_prx_down.saturating_add(dd);
+            }
+
+            let delta_total = du.saturating_add(dd);
+            if delta_total > 0 || self.apps.len() < MAX_TRACKED_APPS {
+                if self.apps.len() >= MAX_TRACKED_APPS && !self.apps.contains_key(&process) {
+                    evict_smallest_app(&mut self.apps);
+                }
+                let bucket = self.apps.entry(process).or_default();
+                if is_direct {
+                    bucket.direct_bytes = bucket.direct_bytes.saturating_add(delta_total);
+                } else {
+                    bucket.proxy_bytes = bucket.proxy_bytes.saturating_add(delta_total);
+                }
+                if bucket.hosts.len() < MAX_HOSTS_PER_APP || bucket.hosts.contains_key(&host) {
+                    let entry = bucket.hosts.entry(host).or_insert((0, 0));
+                    if is_direct {
+                        entry.0 = entry.0.saturating_add(delta_total);
+                    } else {
+                        entry.1 = entry.1.saturating_add(delta_total);
+                    }
+                }
+            }
+        }
+
+        // O(N) closed connection detection using HashSet.
+        let closed_ids: Vec<String> = self
+            .active
+            .keys()
+            .filter(|id| !seen.contains(*id))
+            .cloned()
+            .collect();
+        for id in closed_ids {
+            if let Some(done) = self.active.remove(&id) {
+                let dur = done.started_at.elapsed().as_millis() as u64;
+                logbook.close_connection(&id, dur);
+                let _ = (done.is_direct, done.process, done.host);
+            }
+        }
+
+        self.direct_up_total = self.direct_up_total.saturating_add(delta_dir_up);
+        self.direct_down_total = self.direct_down_total.saturating_add(delta_dir_down);
+        self.proxy_up_total = self.proxy_up_total.saturating_add(delta_prx_up);
+        self.proxy_down_total = self.proxy_down_total.saturating_add(delta_prx_down);
+
+        let total_up_delta = delta_dir_up.saturating_add(delta_prx_up);
+        let total_down_delta = delta_dir_down.saturating_add(delta_prx_down);
+
+        let mut app_list: Vec<AppStats> = self
+            .apps
+            .iter()
+            .map(|(proc_name, b)| {
+                let mut hosts: Vec<HostStats> = b
+                    .hosts
+                    .iter()
+                    .map(|(h, (d, p))| HostStats {
+                        host: h.clone(),
+                        direct_bytes: *d,
+                        proxy_bytes: *p,
+                        open_conns: open_host_counts
+                            .get(&(proc_name.clone(), h.clone()))
+                            .copied()
+                            .unwrap_or(0),
+                    })
+                    .collect();
+                hosts.sort_by(|a, b| {
+                    (b.direct_bytes + b.proxy_bytes).cmp(&(a.direct_bytes + a.proxy_bytes))
+                });
+                hosts.truncate(30);
+                AppStats {
+                    process: proc_name.clone(),
+                    direct_bytes: b.direct_bytes,
+                    proxy_bytes: b.proxy_bytes,
+                    open_conns: open_app_counts.get(proc_name).copied().unwrap_or(0),
+                    hosts,
+                }
+            })
+            .collect();
+        app_list.sort_by(|a, b| {
+            (b.direct_bytes + b.proxy_bytes)
+                .cmp(&(a.direct_bytes + a.proxy_bytes))
+                .then_with(|| b.open_conns.cmp(&a.open_conns))
+        });
+        app_list.truncate(25);
+
+        Ok(TrafficTick {
+            up_speed_bps: (total_up_delta as f64 / elapsed) as u64,
+            down_speed_bps: (total_down_delta as f64 / elapsed) as u64,
+            direct_up_total: self.direct_up_total,
+            direct_down_total: self.direct_down_total,
+            proxy_up_total: self.proxy_up_total,
+            proxy_down_total: self.proxy_down_total,
+            delta_direct: (delta_dir_up, delta_dir_down),
+            delta_proxy: (delta_prx_up, delta_prx_down),
+            open_connections: self.active.len(),
+            apps: app_list,
+        })
+    }
+}
+
+fn evict_smallest_app(apps: &mut HashMap<String, AppBucket>) {
+    if let Some(victim) = apps
+        .iter()
+        .min_by_key(|(_, b)| b.direct_bytes.saturating_add(b.proxy_bytes))
+        .map(|(k, _)| k.clone())
+    {
+        apps.remove(&victim);
+    }
+}
+
+fn extract_process(meta: &ClashMeta) -> String {
+    let raw = if !meta.process.trim().is_empty() {
+        meta.process.trim()
+    } else if !meta.process_path.trim().is_empty() {
+        meta.process_path
+            .trim()
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or("")
+    } else {
+        ""
+    };
+    if raw.is_empty() {
+        "system".to_string()
+    } else {
+        raw.to_ascii_lowercase()
+    }
+}
+
+fn extract_host(meta: &ClashMeta) -> String {
+    if !meta.host.trim().is_empty() {
+        meta.host.trim().to_ascii_lowercase()
+    } else if !meta.destination_ip.trim().is_empty() {
+        meta.destination_ip.trim().to_string()
+    } else {
+        "unknown".to_string()
+    }
+}
+
+/// Standalone non-blocking Clash delay probe with proper 7-second HTTP timeout (> 5s probe timeout).
+pub async fn probe_proxy_delay(port: u16, secret: &str, outbound_tag: &str) -> Result<u64, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(7))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(format!(
+            "http://127.0.0.1:{port}/proxies/{outbound_tag}/delay"
+        ))
+        .query(&[("url", DELAY_TEST_URL), ("timeout", "5000")])
+        .bearer_auth(secret)
+        .send()
+        .await
+        .map_err(|e| format!("Delay probe failed: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Proxy unreachable (HTTP {})", resp.status()));
+    }
+    let val: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+    val.get("delay")
+        .and_then(|d| d.as_u64())
+        .filter(|&ms| ms > 0)
+        .ok_or_else(|| "No latency returned".to_string())
+}

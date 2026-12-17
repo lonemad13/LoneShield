@@ -1,0 +1,844 @@
+//! Canonical domain types for LoneShield configuration, servers, subscriptions, and routing.
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::net::IpAddr;
+
+pub const STATE_SCHEMA_VERSION: u32 = 1;
+pub const AUTO_DNS: &str = "auto";
+pub const FALLBACK_DIRECT_DNS: &str = "217.218.155.155";
+pub const DEFAULT_GEOIP_URL: &str =
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ir.srs";
+pub const DEFAULT_GEOSITE_URL: &str =
+    "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ir.srs";
+
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub fn now_secs() -> u64 {
+    now_ms() / 1000
+}
+
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// Normalizes an executable name or path (e.g. `C:\Games\Valorant.EXE`) into `valorant.exe`.
+pub fn normalize_program_name(input: &str) -> Result<String, String> {
+    let name = input
+        .trim()
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    if name.is_empty()
+        || name.len() > 255
+        || !name.ends_with(".exe")
+        || name.contains([':', '*', '?', '"', '<', '>', '|'])
+    {
+        return Err("Enter a valid Windows executable name such as chrome.exe".into());
+    }
+    Ok(name)
+}
+
+/// Accepts an IPv4/IPv6 literal or a valid RFC 1123 DNS hostname.
+pub fn validate_host(host: &str) -> Result<(), String> {
+    let h = host.trim();
+    if h.is_empty() {
+        return Err("Server address is required".into());
+    }
+    if h.parse::<IpAddr>().is_ok() {
+        return Ok(());
+    }
+    let valid = h.len() <= 253
+        && h.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+        });
+    if valid {
+        Ok(())
+    } else {
+        Err(format!("Invalid host or IP address: {h}"))
+    }
+}
+
+pub fn is_valid_uuid(s: &str) -> bool {
+    uuid::Uuid::parse_str(s.trim()).is_ok()
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ProtocolConfig {
+    Vless {
+        uuid: String,
+        #[serde(default)]
+        flow: Option<String>,
+        #[serde(default)]
+        packet_encoding: Option<String>,
+    },
+    Vmess {
+        uuid: String,
+        #[serde(default = "default_vmess_security")]
+        security: String,
+        #[serde(default)]
+        alter_id: u16,
+    },
+    Trojan {
+        password: String,
+    },
+    Shadowsocks {
+        method: String,
+        password: String,
+        #[serde(default)]
+        udp_over_tcp: bool,
+    },
+    Hysteria2 {
+        password: String,
+        #[serde(default)]
+        obfs_type: Option<String>,
+        #[serde(default)]
+        obfs_password: Option<String>,
+        #[serde(default)]
+        up_mbps: Option<u32>,
+        #[serde(default)]
+        down_mbps: Option<u32>,
+    },
+    Tuic {
+        uuid: String,
+        #[serde(default)]
+        password: String,
+        #[serde(default)]
+        congestion_control: Option<String>,
+        #[serde(default)]
+        udp_relay_mode: Option<String>,
+    },
+    WireGuard {
+        private_key: String,
+        peer_public_key: String,
+        #[serde(default)]
+        pre_shared_key: Option<String>,
+        #[serde(default)]
+        local_addresses: Vec<String>,
+        #[serde(default)]
+        reserved: Option<Vec<u8>>,
+        #[serde(default)]
+        mtu: Option<u32>,
+    },
+}
+
+fn default_vmess_security() -> String {
+    "auto".to_string()
+}
+
+impl ProtocolConfig {
+    pub fn protocol_label(&self) -> &'static str {
+        match self {
+            ProtocolConfig::Vless { .. } => "VLESS",
+            ProtocolConfig::Vmess { .. } => "VMess",
+            ProtocolConfig::Trojan { .. } => "Trojan",
+            ProtocolConfig::Shadowsocks { .. } => "Shadowsocks",
+            ProtocolConfig::Hysteria2 { .. } => "Hysteria2",
+            ProtocolConfig::Tuic { .. } => "TUIC",
+            ProtocolConfig::WireGuard { .. } => "WireGuard",
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn protocol_slug(&self) -> &'static str {
+        match self {
+            ProtocolConfig::Vless { .. } => "vless",
+            ProtocolConfig::Vmess { .. } => "vmess",
+            ProtocolConfig::Trojan { .. } => "trojan",
+            ProtocolConfig::Shadowsocks { .. } => "shadowsocks",
+            ProtocolConfig::Hysteria2 { .. } => "hysteria2",
+            ProtocolConfig::Tuic { .. } => "tuic",
+            ProtocolConfig::WireGuard { .. } => "wireguard",
+        }
+    }
+
+    pub fn collect_secrets(&self, out: &mut Vec<String>) {
+        match self {
+            ProtocolConfig::Vless { uuid, .. } | ProtocolConfig::Vmess { uuid, .. } => {
+                if !uuid.is_empty() {
+                    out.push(uuid.clone());
+                }
+            }
+            ProtocolConfig::Trojan { password } | ProtocolConfig::Shadowsocks { password, .. } => {
+                if !password.is_empty() {
+                    out.push(password.clone());
+                }
+            }
+            ProtocolConfig::Hysteria2 {
+                password,
+                obfs_password,
+                ..
+            } => {
+                if !password.is_empty() {
+                    out.push(password.clone());
+                }
+                if let Some(p) = obfs_password {
+                    if !p.is_empty() {
+                        out.push(p.clone());
+                    }
+                }
+            }
+            ProtocolConfig::Tuic { uuid, password, .. } => {
+                if !uuid.is_empty() {
+                    out.push(uuid.clone());
+                }
+                if !password.is_empty() {
+                    out.push(password.clone());
+                }
+            }
+            ProtocolConfig::WireGuard {
+                private_key,
+                pre_shared_key,
+                ..
+            } => {
+                if !private_key.is_empty() {
+                    out.push(private_key.clone());
+                }
+                if let Some(psk) = pre_shared_key {
+                    if !psk.is_empty() {
+                        out.push(psk.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum TransportConfig {
+    #[default]
+    Tcp,
+    Ws {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        host: Option<String>,
+        #[serde(default)]
+        max_early_data: Option<u32>,
+        #[serde(default)]
+        early_data_header_name: Option<String>,
+    },
+    Grpc {
+        #[serde(default)]
+        service_name: Option<String>,
+    },
+    HttpUpgrade {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        host: Option<String>,
+    },
+    Http {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        host: Option<String>,
+    },
+    Xhttp {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        host: Option<String>,
+        #[serde(default)]
+        mode: Option<String>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RealityConfig {
+    pub public_key: String,
+    #[serde(default)]
+    pub short_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TlsFragmentConfig {
+    pub enabled: bool,
+    #[serde(default)]
+    pub fallback_delay: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TlsConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub server_name: Option<String>,
+    #[serde(default)]
+    pub insecure: bool,
+    #[serde(default)]
+    pub alpn: Vec<String>,
+    #[serde(default)]
+    pub fingerprint: Option<String>,
+    #[serde(default)]
+    pub reality: Option<RealityConfig>,
+    #[serde(default)]
+    pub fragment: Option<TlsFragmentConfig>,
+}
+
+impl TlsConfig {
+    pub fn collect_secrets(&self, out: &mut Vec<String>) {
+        if let Some(r) = &self.reality {
+            if !r.public_key.is_empty() {
+                out.push(r.public_key.clone());
+            }
+            if let Some(sid) = &r.short_id {
+                if !sid.is_empty() {
+                    out.push(sid.clone());
+                }
+            }
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ServerNode {
+    pub id: String,
+    pub name: String,
+    pub server: String,
+    pub port: u16,
+    pub protocol: ProtocolConfig,
+    #[serde(default)]
+    pub transport: TransportConfig,
+    #[serde(default)]
+    pub tls: TlsConfig,
+    #[serde(default)]
+    pub subscription_id: Option<String>,
+    #[serde(default)]
+    pub created_at: u64,
+}
+
+impl ServerNode {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("Server name is required".into());
+        }
+        validate_host(&self.server)?;
+        if self.port == 0 {
+            return Err("Server port must be between 1 and 65535".into());
+        }
+        match &self.protocol {
+            ProtocolConfig::Vless { uuid, .. } | ProtocolConfig::Vmess { uuid, .. } => {
+                if !is_valid_uuid(uuid) {
+                    return Err("UUID is invalid".into());
+                }
+            }
+            ProtocolConfig::Trojan { password } | ProtocolConfig::Hysteria2 { password, .. } => {
+                if password.is_empty() {
+                    return Err("Password is required".into());
+                }
+            }
+            ProtocolConfig::Shadowsocks {
+                method, password, ..
+            } => {
+                if method.trim().is_empty() {
+                    return Err("Shadowsocks cipher method is required".into());
+                }
+                if password.is_empty() {
+                    return Err("Shadowsocks password is required".into());
+                }
+            }
+            ProtocolConfig::Tuic { uuid, .. } => {
+                if !is_valid_uuid(uuid) {
+                    return Err("TUIC UUID is invalid".into());
+                }
+            }
+            ProtocolConfig::WireGuard {
+                private_key,
+                peer_public_key,
+                local_addresses,
+                ..
+            } => {
+                if private_key.trim().is_empty() || peer_public_key.trim().is_empty() {
+                    return Err("WireGuard private key and peer public key are required".into());
+                }
+                if local_addresses.is_empty() {
+                    return Err("WireGuard requires at least one local address CIDR".into());
+                }
+            }
+        }
+        if let Some(reality) = &self.tls.reality {
+            if reality.public_key.trim().is_empty() {
+                return Err("REALITY public key is required".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Stable cryptographic fingerprint of endpoint + credentials + transport/TLS (ignores `id`,
+    /// `name`, `subscription_id`, `created_at`) used to deduplicate servers across imports and
+    /// subscription refreshes.
+    pub fn identity_key(&self) -> String {
+        let payload = serde_json::json!({
+            "server": self.server.trim().to_ascii_lowercase(),
+            "port": self.port,
+            "protocol": &self.protocol,
+            "transport": &self.transport,
+            "tls": &self.tls,
+        });
+        let bytes = serde_json::to_vec(&payload).unwrap_or_default();
+        hex::encode(Sha256::digest(bytes))
+    }
+
+    pub fn collect_secrets(&self, out: &mut Vec<String>) {
+        self.protocol.collect_secrets(out);
+        self.tls.collect_secrets(out);
+    }
+
+    pub fn address_display(&self) -> String {
+        if self.server.contains(':') {
+            format!("[{}]:{}", self.server, self.port)
+        } else {
+            format!("{}:{}", self.server, self.port)
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Subscription {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub auto_name: bool,
+    #[serde(default = "default_true")]
+    pub auto_update: bool,
+    pub url: String,
+    #[serde(default)]
+    pub last_updated: Option<u64>,
+    #[serde(default)]
+    pub profile_count: usize,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub upload: Option<u64>,
+    #[serde(default)]
+    pub download: Option<u64>,
+    #[serde(default)]
+    pub total: Option<u64>,
+    /// Unix timestamp in seconds.
+    #[serde(default)]
+    pub expire: Option<u64>,
+    #[serde(default)]
+    pub failed_updates: u32,
+    /// Unix timestamp in ms before next automatic retry.
+    #[serde(default)]
+    pub retry_after: Option<u64>,
+}
+
+impl Subscription {
+    pub fn used_bytes(&self) -> u64 {
+        self.upload
+            .unwrap_or(0)
+            .saturating_add(self.download.unwrap_or(0))
+    }
+
+    pub fn is_expired(&self) -> bool {
+        self.expire
+            .is_some_and(|exp| exp > 0 && exp <= now_secs())
+    }
+
+    pub fn is_low_data(&self) -> bool {
+        self.total.is_some_and(|tot| {
+            tot > 0 && (tot.saturating_sub(self.used_bytes()) as f64 / tot as f64) < 0.10
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    Domain,
+    DomainSuffix,
+    Ip,
+    Cidr,
+    ProcessName,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleAction {
+    Direct,
+    Proxy,
+    Block,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingRule {
+    pub id: String,
+    pub kind: RuleKind,
+    pub value: String,
+    pub action: RuleAction,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional executable scope (e.g., `chrome.exe`) for per-site rules inside a specific app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+}
+
+impl RoutingRule {
+    pub fn normalize(mut self) -> Result<Self, String> {
+        if self.id.trim().is_empty() {
+            self.id = new_id();
+        }
+        let raw = self.value.trim();
+        if raw.is_empty() {
+            return Err("Rule value cannot be empty".into());
+        }
+        self.value = match self.kind {
+            RuleKind::Domain | RuleKind::DomainSuffix => {
+                let cleaned = raw
+                    .trim_start_matches("http://")
+                    .trim_start_matches("https://")
+                    .split('/')
+                    .next()
+                    .unwrap_or("")
+                    .trim_start_matches('.')
+                    .to_ascii_lowercase();
+                if cleaned.is_empty() || cleaned.contains(char::is_whitespace) {
+                    return Err(format!("Invalid domain rule: {raw}"));
+                }
+                cleaned
+            }
+            RuleKind::Ip => {
+                let ip: IpAddr = raw
+                    .parse()
+                    .map_err(|_| format!("Invalid IP address: {raw}"))?;
+                ip.to_string()
+            }
+            RuleKind::Cidr => {
+                let (ip_part, prefix_part) = raw
+                    .split_once('/')
+                    .ok_or_else(|| format!("CIDR must include /prefix: {raw}"))?;
+                let ip: IpAddr = ip_part
+                    .parse()
+                    .map_err(|_| format!("Invalid CIDR IP: {raw}"))?;
+                let prefix: u8 = prefix_part
+                    .parse()
+                    .map_err(|_| format!("Invalid CIDR prefix: {raw}"))?;
+                let max_prefix = if ip.is_ipv4() { 32 } else { 128 };
+                if prefix > max_prefix {
+                    return Err(format!("CIDR prefix out of range: {raw}"));
+                }
+                format!("{ip}/{prefix}")
+            }
+            RuleKind::ProcessName => normalize_program_name(raw)?,
+        };
+
+        // ProcessName rules cannot also carry a separate `program` scope.
+        if self.kind == RuleKind::ProcessName {
+            self.program = None;
+        } else if let Some(prog) = self.program.take() {
+            let trimmed = prog.trim();
+            if !trimmed.is_empty() {
+                self.program = Some(normalize_program_name(trimmed)?);
+            }
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TunnelMode {
+    #[default]
+    Vpn,
+    Gaming,
+    Proxy,
+}
+
+impl TunnelMode {
+    pub fn uses_tun(self) -> bool {
+        !matches!(self, TunnelMode::Proxy)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RoutingMode {
+    /// Iranian domains/IPs direct; international traffic via selected proxy.
+    #[default]
+    Smart,
+    /// All public traffic via selected proxy.
+    Global,
+    /// All traffic direct (diagnostics / bypass without disconnecting).
+    Direct,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RulePriority {
+    #[default]
+    AfterIran,
+    BeforeIran,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum InterfaceMode {
+    #[default]
+    Simple,
+    Advanced,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsProtocol {
+    Udp,
+    #[default]
+    Tls,
+    Https,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RefreshInterval {
+    Minutes30,
+    Hours1,
+    Hours3,
+    #[default]
+    Hours6,
+    Hours12,
+    Hours24,
+    Off,
+}
+
+impl RefreshInterval {
+    pub fn seconds(self) -> Option<u64> {
+        match self {
+            RefreshInterval::Minutes30 => Some(30 * 60),
+            RefreshInterval::Hours1 => Some(60 * 60),
+            RefreshInterval::Hours3 => Some(3 * 60 * 60),
+            RefreshInterval::Hours6 => Some(6 * 60 * 60),
+            RefreshInterval::Hours12 => Some(12 * 60 * 60),
+            RefreshInterval::Hours24 => Some(24 * 60 * 60),
+            RefreshInterval::Off => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    #[default]
+    En,
+    Fa,
+}
+
+impl Language {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Language::En => "en-US",
+            Language::Fa => "fa-IR",
+        }
+    }
+
+    pub fn is_rtl(self) -> bool {
+        matches!(self, Language::Fa)
+    }
+
+    pub fn toggle(self) -> Self {
+        match self {
+            Language::En => Language::Fa,
+            Language::Fa => Language::En,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_failover_threshold() -> u32 {
+    3
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AppSettings {
+    pub language: Language,
+    pub interface_mode: InterfaceMode,
+    pub tunnel_mode: TunnelMode,
+    pub routing_mode: RoutingMode,
+    pub rule_priority: RulePriority,
+    /// Custom path to `sing-box.exe`; empty uses bundled binary.
+    pub singbox_path: String,
+    /// IP literal or `"auto"` (uses the physical interface's local DNS for Iranian domains).
+    pub direct_dns: String,
+    /// Remote resolver IP or DoH host for international domains (sent through proxy).
+    pub proxy_dns: String,
+    pub proxy_dns_protocol: DnsProtocol,
+    /// When true (recommended default), never leaks non-Iranian queries to the ISP DNS.
+    pub dns_private: bool,
+    pub geoip_url: String,
+    pub geosite_url: String,
+    pub auto_update_datasets: bool,
+    pub log_level: String,
+    pub mtu: u32,
+    pub proxy_port: u16,
+    /// Automatically configure Windows WinINET proxy while connected in Proxy mode.
+    pub system_proxy: bool,
+    /// Block outbound traffic outside the LoneShield TUN adapter while connected.
+    pub kill_switch: bool,
+    pub autostart: bool,
+    pub minimize_to_tray: bool,
+    pub auto_update: bool,
+    /// Unified automatic failover when the active relay stops answering.
+    #[serde(default = "default_true")]
+    pub auto_failover: bool,
+    #[serde(default = "default_failover_threshold")]
+    pub failover_threshold: u32,
+    pub subscription_refresh: RefreshInterval,
+    /// Executables bypassed before sniffing/DNS hijack in Gaming mode.
+    pub games: Vec<String>,
+    /// Enable TLS fragmentation globally for TLS-based proxies if not explicitly configured on node.
+    pub tls_fragment_default: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: Language::En,
+            interface_mode: InterfaceMode::Simple,
+            tunnel_mode: TunnelMode::Vpn,
+            routing_mode: RoutingMode::Smart,
+            rule_priority: RulePriority::AfterIran,
+            singbox_path: String::new(),
+            direct_dns: AUTO_DNS.to_string(),
+            proxy_dns: "1.1.1.1".to_string(),
+            proxy_dns_protocol: DnsProtocol::Tls,
+            dns_private: true,
+            geoip_url: DEFAULT_GEOIP_URL.to_string(),
+            geosite_url: DEFAULT_GEOSITE_URL.to_string(),
+            auto_update_datasets: true,
+            log_level: "info".to_string(),
+            mtu: 9000,
+            proxy_port: 10808,
+            system_proxy: true,
+            kill_switch: false,
+            autostart: false,
+            minimize_to_tray: true,
+            auto_update: false,
+            auto_failover: true,
+            failover_threshold: 3,
+            subscription_refresh: RefreshInterval::Hours6,
+            games: Vec::new(),
+            tls_fragment_default: false,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DayTraffic {
+    pub day: String,
+    pub direct_up: u64,
+    pub direct_down: u64,
+    pub proxy_up: u64,
+    pub proxy_down: u64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PersistedState {
+    pub version: u32,
+    pub servers: Vec<ServerNode>,
+    pub subscriptions: Vec<Subscription>,
+    pub removed_server_ids: Vec<String>,
+    pub rules: Vec<RoutingRule>,
+    pub settings: AppSettings,
+    pub active_server_id: Option<String>,
+    pub traffic_history: Vec<DayTraffic>,
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        Self {
+            version: STATE_SCHEMA_VERSION,
+            servers: Vec::new(),
+            subscriptions: Vec::new(),
+            removed_server_ids: Vec::new(),
+            rules: Vec::new(),
+            settings: AppSettings::default(),
+            active_server_id: None,
+            traffic_history: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_name_normalization() {
+        assert_eq!(
+            normalize_program_name(r"C:\Program Files\Google\Chrome.EXE").unwrap(),
+            "chrome.exe"
+        );
+        assert!(normalize_program_name("not-an-exe").is_err());
+        assert!(normalize_program_name("bad*name.exe").is_err());
+    }
+
+    #[test]
+    fn rule_normalization_clears_program_for_process_rule() {
+        let rule = RoutingRule {
+            id: String::new(),
+            kind: RuleKind::ProcessName,
+            value: "Discord.EXE".into(),
+            action: RuleAction::Proxy,
+            enabled: true,
+            program: Some("chrome.exe".into()),
+        }
+        .normalize()
+        .unwrap();
+        assert_eq!(rule.value, "discord.exe");
+        assert!(rule.program.is_none());
+        assert!(!rule.id.is_empty());
+    }
+
+    #[test]
+    fn server_identity_ignores_name_and_id() {
+        let a = ServerNode {
+            id: "1".into(),
+            name: "Alpha".into(),
+            server: "Example.COM".into(),
+            port: 443,
+            protocol: ProtocolConfig::Trojan {
+                password: "secret".into(),
+            },
+            transport: TransportConfig::Tcp,
+            tls: TlsConfig {
+                enabled: true,
+                server_name: Some("example.com".into()),
+                ..Default::default()
+            },
+            subscription_id: None,
+            created_at: 100,
+        };
+        let mut b = a.clone();
+        b.id = "2".into();
+        b.name = "Beta".into();
+        b.server = "example.com".into();
+        b.created_at = 200;
+        assert_eq!(a.identity_key(), b.identity_key());
+    }
+}

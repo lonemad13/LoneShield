@@ -1,0 +1,115 @@
+//! Windows elevated startup scheduled task and visible application enumeration (for Gaming mode).
+
+use crate::win::{plain_path, ps_quote, run_ps};
+use std::collections::BTreeMap;
+use std::path::Path;
+use windows::core::PWSTR;
+use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+};
+
+const TASK_NAME: &str = "LoneShield-Autostart";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunningApp {
+    pub exe: String,
+    pub title: String,
+}
+
+pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    if enabled {
+        let exe = plain_path(exe_path);
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; \
+             $action = New-ScheduledTaskAction -Execute {exe} -Argument '--minimized'; \
+             $trigger = New-ScheduledTaskTrigger -AtLogOn -User \"$env:USERDOMAIN\\$env:USERNAME\"; \
+             $principal = New-ScheduledTaskPrincipal -UserId \"$env:USERDOMAIN\\$env:USERNAME\" -LogonType Interactive -RunLevel Highest; \
+             $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
+             Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null",
+            exe = ps_quote(&exe),
+        );
+        run_ps(&script)?;
+    } else {
+        let script = format!(
+            "Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"
+        );
+        let _ = run_ps(&script);
+    }
+    Ok(())
+}
+
+/// Enumerates visible top-level desktop windows and returns unique `(exe, window_title)` entries.
+pub fn running_programs() -> Vec<RunningApp> {
+    let mut found: BTreeMap<String, String> = BTreeMap::new();
+
+    unsafe extern "system" fn callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let len = GetWindowTextLengthW(hwnd);
+        if len <= 0 {
+            return BOOL(1);
+        }
+        let mut title_buf = vec![0u16; (len as usize) + 1];
+        let copied = GetWindowTextW(hwnd, &mut title_buf);
+        if copied <= 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&title_buf[..copied as usize]).trim().to_string();
+        if title.is_empty() {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 {
+            return BOOL(1);
+        }
+        if let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            let mut path_buf = vec![0u16; 1024];
+            let mut path_len = path_buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(
+                proc_handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(path_buf.as_mut_ptr()),
+                &mut path_len,
+            )
+            .is_ok();
+            let _ = CloseHandle(proc_handle);
+            if ok && path_len > 0 {
+                let full = String::from_utf16_lossy(&path_buf[..path_len as usize]);
+                if let Some(exe) = full.rsplit(['\\', '/']).next() {
+                    let lower = exe.to_ascii_lowercase();
+                    if lower.ends_with(".exe")
+                        && !matches!(
+                            lower.as_str(),
+                            "loneshield.exe"
+                                | "explorer.exe"
+                                | "textinputhost.exe"
+                                | "applicationframehost.exe"
+                                | "shellexperiencehost.exe"
+                                | "searchhost.exe"
+                        )
+                    {
+                        let map = &mut *(lparam.0 as *mut BTreeMap<String, String>);
+                        map.entry(lower).or_insert(title);
+                    }
+                }
+            }
+        }
+        BOOL(1)
+    }
+
+    unsafe {
+        let ptr = &mut found as *mut BTreeMap<String, String> as isize;
+        let _ = EnumWindows(Some(callback), LPARAM(ptr));
+    }
+
+    found
+        .into_iter()
+        .map(|(exe, title)| RunningApp { exe, title })
+        .collect()
+}
