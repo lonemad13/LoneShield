@@ -24,15 +24,7 @@ pub struct AppPaths {
 }
 
 impl AppPaths {
-    pub fn resolve() -> Result<Self, String> {
-        let data_dir = match std::env::var("LONESHIELD_DATA_DIR") {
-            Ok(custom) if !custom.trim().is_empty() => PathBuf::from(custom.trim()),
-            _ => {
-                let appdata =
-                    std::env::var("APPDATA").map_err(|_| "APPDATA environment variable is missing")?;
-                PathBuf::from(appdata).join(APP_FOLDER_NAME)
-            }
-        };
+    pub fn resolve_at(data_dir: PathBuf) -> Result<Self, String> {
         let runtime_dir = data_dir.join("runtime");
         let datasets_dir = data_dir.join("datasets");
         std::fs::create_dir_all(&runtime_dir)
@@ -48,6 +40,18 @@ impl AppPaths {
             datasets_dir,
             exe_dir,
         })
+    }
+
+    pub fn resolve() -> Result<Self, String> {
+        let data_dir = match std::env::var("LONESHIELD_DATA_DIR") {
+            Ok(custom) if !custom.trim().is_empty() => PathBuf::from(custom.trim()),
+            _ => {
+                let appdata =
+                    std::env::var("APPDATA").map_err(|_| "APPDATA environment variable is missing")?;
+                PathBuf::from(appdata).join(APP_FOLDER_NAME)
+            }
+        };
+        Self::resolve_at(data_dir)
     }
 
     pub fn state_file(&self) -> PathBuf {

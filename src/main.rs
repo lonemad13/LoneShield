@@ -54,6 +54,25 @@ fn main() {
         }
     };
 
+    if let Some(dir) = screenshots_dir {
+        // Always isolate screenshot rendering in a disposable temp folder so user data is never touched.
+        let temp_data = std::env::temp_dir().join(format!("loneshield-shots-{}", state::new_id()));
+        let (ctrl, _) = match service::AppController::initialize_in(temp_data.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                eprintln!("LoneShield: screenshot init failed: {e}");
+                return;
+            }
+        };
+        ui::locale::install_translations(state::Language::En);
+        let app = ui::LoneShieldApp::new(ctrl, rt, None, true, None);
+        if let Err(e) = ui::render_screenshots(app, &dir, demo_mode) {
+            eprintln!("LoneShield: screenshot render failed: {e}");
+        }
+        let _ = std::fs::remove_dir_all(&temp_data);
+        return;
+    }
+
     let (ctrl, warning) = match service::AppController::initialize() {
         Ok(v) => v,
         Err(e) => {
@@ -69,14 +88,6 @@ fn main() {
         .settings
         .language;
     ui::locale::install_translations(initial_lang);
-
-    if let Some(dir) = screenshots_dir {
-        let app = ui::LoneShieldApp::new(ctrl, rt, None, true, None);
-        if let Err(e) = ui::render_screenshots(app, &dir, demo_mode) {
-            eprintln!("LoneShield: screenshot render failed: {e}");
-        }
-        return;
-    }
 
     {
         let _guard = rt.enter();

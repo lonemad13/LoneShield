@@ -10,47 +10,44 @@
 
 ## English
 
-**LoneShield** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
-It routes **Iranian destinations directly** and sends **international traffic through your selected proxy** with zero browser engine overhead, low memory usage, embedded **Vazirmatn** Persian typography, and full bilingual English/Persian RTL support.
+**LoneShield v2.0** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
+Redesigned from the ground up with a sleek **floating top navigation bar**, **two-column Bento layout**, interactive **Power Shield Orb**, real-time **throughput sparkline**, **Dark & Light Cosmic Violet themes**, embedded **Vazirmatn** Persian typography, and full bilingual English/Persian RTL support—with zero WebView overhead.
 
 ### Screenshots
 
-| Dashboard (English) | داشبورد (فارسی RTL) |
+| Home Bento (Dark — English) | خانه (تاریک — فارسی RTL) |
 |---|---|
-| ![LoneShield Dashboard EN](docs/screenshots/dashboard-en.png) | ![LoneShield Dashboard FA](docs/screenshots/dashboard-fa.png) |
-| **Rules, Packs & Route Tester** | **LAN Sharing & Mobile QR** |
+| ![LoneShield Home Dark EN](docs/screenshots/dashboard-en.png) | ![LoneShield Home Dark FA](docs/screenshots/dashboard-fa.png) |
+| **Home Bento (Pearl Violet Light)** | **Visual Server Cards & Signal Bars** |
+| ![LoneShield Home Light EN](docs/screenshots/dashboard-light-en.png) | ![LoneShield Servers](docs/screenshots/servers-en.png) |
+| **Rules, 1-Click Packs & Route Tester** | **LAN Sharing & Mobile QR** |
 | ![LoneShield Rules](docs/screenshots/rules-en.png) | ![LoneShield LAN Sharing](docs/screenshots/sharing-en.png) |
-| **Servers & Subscriptions** | **عیب‌یابی سریع و تست نشت DNS** |
-| ![LoneShield Servers](docs/screenshots/servers-en.png) | ![LoneShield Diagnostics FA](docs/screenshots/diagnostics-fa.png) |
+| **Quick Diagnostics & DNS Leak Check (FA)** | **Settings & Encrypted Backup (FA)** |
+| ![LoneShield Diagnostics FA](docs/screenshots/diagnostics-fa.png) | ![LoneShield Settings FA](docs/screenshots/settings-fa.png) |
 
 ### Key Features
 
+- **Modern Bento UI & Dual Dark/Light Themes:**
+  - Floating top pill navigation dock (`Home`, `Servers`, `Rules`, `Tools`, `Settings`) with instant **Dark / Light** theme switcher and **EN / FA** RTL mirroring.
+  - Tactile **Power Shield Orb** centerpiece with live uptime counter, 4-step startup progress, quick-toggle Bento tiles, real-time **dual-series Download/Upload sparkline**, and circular **Traffic Split Donut Ring**.
+  - **Visual 2-Column Server Card Grid** with 4-bar latency signal indicators, protocol filter chips, and 1-click Share/QR modal.
 - **7 Modern Protocols & Multi-Format Importer:**
   - Share links & **Share/QR export** for `vless://` (REALITY, uTLS, Vision, WebSocket early-data, gRPC, HTTPUpgrade, TLS Fragment), `vmess://`, `trojan://`, `ss://` (SIP002 + legacy + UoT), `hysteria2://` / `hy2://`, `tuic://`, and `wireguard://` / `wg://`.
   - **Clash / Mihomo YAML**, **V2Ray / Xray JSON**, Base64 subscriptions, and drag-and-drop link import.
 - **Seamless Server Switching & Native `urltest` Auto-Select:**
-  - Switch servers in one click while connected from the Dashboard, Servers table, or System Tray submenu.
+  - Switch servers in one click while connected from Home, Servers, or the System Tray submenu.
   - Enable **Auto (Fastest)** to emit native `sing-box` `urltest` across all valid servers with automatic low-latency selection.
 - **Smart Routing, Built-in Rule Packs & Route Tester:**
   - Clean 2-way **Smart (Iran Direct)** vs **Global (All via Proxy)** routing.
   - **4 Built-in 1-click Rule Packs:** Ad & Tracker Blocker, AI Services (OpenAI/Claude/Gemini/Cursor), Developer Platforms (GitHub/Docker/npm/crates.io/PyPI), and Gaming Stores (Steam/Epic/Battle.net/Riot/EA).
   - **Instant Route Tester** to preview whether any domain, IP, or executable goes Direct, Proxy, or Block.
-  - Custom rules by Domain, Domain Suffix, IP, CIDR, Executable, and **per-site-within-app** rules, with `BeforeIran` / `AfterIran` precedence honored in both traffic routing and DNS.
-- **LAN Sharing & Mobile QR Code:**
-  - Share your encrypted tunnel with phones, tablets, and consoles on the same Wi-Fi over HTTP/SOCKS5 (`0.0.0.0`), with optional username/password authentication, automatic `LocalSubnet`-only Windows Firewall rules, and a scannable mobile QR code.
-- **Quick Diagnostics & DNS Leak Check:**
-  - 5-check one-click diagnostics covering Domestic Iran HTTPS, International HTTPS, DNS poisoning (`10.10.34.x` sinkhole detection) & Public Exit IP, Active Proxy Relay latency, and Core/Dataset/Privilege health.
-- **Three Connection Modes:**
-  - **VPN (TUN):** System-wide virtual tunnel (`sing-box` Wintun) with Iranian split routing and **IPv6 leak protection** enabled by default.
-  - **Gaming:** System-wide tunnel with per-game executable bypass before sniffing/DNS capture.
-  - **Proxy:** Local SOCKS5/HTTP proxy on `127.0.0.1:10808` with optional automatic **Windows System Proxy (WinINET)** toggle (works without Administrator rights!).
+- **Tools Hub (LAN Sharing · Quick Diagnostics · Live Logs):**
+  - **LAN Sharing:** Share your encrypted tunnel with phones, tablets, and consoles on the same Wi-Fi over HTTP/SOCKS5 (`0.0.0.0`), with optional auth, automatic `LocalSubnet`-only Windows Firewall rules, and scannable mobile QR code.
+  - **Quick Diagnostics:** 5-check one-click diagnostics covering Domestic Iran HTTPS, International HTTPS, DNS poisoning (`10.10.34.x` sinkhole detection) & Public Exit IP, Active Proxy Relay latency, and Core/Dataset/Privilege health.
 - **Security, Encrypted Backups & Desktop Integration:**
-  - Windows DPAPI encrypted state storage (`%APPDATA%\LoneShield\state.ls`).
+  - Windows DPAPI encrypted state storage (`%APPDATA%\LoneShield\state.ls`) + **IPv6 leak protection** in TUN mode.
   - **Encrypted Backup & Restore (`.lsbackup`):** Argon2id + XChaCha20-Poly1305 authenticated backups of all servers, subscriptions, rules, and settings.
-  - Idempotent Windows Defender Firewall **Kill Switch** with crash recovery, automatic server **Failover**, and SHA-256 verified GitHub Releases auto-updater.
-  - Native Windows tray with **Mode & Server submenus**, global shortcut **`Ctrl+Alt+L`**, single-instance guard, desktop notifications, and elevated logon autostart.
-- **Bilingual EN / FA with Embedded Vazirmatn Font:**
-  - Powered by Fluent `.ftl` localization with automated unit tests verifying 100% EN/FA translation parity and headless `cpui-test` UI tests.
+  - Idempotent Windows Defender Firewall **Kill Switch**, automatic **Failover**, SHA-256 verified auto-updater, System Tray submenus, and global shortcut **`Ctrl+Alt+L`**.
 
 ### Build from Source
 
@@ -60,25 +57,24 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=1.1.0 installer\loneshield.nsi
+makensis /DVERSION=2.0.0 installer\loneshield.nsi
 ```
 
 ---
 
 ## فارسی
 
-**LoneShield** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-مقصدهای ایرانی به صورت هوشمند **مستقیم** و ترافیک بین‌الملل از طریق **پروکسی انتخابی** عبور می‌کند—بدون مرورگر داخلی، با مصرف رم بسیار کم، فونت فارسی **وزیرمتن (Vazirmatn)** و پشتیبانی کامل دو‌زبانه فارسی/انگلیسی و چیدمان راست‌به‌چپ.
+**LoneShield v2.0** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
+در نسخه ۲.۰ رابط کاربری کاملاً از نو با **نوار ناوبری مدرن در بالا**، **چیدمان Bento دو‌ستونه**، **گوی تعاملی اتصال (Power Shield Orb)**، **نمودار لحظه‌ای سرعت**، **تم تاریک و روشن (Cosmic Violet)**، فونت داخلی **وزیرمتن (Vazirmatn)** و پشتیبانی کامل راست‌به‌چپ (RTL) بازطراحی شده است.
 
 ### امکانات کلیدی
 
+- **رابط کاربری مدرن Bento با تم تاریک و روشن:** نوار ناوبری شناور ۵ تبه در بالا بدون سایدبار سنگین، گوی تعاملی اتصال، نمودار موجی لحظه‌ای دانلود/آپلود، حلقه تفکیک ترافیک مستقیم/پروکسی و کارت‌های بصری سرورها با آنتن ۴ خطی پینگ و فیلتر پروتکل.
 - **پشتیبانی از ۷ پروتکل مدرن + اشتراک‌گذاری با QR کد:** `VLESS` (همراه با REALITY، uTLS، Vision و TLS Fragment)، `VMess`، `Trojan`، `Shadowsocks`، `Hysteria2`، `TUIC` و `WireGuard` به‌اضافه درون‌ریزی مستقیم **Clash/Mihomo YAML**، **V2Ray/Xray JSON** و اشتراک‌های Base64.
-- **تعویض یک‌کلیک سرور در حالت متصل و انتخاب خودکار سریع‌ترین سرور (`urltest`):** تغییر سرور بدون نیاز به قطع دستی از داشبورد، لیست سرورها یا منوی System Tray.
-- **مسیریابی هوشمند، پک‌های آماده قوانین و تستر مسیر:** دو حالت شفاف **هوشمند (ایران مستقیم)** و **سراسری**، ۴ پک یک‌کلیک آماده (مسدودساز تبلیغات، سرویس‌های هوش مصنوعی، سرویس‌های برنامه‌نویسی و فروشگاه‌های بازی)، تست آنی مسیر دامنه/آی‌پی/برنامه و قوانین سفارشی.
-- **اشتراک‌گذاری روی شبکه محلی (LAN Sharing) با QR کد:** اشتراک اتصال رمزنگاری‌شده با موبایل و کنسول بازی روی همین وای‌فای همراه با نام کاربری/رمز عبور و قانون فایروال امنِ محدود به `LocalSubnet`.
-- **عیب‌یابی سریع و تست نشت/مسمومیت DNS:** ۵ تست سریع شامل اینترنت ایران، دسترسی بین‌المللی، تشخیص مسمومیت DNS (`10.10.34.x`) و آی‌پی خروجی، پینگ سرور فعال و سلامت هسته.
+- **تعویض یک‌کلیک سرور در حالت متصل و انتخاب خودکار سریع‌ترین سرور (`urltest`):** تغییر سرور بدون قطع دستی از صفحه اصلی، لیست سرورها یا منوی System Tray.
+- **مسیریابی هوشمند، پک‌های آماده قوانین و تستر مسیر:** دو حالت شفاف **هوشمند (ایران مستقیم)** و **سراسری**، ۴ پک یک‌کلیک آماده (مسدودساز تبلیغات، هوش مصنوعی، برنامه‌نویسی و فروشگاه‌های بازی) و تست آنی مسیر دامنه/آی‌پی/برنامه.
+- **مرکز ابزارها (اشتراک LAN، عیب‌یابی سریع، گزارش زنده):** اشتراک اتصال با موبایل و کنسول روی وای‌فای همراه با QR کد و فایروال امن `LocalSubnet`، به‌علاوه ۵ تست سریع برای تشخیص مسمومیت DNS (`10.10.34.x`) و آی‌پی خروجی.
 - **امنیت و پشتیبان‌گیری رمزنگاری‌شده (`.lsbackup`):** ذخیره‌سازی امن با Windows DPAPI، پشتیبان‌گیری و بازیابی با استاندارد **Argon2id + XChaCha20-Poly1305**، مسدودسازی نشت **IPv6** در حالت TUN، کیل‌سوئیچ امن فایروال ویندوز، کلید میانبر سراسری **`Ctrl+Alt+L`** و آپدیتر خودکار با بررسی SHA-256.
-- **رابط کاربری دوزبانه (فارسی/انگلیسی):** دو حالت **ساده (پیش‌فرض)** و **پیشرفته** با فونت داخلی وزیرمتن و تست خودکار یکپارچگی ترجمه‌ها.
 
 ### مجوز
 

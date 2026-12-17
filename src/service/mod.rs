@@ -56,6 +56,15 @@ pub struct AppController {
 impl AppController {
     pub fn initialize() -> Result<(Arc<Self>, Option<String>), String> {
         let paths = AppPaths::resolve()?;
+        Self::initialize_with_paths(paths)
+    }
+
+    pub fn initialize_in(data_dir: std::path::PathBuf) -> Result<(Arc<Self>, Option<String>), String> {
+        let paths = AppPaths::resolve_at(data_dir)?;
+        Self::initialize_with_paths(paths)
+    }
+
+    fn initialize_with_paths(paths: AppPaths) -> Result<(Arc<Self>, Option<String>), String> {
         let store = DpapiStore::new(paths.state_file());
         let (persisted, load_warning) = store.load();
         let http = reqwest::Client::builder()
@@ -153,6 +162,19 @@ impl AppController {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub fn set_demo_metrics(&self, id: &str, latency_ms: Option<u64>, speed: Option<SpeedResult>) {
+        self.latencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string(), latency_ms);
+        if let Some(sp) = speed {
+            self.speeds
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(id.to_string(), sp);
+        }
     }
 
     pub fn save(&self) -> Result<(), String> {

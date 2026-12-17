@@ -1,5 +1,6 @@
-//! Main CPUI 0.3.0 application shell, desktop tray/single-instance/notification integration,
-//! async task runner, sidebar navigation, and headless UI tests.
+//! Main CPUI 0.3.0 v2.0 application shell:
+//! Modern floating Top Navigation Bar, unified effortless UX, dual Dark/Light Cosmic Violet theme,
+//! real-time speed waveform sampling, desktop Tray submenus, Global Hotkey, and headless UI tests.
 
 pub mod components;
 pub mod dashboard;
@@ -17,8 +18,8 @@ use crate::core::diagnostics::DiagnosticsReport;
 use crate::core::singbox::TUN_ADAPTER_NAME;
 use crate::core::ConnectionState;
 use crate::service::{AppController, AppSnapshot};
-use crate::state::{AppSettings, InterfaceMode, Language, RuleAction, RuleKind, TunnelMode};
-use crate::ui::components::{pill, state_color, state_label};
+use crate::state::{AppSettings, Language, RuleAction, RuleKind, TunnelMode};
+use crate::ui::components::{pill, state_label};
 use crate::ui::logs::{LogFilterKind, LogRouteFilter};
 use crate::ui::splash::{render_splash, SplashAction, SplashState};
 use crate::win::autostart::{self, RunningApp};
@@ -31,7 +32,7 @@ use cpui_desktop::{
     Event as HotkeyEvent, GlobalShortcuts, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu,
 };
 use cpui_notify::{Notification, Notifications};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,18 +42,25 @@ pub const APP_INSTANCE_ID: &str = "com.loneshield.desktop";
 const TRAY_PNG: &[u8] = include_bytes!("../../assets/tray.png");
 const WINDOW_PNG: &[u8] = include_bytes!("../../assets/window.png");
 const BRAND_MARK_PNG: &[u8] = include_bytes!("../../assets/loneshield-mark.png");
+const SPARKLINE_POINTS: usize = 32;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
     #[default]
-    Dashboard,
+    Home,
     Servers,
     Add,
     Rules,
+    Tools,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ToolTab {
+    #[default]
     Sharing,
     Diagnostics,
     Logs,
-    Settings,
 }
 
 enum BgResult {
@@ -86,6 +94,7 @@ pub struct LoneShieldApp {
     pub ctrl: Arc<AppController>,
     pub rt: tokio::runtime::Runtime,
     pub page: Page,
+    pub tool_tab: ToolTab,
     pub splash: SplashState,
     pub start_hidden: bool,
     started: bool,
@@ -102,6 +111,12 @@ pub struct LoneShieldApp {
     busy: HashSet<String>,
     pending_toasts: Vec<String>,
     language_synced: Option<Language>,
+    theme_synced: Option<bool>,
+
+    // Live telemetry waveform ring buffers
+    pub speed_down_history: VecDeque<u64>,
+    pub speed_up_history: VecDeque<u64>,
+    last_speed_sample: Option<Instant>,
 
     // Page-local UI states
     pub public_ip: Option<String>,
@@ -111,6 +126,7 @@ pub struct LoneShieldApp {
     pub new_game_input: String,
 
     pub server_search: String,
+    pub server_proto_filter: String,
     pub add_input: String,
     pub add_sub_name: String,
     pub add_sub_auto_update: bool,
@@ -151,7 +167,7 @@ pub fn shared_options() -> Options {
     let mut opts = Options::new("LoneShield")
         .app_id(APP_INSTANCE_ID)
         .appearance(Appearance::Dark)
-        .theme(theme::build_theme())
+        .themes(theme::build_theme(false), theme::build_theme(true))
         .fonts(theme::font_set());
     if let Ok(icon) = Bitmap::from_png(WINDOW_PNG) {
         opts = opts.icon(icon);
@@ -161,8 +177,8 @@ pub fn shared_options() -> Options {
 
 pub fn main_window_options() -> Options {
     shared_options()
-        .size(1120, 740)
-        .min_size(920, 620)
+        .size(1160, 760)
+        .min_size(940, 640)
         .centered()
 }
 
@@ -190,7 +206,8 @@ impl LoneShieldApp {
         Self {
             ctrl,
             rt,
-            page: Page::Dashboard,
+            page: Page::Home,
+            tool_tab: ToolTab::Sharing,
             splash,
             start_hidden,
             started: false,
@@ -207,12 +224,17 @@ impl LoneShieldApp {
             busy: HashSet::new(),
             pending_toasts,
             language_synced: None,
+            theme_synced: None,
+            speed_down_history: VecDeque::from(vec![0u64; SPARKLINE_POINTS]),
+            speed_up_history: VecDeque::from(vec![0u64; SPARKLINE_POINTS]),
+            last_speed_sample: None,
             public_ip: None,
             last_ip_fetch_state: None,
             expanded_app: None,
             running_apps: Vec::new(),
             new_game_input: String::new(),
             server_search: String::new(),
+            server_proto_filter: String::new(),
             add_input: String::new(),
             add_sub_name: String::new(),
             add_sub_auto_update: true,
@@ -270,9 +292,9 @@ impl LoneShieldApp {
     pub fn update_settings(&mut self, mutate: impl FnOnce(&mut AppSettings)) {
         match self.ctrl.update_settings(mutate) {
             Ok(updated) => {
-                // Keep unsaved text fields in settings_draft while syncing immediate toggles!
                 if let Some(d) = &mut self.settings_draft {
                     d.language = updated.language;
+                    d.dark_mode = updated.dark_mode;
                     d.interface_mode = updated.interface_mode;
                     d.tunnel_mode = updated.tunnel_mode;
                     d.routing_mode = updated.routing_mode;
@@ -322,6 +344,29 @@ impl LoneShieldApp {
             .settings
             .language;
         self.set_language(ui, cur.toggle());
+    }
+
+    pub fn set_dark_mode(&mut self, ui: &mut Ui<'_>, dark: bool) {
+        self.update_settings(|s| s.dark_mode = dark);
+        theme::set_dark_flag(dark);
+        ui.set_theme(theme::build_theme(dark));
+        ui.set_appearance(if dark {
+            Appearance::Dark
+        } else {
+            Appearance::Light
+        });
+        self.theme_synced = Some(dark);
+    }
+
+    pub fn toggle_dark_mode(&mut self, ui: &mut Ui<'_>) {
+        let cur = self
+            .ctrl
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .dark_mode;
+        self.set_dark_mode(ui, !cur);
     }
 
     pub fn refresh_running_apps(&mut self) {
@@ -424,7 +469,12 @@ impl LoneShieldApp {
             let res = ctrl
                 .refresh_subscription(&id)
                 .await
-                .map(|sum| format!("Updated: {} servers (+{} / -{})", sum.total_in_feed, sum.added, sum.removed));
+                .map(|sum| {
+                    format!(
+                        "Updated: {} servers (+{} / -{})",
+                        sum.total_in_feed, sum.added, sum.removed
+                    )
+                });
             BgResult::SubRefreshed(res)
         });
     }
@@ -504,6 +554,29 @@ impl LoneShieldApp {
         });
     }
 
+    fn record_speed_sample(&mut self, snap: &AppSnapshot) {
+        let should_push = self
+            .last_speed_sample
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1));
+        if !should_push {
+            return;
+        }
+        self.last_speed_sample = Some(Instant::now());
+        let (down, up) = if snap.tunnel.state == ConnectionState::Connected {
+            (snap.tunnel.down_speed_bps, snap.tunnel.up_speed_bps)
+        } else {
+            (0, 0)
+        };
+        if self.speed_down_history.len() >= SPARKLINE_POINTS {
+            self.speed_down_history.pop_front();
+        }
+        self.speed_down_history.push_back(down);
+        if self.speed_up_history.len() >= SPARKLINE_POINTS {
+            self.speed_up_history.pop_front();
+        }
+        self.speed_up_history.push_back(up);
+    }
+
     fn drain_results(&mut self) {
         while let Ok((key, res)) = self.rx.try_recv() {
             self.busy.remove(&key);
@@ -515,24 +588,14 @@ impl LoneShieldApp {
                         &t!("state-connected").to_string(),
                     );
                 }
-                BgResult::Connected(Err(e)) => {
-                    self.pending_toasts.push(e);
-                }
-                BgResult::Disconnected(Err(e)) => {
-                    self.pending_toasts.push(e);
-                }
+                BgResult::Connected(Err(e)) => self.pending_toasts.push(e),
+                BgResult::Disconnected(Err(e)) => self.pending_toasts.push(e),
                 BgResult::Disconnected(Ok(())) => {}
-                BgResult::SwitchedServer(Ok(())) => {
-                    self.tray_signature.clear();
-                }
+                BgResult::SwitchedServer(Ok(())) => self.tray_signature.clear(),
                 BgResult::SwitchedServer(Err(e)) => self.pending_toasts.push(e),
-                BgResult::AutoSelectUpdated(Ok(())) => {
-                    self.tray_signature.clear();
-                }
+                BgResult::AutoSelectUpdated(Ok(())) => self.tray_signature.clear(),
                 BgResult::AutoSelectUpdated(Err(e)) => self.pending_toasts.push(e),
-                BgResult::LanIp(ip) => {
-                    self.lan_ip = ip;
-                }
+                BgResult::LanIp(ip) => self.lan_ip = ip,
                 BgResult::DiagnosticsDone(report) => {
                     if let Some(ip) = &report.public_ip {
                         self.public_ip = Some(ip.clone());
@@ -547,6 +610,7 @@ impl LoneShieldApp {
                     self.settings_draft = None;
                     self.lan_draft = None;
                     self.language_synced = None;
+                    self.theme_synced = None;
                     self.tray_signature.clear();
                     self.pending_toasts
                         .push(format!("Backup restored ({count} servers)"));
@@ -557,8 +621,7 @@ impl LoneShieldApp {
                 }
                 BgResult::Unlocked(Err(e)) => self.pending_toasts.push(e),
                 BgResult::DatasetsUpdated(Ok(())) => {
-                    self.pending_toasts
-                        .push("Iranian datasets updated".into());
+                    self.pending_toasts.push("Iranian datasets updated".into());
                 }
                 BgResult::DatasetsUpdated(Err(e)) => self.pending_toasts.push(e),
                 BgResult::SubAdded(Ok(msg)) => {
@@ -578,8 +641,7 @@ impl LoneShieldApp {
                 }
                 BgResult::ServerTested(_id, Err(e)) => self.pending_toasts.push(e),
                 BgResult::AllTested(ok) => {
-                    self.pending_toasts
-                        .push(format!("{ok} server(s) reachable"));
+                    self.pending_toasts.push(format!("{ok} server(s) reachable"));
                 }
                 BgResult::SpeedTested(_id, Ok((dl, ul))) => {
                     self.pending_toasts
@@ -591,12 +653,8 @@ impl LoneShieldApp {
                         .push(format!("Selected fastest server ({ms} ms)"));
                 }
                 BgResult::FastestSelected(Err(e)) => self.pending_toasts.push(e),
-                BgResult::PublicIp(ip) => {
-                    self.public_ip = ip;
-                }
-                BgResult::SingboxVersion(Ok(v)) => {
-                    self.singbox_version_text = Some(v);
-                }
+                BgResult::PublicIp(ip) => self.public_ip = ip,
+                BgResult::SingboxVersion(Ok(v)) => self.singbox_version_text = Some(v),
                 BgResult::SingboxVersion(Err(e)) => {
                     self.singbox_version_text = None;
                     self.pending_toasts.push(e);
@@ -634,9 +692,7 @@ impl LoneShieldApp {
                         }
                     }
                 },
-                BgResult::UpdateInstalled(Ok(())) => {
-                    self.pending_quit = true;
-                }
+                BgResult::UpdateInstalled(Ok(())) => self.pending_quit = true,
                 BgResult::UpdateInstalled(Err(e)) => {
                     self.splash = SplashState::Hidden;
                     self.pending_toasts.push(e);
@@ -776,175 +832,183 @@ impl LoneShieldApp {
         tray.set_menu(&menu);
     }
 
-    fn render_sidebar(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
-        let is_simple = snap.persisted.settings.interface_mode == InterfaceMode::Simple;
+    /// Sleek floating Top Navigation Bar (Raycast / Tailscale style — replaces the heavy sidebar!).
+    fn render_topbar(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
+        let pal = theme::palette();
         let rtl = locale::is_rtl();
-        let mut current = if self.page == Page::Add {
+        let dark = snap.persisted.settings.dark_mode;
+        let lang = snap.persisted.settings.language;
+        let active_nav = if self.page == Page::Add {
             Page::Servers
         } else {
             self.page
         };
 
-        let col = ui
-            .column()
-            .w(theme::SIDEBAR_WIDTH)
-            .h_fill()
-            .bg(theme::SIDEBAR)
-            .p(14)
-            .gap(12)
-            .items_stretch();
+        let mut nav_target: Option<Page> = None;
+        let mut toggle_lang = false;
+        let mut toggle_theme = false;
+        let mut ask_quit = false;
 
-        col.children(|ui| {
-            // Brand header
-            ui.row()
-                .w_fill()
-                .items_center()
-                .gap(10)
-                .py(6)
-                .children(|ui| {
-                    let draw_logo = |ui: &mut Ui<'_>| {
-                        if let Some(icon) = self.brand_mark.as_ref().or(self.window_icon.as_ref()) {
-                            ui.image(icon).w(36).h(36);
+        ui.row()
+            .w_fill()
+            .h(62)
+            .px(20)
+            .bg(pal.topbar)
+            .items_center()
+            .justify_between()
+            .gap(16)
+            .children(|ui| {
+                let draw_brand = |ui: &mut Ui<'_>| {
+                    ui.row().items_center().gap(10).children(|ui| {
+                        let draw_logo = |ui: &mut Ui<'_>| {
+                            if let Some(icon) = self.brand_mark.as_ref().or(self.window_icon.as_ref()) {
+                                ui.image(icon).w(32).h(32);
+                            }
+                        };
+                        let draw_title = |ui: &mut Ui<'_>| {
+                            let c = ui.column().gap(1);
+                            let c = if rtl { c.items_end() } else { c.items_start() };
+                            c.children(|ui| {
+                                ui.row().items_center().gap(6).children(|ui| {
+                                    ui.heading("LoneShield").font_bold();
+                                    ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                        .text_size(11)
+                                        .muted();
+                                });
+                            });
+                        };
+                        if rtl {
+                            draw_title(ui);
+                            draw_logo(ui);
+                        } else {
+                            draw_logo(ui);
+                            draw_title(ui);
                         }
-                    };
-                    let draw_brand_text = |ui: &mut Ui<'_>| {
-                        let c = ui.column().gap(1);
-                        let c = if rtl { c.items_end() } else { c.items_start() };
-                        c.children(|ui| {
-                            ui.heading("LoneShield").font_bold();
-                            ui.text(t!("app-tagline"))
-                                .text_size(10)
-                                .text_color(theme::PRIMARY_HOVER);
-                        });
-                    };
-                    if rtl {
-                        draw_brand_text(ui);
-                        draw_logo(ui);
-                    } else {
-                        draw_logo(ui);
-                        draw_brand_text(ui);
-                    }
-                });
-
-            ui.separator();
-
-            // Navigation items
-            ui.column().fill().gap(4).items_stretch().children(|ui| {
-                ui.sidebar_label(t!("nav-main"));
-                let dash_lbl = if is_simple {
-                    t!("nav-connect")
-                } else {
-                    t!("nav-dashboard")
+                    });
                 };
-                if ui
-                    .sidebar_item(&mut current, Page::Dashboard, dash_lbl)
-                    .icon(IconName::Shield)
-                    .clicked()
-                {
-                    self.page = Page::Dashboard;
-                }
-                if ui
-                    .sidebar_item(&mut current, Page::Servers, t!("nav-servers"))
-                    .icon(IconName::Server)
-                    .clicked()
-                {
-                    self.page = Page::Servers;
-                }
 
-                if !is_simple {
-                    ui.sidebar_label(t!("nav-tools"));
-                    if ui
-                        .sidebar_item(&mut current, Page::Rules, t!("nav-rules"))
-                        .icon(IconName::GitBranch)
-                        .clicked()
-                    {
-                        self.page = Page::Rules;
-                    }
-                    if ui
-                        .sidebar_item(&mut current, Page::Sharing, t!("nav-sharing"))
-                        .icon(IconName::Wifi)
-                        .clicked()
-                    {
-                        self.page = Page::Sharing;
-                    }
-                    if ui
-                        .sidebar_item(&mut current, Page::Diagnostics, t!("nav-diagnostics"))
-                        .icon(IconName::Wrench)
-                        .clicked()
-                    {
-                        self.page = Page::Diagnostics;
-                    }
-                    if ui
-                        .sidebar_item(&mut current, Page::Logs, t!("nav-logs"))
-                        .icon(IconName::FileText)
-                        .clicked()
-                    {
-                        self.page = Page::Logs;
-                    }
-                }
+                let mut draw_nav_dock = |ui: &mut Ui<'_>| {
+                    let items = [
+                        (Page::Home, IconName::Home, t!("nav-home").to_string()),
+                        (Page::Servers, IconName::Server, t!("nav-servers").to_string()),
+                        (Page::Rules, IconName::GitBranch, t!("nav-rules").to_string()),
+                        (Page::Tools, IconName::Wrench, t!("nav-tools").to_string()),
+                        (Page::Settings, IconName::Settings, t!("nav-settings").to_string()),
+                    ];
+                    ui.row()
+                        .p(4)
+                        .gap(4)
+                        .bg(pal.surface_elevated)
+                        .border(1, pal.border)
+                        .rounded(12)
+                        .items_center()
+                        .children(|ui| {
+                            if rtl {
+                                for (page, icon, label) in items.iter().rev() {
+                                    let is_cur = active_nav == *page;
+                                    let btn = ui.button(label).icon(*icon).small();
+                                    let resp = if is_cur { btn.primary() } else { btn.ghost() };
+                                    if resp.clicked() {
+                                        nav_target = Some(*page);
+                                    }
+                                }
+                            } else {
+                                for (page, icon, label) in &items {
+                                    let is_cur = active_nav == *page;
+                                    let btn = ui.button(label).icon(*icon).small();
+                                    let resp = if is_cur { btn.primary() } else { btn.ghost() };
+                                    if resp.clicked() {
+                                        nav_target = Some(*page);
+                                    }
+                                }
+                            }
+                        });
+                };
 
-                if ui
-                    .sidebar_item(&mut current, Page::Settings, t!("nav-settings"))
-                    .icon(IconName::Settings)
-                    .clicked()
-                {
-                    self.page = Page::Settings;
+                let mut draw_utils = |ui: &mut Ui<'_>| {
+                    ui.row().items_center().gap(6).children(|ui| {
+                        // Live compact status pill when connected
+                        if snap.tunnel.state == ConnectionState::Connected {
+                            let label = match snap.tunnel.latency_ms {
+                                Some(ms) => format!("{ms} ms"),
+                                None => state_label(snap.tunnel.state),
+                            };
+                            pill(ui, label, pal.success);
+                        }
+
+                        // Light / Dark theme toggle
+                        if ui
+                            .button(t!("theme-switch-tooltip"))
+                            .icon(if dark { IconName::Sun } else { IconName::Moon })
+                            .icon_only()
+                            .outline()
+                            .small()
+                            .tooltip(t!("theme-switch-tooltip"))
+                            .clicked()
+                        {
+                            toggle_theme = true;
+                        }
+
+                        // Language switcher
+                        let lang_lbl = match lang {
+                            Language::En => "فارسی",
+                            Language::Fa => "EN",
+                        };
+                        if ui
+                            .button(lang_lbl)
+                            .icon(IconName::Globe)
+                            .outline()
+                            .small()
+                            .tooltip(t!("lang-switch-tooltip"))
+                            .clicked()
+                        {
+                            toggle_lang = true;
+                        }
+
+                        // Quit icon button
+                        if ui
+                            .button(t!("nav-quit"))
+                            .icon(IconName::LogOut)
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .tooltip(t!("nav-quit"))
+                            .clicked()
+                        {
+                            ask_quit = true;
+                        }
+                    });
+                };
+
+                if rtl {
+                    draw_utils(ui);
+                    draw_nav_dock(ui);
+                    draw_brand(ui);
+                } else {
+                    draw_brand(ui);
+                    draw_nav_dock(ui);
+                    draw_utils(ui);
                 }
             });
 
-            // Persistent connection status footer card
-            let tun = &snap.tunnel;
-            let color = state_color(tun.state);
-            let foot = ui
-                .column()
-                .w_fill()
-                .p(10)
-                .gap(6)
-                .bg(theme::SURFACE)
-                .border(1, theme::BORDER)
-                .rounded_md();
-            let foot = if rtl {
-                foot.items_end()
-            } else {
-                foot.items_start()
-            };
-            foot.children(|ui| {
-                    pill(ui, state_label(tun.state), color);
-                    if !tun.server_name.is_empty() && tun.state.is_active() {
-                        ui.text(&tun.server_name).text_sm().font_medium();
-                    }
-                    if let Some(ms) = tun.latency_ms {
-                        ui.text(format!("{ms} ms"))
-                            .text_sm()
-                            .text_color(theme::latency_color(ms))
-                            .tabular_nums(true);
-                    }
-                });
+        ui.separator();
 
-            // Version + Quit footer
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .children(|ui| {
-                    ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
-                        .text_sm()
-                        .muted();
-                    if ui
-                        .button(t!("nav-quit"))
-                        .icon(IconName::LogOut)
-                        .ghost()
-                        .small()
-                        .clicked()
-                    {
-                        if snap.tunnel.state.is_active() {
-                            ui.open_dialog("quit-confirm");
-                        } else {
-                            self.pending_quit = true;
-                        }
-                    }
-                });
-        });
+        if let Some(target) = nav_target {
+            self.page = target;
+        }
+        if toggle_theme {
+            self.toggle_dark_mode(ui);
+        }
+        if toggle_lang {
+            self.toggle_language(ui);
+        }
+        if ask_quit {
+            if snap.tunnel.state.is_active() {
+                ui.open_dialog("quit-confirm");
+            } else {
+                self.pending_quit = true;
+            }
+        }
 
         if ui
             .alert_dialog("quit-confirm", t!("nav-quit-confirm-title"))
@@ -957,15 +1021,85 @@ impl LoneShieldApp {
         }
     }
 
+    fn render_tools_hub(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
+        let pal = theme::palette();
+        let rtl = locale::is_rtl();
+
+        // Compact floating sub-tab pill bar for Tools (LAN Sharing | Quick Diagnostics | Live Logs)
+        ui.row()
+            .w_fill()
+            .px(26)
+            .pt(14)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                let mut draw_subtabs = |ui: &mut Ui<'_>| {
+                    let tabs = [
+                        (ToolTab::Sharing, IconName::Wifi, t!("nav-sharing").to_string()),
+                        (
+                            ToolTab::Diagnostics,
+                            IconName::Zap,
+                            t!("nav-diagnostics").to_string(),
+                        ),
+                        (ToolTab::Logs, IconName::FileText, t!("nav-logs").to_string()),
+                    ];
+                    ui.row()
+                        .p(4)
+                        .gap(4)
+                        .bg(pal.surface)
+                        .border(1, pal.border)
+                        .rounded(10)
+                        .children(|ui| {
+                            if rtl {
+                                for (tab, icon, lbl) in tabs.iter().rev() {
+                                    let btn = ui.button(lbl).icon(*icon).small();
+                                    let resp = if self.tool_tab == *tab {
+                                        btn.primary()
+                                    } else {
+                                        btn.ghost()
+                                    };
+                                    if resp.clicked() {
+                                        self.tool_tab = *tab;
+                                    }
+                                }
+                            } else {
+                                for (tab, icon, lbl) in &tabs {
+                                    let btn = ui.button(lbl).icon(*icon).small();
+                                    let resp = if self.tool_tab == *tab {
+                                        btn.primary()
+                                    } else {
+                                        btn.ghost()
+                                    };
+                                    if resp.clicked() {
+                                        self.tool_tab = *tab;
+                                    }
+                                }
+                            }
+                        });
+                };
+
+                if rtl {
+                    ui.row().w_fill().children(|_| {});
+                    draw_subtabs(ui);
+                } else {
+                    draw_subtabs(ui);
+                }
+            });
+
+        match self.tool_tab {
+            ToolTab::Sharing => sharing::render_sharing(ui, self, snap),
+            ToolTab::Diagnostics => diagnostics::render_diagnostics(ui, self, snap),
+            ToolTab::Logs => logs::render_logs(ui, self, snap),
+        }
+    }
+
     fn render_active_page(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
         ui.column().fill().children(|ui| match self.page {
-            Page::Dashboard => dashboard::render_dashboard(ui, self, snap),
+            Page::Home => dashboard::render_home(ui, self, snap),
             Page::Servers => servers::render_servers(ui, self, snap),
             Page::Add => servers::render_add_connection(ui, self, snap),
             Page::Rules => rules::render_rules(ui, self, snap),
-            Page::Sharing => sharing::render_sharing(ui, self, snap),
-            Page::Diagnostics => diagnostics::render_diagnostics(ui, self, snap),
-            Page::Logs => logs::render_logs(ui, self, snap),
+            Page::Tools => self.render_tools_hub(ui, snap),
             Page::Settings => settings::render_settings(ui, self, snap),
         });
     }
@@ -980,12 +1114,25 @@ impl App for LoneShieldApp {
 
         let snap = self.ctrl.snapshot();
 
-        // Sync Fluent language & RTL flag on first frame or after change
+        // Sync Fluent language & RTL flag
         let desired_lang = snap.persisted.settings.language;
         if self.language_synced != Some(desired_lang) {
             locale::set_rtl_flag(desired_lang.is_rtl());
             ui.set_language(desired_lang.tag());
             self.language_synced = Some(desired_lang);
+        }
+
+        // Sync Dark/Light theme dynamically
+        let desired_dark = snap.persisted.settings.dark_mode;
+        if self.theme_synced != Some(desired_dark) {
+            theme::set_dark_flag(desired_dark);
+            ui.set_theme(theme::build_theme(desired_dark));
+            ui.set_appearance(if desired_dark {
+                Appearance::Dark
+            } else {
+                Appearance::Light
+            });
+            self.theme_synced = Some(desired_dark);
         }
 
         // Splash screen
@@ -998,33 +1145,17 @@ impl App for LoneShieldApp {
             return;
         }
 
-        // Allow Page::Add in Simple mode too (never trap Simple users away from adding servers!)
-        if snap.persisted.settings.interface_mode == InterfaceMode::Simple
-            && !matches!(
-                self.page,
-                Page::Dashboard | Page::Servers | Page::Add | Page::Settings
-            )
-        {
-            self.page = Page::Dashboard;
-        }
-
         self.maybe_refresh_ip(snap.tunnel.state);
+        self.record_speed_sample(&snap);
 
         if snap.tunnel.state.is_active() {
             ui.request_repaint_after(Duration::from_secs(1));
         }
 
-        // Main shell layout with RTL sidebar mirroring
-        ui.row().fill().items_stretch().children(|ui| {
-            if locale::is_rtl() {
-                self.render_active_page(ui, &snap);
-                ui.vertical_separator();
-                self.render_sidebar(ui, &snap);
-            } else {
-                self.render_sidebar(ui, &snap);
-                ui.vertical_separator();
-                self.render_active_page(ui, &snap);
-            }
+        // Modern vertical shell: Sleek Top Navigation Bar + Open Bento Canvas
+        ui.column().fill().items_stretch().children(|ui| {
+            self.render_topbar(ui, &snap);
+            self.render_active_page(ui, &snap);
         });
     }
 
@@ -1043,7 +1174,6 @@ impl App for LoneShieldApp {
             self.pending_quit = true;
             return false;
         }
-        // Hide into tray cleanly
         true
     }
 
@@ -1078,7 +1208,6 @@ impl App for LoneShieldApp {
             }
         }
 
-        // Single-instance secondary launch brings main window to front
         let mut focus_main = false;
         if let Some(inst) = &self.instance {
             for _act in inst.activations() {
@@ -1091,7 +1220,7 @@ impl App for LoneShieldApp {
             }
         }
 
-        // Handle global shortcut (Ctrl+Alt+L toggles connect/disconnect)
+        // Global shortcut (Ctrl+Alt+L toggles connect/disconnect)
         let hotkey_pressed = self
             .shortcuts
             .iter()
@@ -1105,7 +1234,6 @@ impl App for LoneShieldApp {
             }
         }
 
-        // Handle tray icon events
         let tray_events: Vec<TrayEvent> = self
             .tray
             .iter()
@@ -1126,9 +1254,7 @@ impl App for LoneShieldApp {
                 TrayEvent::Menu(id) if id == "mode:proxy" => {
                     self.update_settings(|s| s.tunnel_mode = TunnelMode::Proxy);
                 }
-                TrayEvent::Menu(id) if id == "srv:auto" => {
-                    self.trigger_set_auto_select(true);
-                }
+                TrayEvent::Menu(id) if id == "srv:auto" => self.trigger_set_auto_select(true),
                 TrayEvent::Menu(id) if id.starts_with("srv:") => {
                     let srv_id = id["srv:".len()..].to_string();
                     self.trigger_switch_server(srv_id);
@@ -1164,7 +1290,7 @@ impl App for LoneShieldApp {
     }
 }
 
-/// Renders offscreen PNG screenshots of LoneShield (with optional sample demo data) for docs and visual QA.
+/// Renders offscreen PNG screenshots of LoneShield v2.0 (Dark + Light, EN + FA) for docs & visual QA.
 pub fn render_screenshots(
     mut app: LoneShieldApp,
     out_dir: &std::path::Path,
@@ -1177,11 +1303,11 @@ pub fn render_screenshots(
         let _ = app.ctrl.import_links(
             "vless://11111111-2222-3333-4444-555555555555@de1.loneshield.example:443?security=reality&pbk=DemoPublicKey123&sni=www.cloudflare.com#Germany%20REALITY\n\
              hy2://demopass@nl1.loneshield.example:8443?sni=nl1.loneshield.example#Netherlands%20Hysteria2\n\
-             tuic://22222222-3333-4444-5555-666666666666:demopw@fi1.loneshield.example:443?sni=fi1.loneshield.example#Finland%20TUIC",
+             tuic://22222222-3333-4444-5555-666666666666:demopw@fi1.loneshield.example:443?sni=fi1.loneshield.example#Finland%20TUIC\n\
+             trojan://demosecret@tr1.loneshield.example:443?sni=tr1.loneshield.example#Turkey%20Trojan",
         );
         {
             let mut g = app.ctrl.data.lock().unwrap_or_else(|e| e.into_inner());
-            g.settings.interface_mode = InterfaceMode::Advanced;
             g.settings.enabled_packs = vec!["adblock".into(), "ai".into(), "dev".into()];
             g.settings.lan_share = true;
             g.settings.lan_port = 10809;
@@ -1192,7 +1318,7 @@ pub fn render_screenshots(
                 id: "demo-sub".into(),
                 name: "LoneShield Global".into(),
                 url: "https://sub.loneshield.example/feed".into(),
-                profile_count: 3,
+                profile_count: 4,
                 upload: Some(4 * 1024 * 1024 * 1024),
                 download: Some(28 * 1024 * 1024 * 1024),
                 total: Some(100 * 1024 * 1024 * 1024),
@@ -1211,9 +1337,50 @@ pub fn render_screenshots(
                 crate::state::DayTraffic { day: "2026-12-16".into(), direct_up: 95_000_000, direct_down: 520_000_000, proxy_up: 195_000_000, proxy_down: 1_310_000_000 },
             ];
         }
+        // Realistic smooth waveform for live sparkline preview
+        let down_wave: Vec<u64> = vec![
+            1800, 2400, 3100, 2900, 4200, 5600, 4900, 6200, 7400, 6800, 8100, 7600, 5900, 6400,
+            7900, 9200, 8600, 7100, 6800, 8400, 9600, 10200, 8900, 7800, 8200, 9100, 8700, 9400,
+            8800, 8300, 8900, 8600,
+        ]
+        .into_iter()
+        .map(|k| k * 1024)
+        .collect();
+        let up_wave: Vec<u64> = vec![
+            420, 510, 480, 690, 820, 760, 940, 1120, 980, 860, 1240, 1380, 1100, 950, 1050, 1420,
+            1280, 1160, 980, 1320, 1480, 1620, 1340, 1180, 1240, 1390, 1260, 1440, 1320, 1210,
+            1350, 1280,
+        ]
+        .into_iter()
+        .map(|k| k * 1024)
+        .collect();
+        app.speed_down_history = VecDeque::from(down_wave);
+        app.speed_up_history = VecDeque::from(up_wave);
+        app.last_speed_sample = Some(Instant::now());
+
         app.public_ip = Some("185.199.110.153".into());
+        app.last_ip_fetch_state = Some(ConnectionState::Connected);
         app.lan_ip = Some("192.168.1.42".into());
         app.route_test_host = "api.openai.com".into();
+
+        // Seed realistic latency & speed telemetry for the 4 demo servers
+        let server_ids: Vec<String> = app
+            .ctrl
+            .snapshot()
+            .persisted
+            .servers
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        let demo_metrics = [
+            (Some(88u64), Some(crate::core::probe::SpeedResult { latency_ms: 88, download_mbps: 94.6, upload_mbps: 31.2 })),
+            (Some(118u64), Some(crate::core::probe::SpeedResult { latency_ms: 118, download_mbps: 76.4, upload_mbps: 24.8 })),
+            (Some(164u64), None),
+            (Some(245u64), None),
+        ];
+        for (id, (lat, spd)) in server_ids.iter().zip(demo_metrics.into_iter()) {
+            app.ctrl.set_demo_metrics(id, lat, spd);
+        }
         app.diag_report = Some(DiagnosticsReport {
             ran_at_ms: 0,
             public_ip: Some("185.199.110.153".into()),
@@ -1255,40 +1422,88 @@ pub fn render_screenshots(
             s.state = ConnectionState::Connected;
             s.server_name = "Germany REALITY".into();
             s.server_address = "de1.loneshield.example:443".into();
+            s.connected_at_ms = Some(crate::state::now_ms().saturating_sub(5055_000));
             s.latency_ms = Some(118);
-            s.up_speed_bps = 420 * 1024;
+            s.up_speed_bps = 1280 * 1024;
             s.down_speed_bps = 8_600 * 1024;
             s.direct_up_total = 48 * 1024 * 1024;
             s.direct_down_total = 312 * 1024 * 1024;
             s.proxy_up_total = 86 * 1024 * 1024;
             s.proxy_down_total = 790 * 1024 * 1024;
+            s.open_connections = 14;
+            s.apps = vec![
+                crate::core::clash_api::AppStats {
+                    process: "chrome.exe".into(),
+                    direct_bytes: 215 * 1024 * 1024,
+                    proxy_bytes: 612 * 1024 * 1024,
+                    open_conns: 8,
+                    hosts: vec![
+                        crate::core::clash_api::HostStats {
+                            host: "youtube.com".into(),
+                            direct_bytes: 0,
+                            proxy_bytes: 420 * 1024 * 1024,
+                            open_conns: 5,
+                        },
+                        crate::core::clash_api::HostStats {
+                            host: "digikala.com".into(),
+                            direct_bytes: 148 * 1024 * 1024,
+                            proxy_bytes: 0,
+                            open_conns: 3,
+                        },
+                    ],
+                },
+                crate::core::clash_api::AppStats {
+                    process: "code.exe".into(),
+                    direct_bytes: 12 * 1024 * 1024,
+                    proxy_bytes: 168 * 1024 * 1024,
+                    open_conns: 4,
+                    hosts: vec![crate::core::clash_api::HostStats {
+                        host: "api.github.com".into(),
+                        direct_bytes: 0,
+                        proxy_bytes: 168 * 1024 * 1024,
+                        open_conns: 4,
+                    }],
+                },
+                crate::core::clash_api::AppStats {
+                    process: "telegram.exe".into(),
+                    direct_bytes: 0,
+                    proxy_bytes: 96 * 1024 * 1024,
+                    open_conns: 2,
+                    hosts: vec![],
+                },
+            ];
             s.lan_config_signature = lan_sig;
             s.lan_firewall_open = true;
         });
     }
 
-    let shots: &[(&str, Page, Language)] = &[
-        ("dashboard-en.png", Page::Dashboard, Language::En),
-        ("dashboard-fa.png", Page::Dashboard, Language::Fa),
-        ("servers-en.png", Page::Servers, Language::En),
-        ("rules-en.png", Page::Rules, Language::En),
-        ("sharing-en.png", Page::Sharing, Language::En),
-        ("diagnostics-fa.png", Page::Diagnostics, Language::Fa),
-        ("settings-fa.png", Page::Settings, Language::Fa),
+    let shots: &[(&str, Page, ToolTab, Language, bool)] = &[
+        ("dashboard-en.png", Page::Home, ToolTab::Sharing, Language::En, true),
+        ("dashboard-fa.png", Page::Home, ToolTab::Sharing, Language::Fa, true),
+        ("dashboard-light-en.png", Page::Home, ToolTab::Sharing, Language::En, false),
+        ("servers-en.png", Page::Servers, ToolTab::Sharing, Language::En, true),
+        ("rules-en.png", Page::Rules, ToolTab::Sharing, Language::En, true),
+        ("sharing-en.png", Page::Tools, ToolTab::Sharing, Language::En, true),
+        ("diagnostics-fa.png", Page::Tools, ToolTab::Diagnostics, Language::Fa, true),
+        ("settings-fa.png", Page::Settings, ToolTab::Sharing, Language::Fa, true),
     ];
 
-    for &(filename, page, lang) in shots {
+    for &(filename, page, tool_tab, lang, dark) in shots {
         app.page = page;
+        app.tool_tab = tool_tab;
         app.language_synced = None;
+        app.theme_synced = None;
         {
             let mut g = app.ctrl.data.lock().unwrap_or_else(|e| e.into_inner());
             g.settings.language = lang;
+            g.settings.dark_mode = dark;
         }
         locale::set_rtl_flag(lang.is_rtl());
+        theme::set_dark_flag(dark);
 
-        let mut target = Offscreen::with_fonts(1120.0, 740.0, 1.0, &theme::font_set())
+        let mut target = Offscreen::with_fonts(1160.0, 760.0, 1.0, &theme::font_set())
             .map_err(|e| format!("Offscreen init error: {e:?}"))?;
-        let mut ctx = Context::new(theme::build_theme());
+        let mut ctx = Context::new(theme::build_theme(dark));
         ctx.frame(&mut target, &mut app);
         ctx.frame(&mut target, &mut app);
         let snap = target.snapshot();
@@ -1319,6 +1534,7 @@ mod tests {
 
     fn make_test_app(dir: &std::path::Path) -> LoneShieldApp {
         locale::install_translations(Language::En);
+        theme::set_dark_flag(true);
         let ctrl = AppController::for_test(dir);
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
@@ -1327,26 +1543,21 @@ mod tests {
         let mut app = LoneShieldApp::new(ctrl, rt, None, true, None);
         app.splash = SplashState::Hidden;
         app.language_synced = None;
+        app.theme_synced = None;
         app
     }
 
     #[test]
-    fn simple_mode_can_reach_add_connection_page() {
+    fn home_can_reach_add_connection_page() {
         let _guard = UI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let app = make_test_app(dir.path());
         let mut harness = Harness::with(
-            Setup::new().size(1120, 740).theme(theme::build_theme()),
+            Setup::new().size(1160, 760).theme(theme::build_theme(true)),
             app,
         );
-        // Click "Add server or subscription" from Simple Dashboard
-        harness.click(Role::Button, "Add server or subscription");
-        assert_eq!(
-            harness.app.page,
-            Page::Add,
-            "Page::Add MUST remain reachable in Simple mode"
-        );
-        // Verify we stay on Page::Add across subsequent frames
+        harness.click(Role::Button, "Add connection");
+        assert_eq!(harness.app.page, Page::Add);
         harness.frame();
         assert_eq!(harness.app.page, Page::Add);
     }
@@ -1358,8 +1569,8 @@ mod tests {
         let app = make_test_app(dir.path());
         let mut harness = Harness::with(
             Setup::new()
-                .size(1120, 740)
-                .theme(theme::build_theme())
+                .size(1160, 760)
+                .theme(theme::build_theme(true))
                 .fonts(theme::font_set()),
             app,
         );
@@ -1372,7 +1583,7 @@ mod tests {
     }
 
     #[test]
-    fn import_flow_and_advanced_navigation_work() {
+    fn unified_navigation_and_dark_light_theme_work() {
         let _guard = UI_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = tempfile::tempdir().unwrap();
         let app = make_test_app(dir.path());
@@ -1382,32 +1593,35 @@ mod tests {
                  hy2://pw123@nl.example.com:8443?sni=nl.example.com#Netherlands%20HY2",
             )
             .unwrap();
-        app.ctrl
-            .update_settings(|s| s.interface_mode = InterfaceMode::Advanced)
-            .unwrap();
 
         let mut harness = Harness::with(
             Setup::new()
-                .size(1120, 740)
-                .theme(theme::build_theme())
+                .size(1160, 760)
+                .theme(theme::build_theme(true))
                 .fonts(theme::font_set()),
             app,
         );
         assert_eq!(harness.app.ctrl.snapshot().persisted.servers.len(), 2);
 
-        // Navigate across every Advanced page cleanly without panics
-        for p in [
-            Page::Dashboard,
-            Page::Servers,
-            Page::Add,
-            Page::Rules,
-            Page::Sharing,
-            Page::Diagnostics,
-            Page::Logs,
-            Page::Settings,
+        for (p, tab) in [
+            (Page::Home, ToolTab::Sharing),
+            (Page::Servers, ToolTab::Sharing),
+            (Page::Add, ToolTab::Sharing),
+            (Page::Rules, ToolTab::Sharing),
+            (Page::Tools, ToolTab::Sharing),
+            (Page::Tools, ToolTab::Diagnostics),
+            (Page::Tools, ToolTab::Logs),
+            (Page::Settings, ToolTab::Sharing),
         ] {
             harness.app.page = p;
+            harness.app.tool_tab = tab;
             harness.frame();
         }
+
+        // Verify Light theme renders without panics too
+        harness.app.ctrl.update_settings(|s| s.dark_mode = false).unwrap();
+        harness.app.page = Page::Home;
+        harness.frame();
+        assert!(!theme::is_dark());
     }
 }

@@ -1,24 +1,22 @@
-//! Fast 5-check Quick Diagnostics & DNS Leak / Poisoning detector page.
+//! Quick Diagnostics & DNS Leak / Poisoning detector view inside Tools Hub.
 
 use crate::core::diagnostics::CheckStatus;
 use crate::service::AppSnapshot;
-use crate::ui::components::{card, card_header, inset, page_container, page_header, pill};
+use crate::ui::components::{card, card_header, inset, page_banner, page_container, pill};
 use crate::ui::locale::is_rtl;
 use crate::ui::{theme, LoneShieldApp};
 use cpui::{t, IconName, Ui};
 
-pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
-    let mut toggle_lang = false;
+pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSnapshot) {
+    let pal = theme::palette();
     let running_diag = app.is_busy("diagnostics");
     let rtl = is_rtl();
 
     page_container(ui, |ui| {
-        page_header(
+        page_banner(
             ui,
             t!("diag-title").to_string(),
             t!("diag-subtitle").to_string(),
-            snap.persisted.settings.language,
-            &mut toggle_lang,
             |ui| {
                 let lbl = if running_diag {
                     t!("diag-running")
@@ -42,11 +40,11 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
             card(ui, |ui| {
                 ui.column()
                     .w_fill()
-                    .py(28)
+                    .py(36)
                     .gap(12)
                     .items_center()
                     .children(|ui| {
-                        ui.icon(IconName::Wrench).text_color(theme::PRIMARY_HOVER);
+                        ui.icon(IconName::Wrench).text_color(pal.primary_hover);
                         ui.text(t!("diag-empty")).text_sm().muted();
                         if ui
                             .button(t!("diag-run"))
@@ -62,7 +60,6 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
             return;
         };
 
-        // Summary bar
         let pass_n = report
             .checks
             .iter()
@@ -91,20 +88,20 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                     pill(
                         ui,
                         format!("{}: {pass_n}", t!("diag-status-pass")),
-                        theme::SUCCESS,
+                        pal.success,
                     );
                     if warn_n > 0 {
                         pill(
                             ui,
                             format!("{}: {warn_n}", t!("diag-status-warn")),
-                            theme::WARNING,
+                            pal.warning,
                         );
                     }
                     if fail_n > 0 {
                         pill(
                             ui,
                             format!("{}: {fail_n}", t!("diag-status-fail")),
-                            theme::DANGER,
+                            pal.danger,
                         );
                     }
                 },
@@ -120,10 +117,10 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                         CheckStatus::Skipped => t!("diag-status-skipped").to_string(),
                     },
                     match check.status {
-                        CheckStatus::Pass => theme::SUCCESS,
-                        CheckStatus::Warn => theme::WARNING,
-                        CheckStatus::Fail => theme::DANGER,
-                        CheckStatus::Skipped => theme::TEXT_FAINT,
+                        CheckStatus::Pass => pal.success,
+                        CheckStatus::Warn => pal.warning,
+                        CheckStatus::Fail => pal.danger,
+                        CheckStatus::Skipped => pal.text_faint,
                     },
                 );
 
@@ -162,10 +159,6 @@ pub fn render_diagnostics(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
             }
         });
     });
-
-    if toggle_lang {
-        app.toggle_language(ui);
-    }
 }
 
 fn check_title(id: &str) -> String {

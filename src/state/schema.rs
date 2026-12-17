@@ -734,6 +734,8 @@ pub struct AppSettings {
     pub lan_password: String,
     /// Register global desktop shortcut `Ctrl+Alt+L` to toggle VPN connect/disconnect.
     pub global_hotkey_enabled: bool,
+    /// Dark theme enabled by default; set false for Pearl Violet light theme.
+    pub dark_mode: bool,
 }
 
 impl AppSettings {
@@ -787,6 +789,7 @@ impl Default for AppSettings {
             lan_user: "loneshield".to_string(),
             lan_password: String::new(),
             global_hotkey_enabled: true,
+            dark_mode: true,
         }
     }
 }

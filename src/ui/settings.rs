@@ -1,21 +1,18 @@
-//! Settings page with draft-safe editing, IPv6 leak protection, global hotkey,
-//! encrypted LSBACKUP export/restore via native FileDialog, and collapsible expert options.
+//! LoneShield v2.0 Settings Bento Page:
+//! Two-column organized preferences, Dark/Light theme selector, IPv6 leak blocking,
+//! global hotkey, Smart DNS, collapsible Expert fields, Encrypted Backup (.lsbackup), & Updates.
 
 use crate::service::AppSnapshot;
 use crate::state::backup::BACKUP_EXT;
-use crate::state::{
-    DnsProtocol, InterfaceMode, Language, RefreshInterval, RoutingMode, TunnelMode,
-};
-use crate::ui::components::{card, card_header, page_container, page_header, pill, setting_row};
+use crate::state::{DnsProtocol, Language, RefreshInterval, RoutingMode, TunnelMode};
+use crate::ui::components::{card, card_header, page_banner, page_container, pill, setting_row};
 use crate::ui::{theme, LoneShieldApp};
 use cpui::{t, FileDialog, IconName, Ui};
 
 pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
-    let mut toggle_lang = false;
+    let pal = theme::palette();
     let running = snap.tunnel.state.is_active();
-    let is_simple = snap.persisted.settings.interface_mode == InterfaceMode::Simple;
 
-    // Ensure text-field draft exists for fields that require explicit Save
     if app.settings_draft.is_none() {
         app.settings_draft = Some(snap.persisted.settings.clone());
     }
@@ -41,7 +38,6 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
     let mut discard_draft_now = false;
     let mut check_core_path: Option<String> = None;
 
-    // Check if text/numeric draft differs from persisted settings
     let draft_dirty = app.settings_draft.as_ref().is_some_and(|d| {
         let s = &snap.persisted.settings;
         d.direct_dns != s.direct_dns
@@ -56,13 +52,20 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
     });
 
     page_container(ui, |ui| {
-        page_header(
+        page_banner(
             ui,
             t!("settings-title").to_string(),
             t!("settings-subtitle").to_string(),
-            snap.persisted.settings.language,
-            &mut toggle_lang,
-            |_| {},
+            |ui| {
+                if draft_dirty {
+                    if ui.button(t!("action-discard")).outline().small().clicked() {
+                        discard_draft_now = true;
+                    }
+                    if ui.button(t!("action-save")).primary().small().clicked() {
+                        save_draft_now = true;
+                    }
+                }
+            },
         );
 
         if draft_dirty {
@@ -75,7 +78,7 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                     .children(|ui| {
                         ui.text(t!("settings-unsaved"))
                             .font_medium()
-                            .text_color(theme::WARNING);
+                            .text_color(pal.warning);
                         ui.row().gap(8).children(|ui| {
                             if ui.button(t!("action-discard")).outline().small().clicked() {
                                 discard_draft_now = true;
@@ -88,92 +91,112 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
             });
         }
 
-        // 1. Interface & Language
-        card(ui, |ui| {
-            card_header(ui, t!("settings-section-interface").to_string(), None, |_| {});
+        // Row 1: Two-Column Bento (Appearance & Defaults | Protection & Startup)
+        ui.grid(460).gap(16).children(|ui| {
+            // 1. Appearance, Language & Modes
+            card(ui, |ui| {
+                card_header(ui, t!("settings-section-interface").to_string(), None, |_| {});
 
-            let mut iface = snap.persisted.settings.interface_mode;
-            let iface_opts = [
-                (InterfaceMode::Simple, t!("settings-interface-simple").to_string()),
-                (
-                    InterfaceMode::Advanced,
-                    t!("settings-interface-advanced").to_string(),
-                ),
-            ];
-            setting_row(ui, t!("settings-interface-mode").to_string(), None, |ui| {
-                if ui.select(&mut iface, &iface_opts).changed() {
-                    app.update_settings(|s| s.interface_mode = iface);
-                }
+                let mut dark = snap.persisted.settings.dark_mode;
+                setting_row(ui, t!("settings-theme").to_string(), None, |ui| {
+                    if ui.segmented(&mut dark).children(|g| {
+                        g.item(true, t!("theme-dark"));
+                        g.item(false, t!("theme-light"));
+                    }) {
+                        app.set_dark_mode(ui, dark);
+                    }
+                });
+
+                let mut lang = snap.persisted.settings.language;
+                let lang_opts = [
+                    (Language::En, "English".to_string()),
+                    (Language::Fa, "فارسی".to_string()),
+                ];
+                setting_row(ui, t!("settings-language").to_string(), None, |ui| {
+                    if ui.select(&mut lang, &lang_opts).changed() {
+                        app.set_language(ui, lang);
+                    }
+                });
+
+                let mut tmode = snap.persisted.settings.tunnel_mode;
+                let tmode_opts = [
+                    (TunnelMode::Vpn, t!("mode-vpn").to_string()),
+                    (TunnelMode::Gaming, t!("mode-gaming").to_string()),
+                    (TunnelMode::Proxy, t!("mode-proxy").to_string()),
+                ];
+                setting_row(ui, t!("settings-tunnel-mode").to_string(), None, |ui| {
+                    if ui.select(&mut tmode, &tmode_opts).disabled(running).changed() {
+                        app.update_settings(|s| s.tunnel_mode = tmode);
+                    }
+                });
+
+                let mut rmode = snap.persisted.settings.routing_mode;
+                let rmode_opts = [
+                    (RoutingMode::Smart, t!("routing-smart").to_string()),
+                    (RoutingMode::Global, t!("routing-global").to_string()),
+                ];
+                setting_row(ui, t!("settings-routing-mode").to_string(), None, |ui| {
+                    if ui.select(&mut rmode, &rmode_opts).disabled(running).changed() {
+                        app.update_settings(|s| s.routing_mode = rmode);
+                    }
+                });
+
+                let mut cadence = snap.persisted.settings.subscription_refresh;
+                let cadence_opts = [
+                    (RefreshInterval::Minutes30, t!("interval-30m").to_string()),
+                    (RefreshInterval::Hours1, t!("interval-1h").to_string()),
+                    (RefreshInterval::Hours3, t!("interval-3h").to_string()),
+                    (RefreshInterval::Hours6, t!("interval-6h").to_string()),
+                    (RefreshInterval::Hours12, t!("interval-12h").to_string()),
+                    (RefreshInterval::Hours24, t!("interval-24h").to_string()),
+                    (RefreshInterval::Off, t!("interval-off").to_string()),
+                ];
+                setting_row(ui, t!("settings-sub-interval").to_string(), None, |ui| {
+                    if ui.select(&mut cadence, &cadence_opts).changed() {
+                        app.update_settings(|s| s.subscription_refresh = cadence);
+                    }
+                });
+
+                let mut auto_ds = snap.persisted.settings.auto_update_datasets;
+                setting_row(ui, t!("settings-auto-datasets").to_string(), None, |ui| {
+                    if ui.switch(&mut auto_ds, "").changed() {
+                        app.update_settings(|s| s.auto_update_datasets = auto_ds);
+                    }
+                });
             });
 
-            let mut lang = snap.persisted.settings.language;
-            let lang_opts = [
-                (Language::En, "English".to_string()),
-                (Language::Fa, "فارسی".to_string()),
-            ];
-            setting_row(ui, t!("settings-language").to_string(), None, |ui| {
-                if ui.select(&mut lang, &lang_opts).changed() {
-                    app.set_language(ui, lang);
-                }
-            });
+            // 2. Protection & Startup
+            card(ui, |ui| {
+                card_header(ui, t!("settings-section-protection").to_string(), None, |_| {});
 
-            let mut tmode = snap.persisted.settings.tunnel_mode;
-            let tmode_opts = [
-                (TunnelMode::Vpn, t!("mode-vpn").to_string()),
-                (TunnelMode::Gaming, t!("mode-gaming").to_string()),
-                (TunnelMode::Proxy, t!("mode-proxy").to_string()),
-            ];
-            setting_row(ui, t!("settings-tunnel-mode").to_string(), None, |ui| {
-                if ui.select(&mut tmode, &tmode_opts).disabled(running).changed() {
-                    app.update_settings(|s| s.tunnel_mode = tmode);
-                }
-            });
+                let mut autostart = snap.persisted.settings.autostart;
+                setting_row(ui, t!("settings-autostart").to_string(), None, |ui| {
+                    if ui.switch(&mut autostart, "").changed() {
+                        app.update_settings(|s| s.autostart = autostart);
+                    }
+                });
 
-            let mut rmode = snap.persisted.settings.routing_mode;
-            let rmode_opts = [
-                (RoutingMode::Smart, t!("routing-smart").to_string()),
-                (RoutingMode::Global, t!("routing-global").to_string()),
-            ];
-            setting_row(ui, t!("settings-routing-mode").to_string(), None, |ui| {
-                if ui.select(&mut rmode, &rmode_opts).disabled(running).changed() {
-                    app.update_settings(|s| s.routing_mode = rmode);
-                }
-            });
-        });
+                let mut tray = snap.persisted.settings.minimize_to_tray;
+                setting_row(ui, t!("settings-minimize-tray").to_string(), None, |ui| {
+                    if ui.switch(&mut tray, "").changed() {
+                        app.update_settings(|s| s.minimize_to_tray = tray);
+                    }
+                });
 
-        // 2. Protection & Startup
-        card(ui, |ui| {
-            card_header(ui, t!("settings-section-protection").to_string(), None, |_| {});
+                let mut hotkey = snap.persisted.settings.global_hotkey_enabled;
+                setting_row(ui, t!("settings-global-hotkey").to_string(), None, |ui| {
+                    if ui.switch(&mut hotkey, "").changed() {
+                        app.update_settings(|s| s.global_hotkey_enabled = hotkey);
+                    }
+                });
 
-            let mut autostart = snap.persisted.settings.autostart;
-            setting_row(ui, t!("settings-autostart").to_string(), None, |ui| {
-                if ui.switch(&mut autostart, "").changed() {
-                    app.update_settings(|s| s.autostart = autostart);
-                }
-            });
+                let mut sys_proxy = snap.persisted.settings.system_proxy;
+                setting_row(ui, t!("settings-system-proxy").to_string(), None, |ui| {
+                    if ui.switch(&mut sys_proxy, "").disabled(running).changed() {
+                        app.update_settings(|s| s.system_proxy = sys_proxy);
+                    }
+                });
 
-            let mut tray = snap.persisted.settings.minimize_to_tray;
-            setting_row(ui, t!("settings-minimize-tray").to_string(), None, |ui| {
-                if ui.switch(&mut tray, "").changed() {
-                    app.update_settings(|s| s.minimize_to_tray = tray);
-                }
-            });
-
-            let mut hotkey = snap.persisted.settings.global_hotkey_enabled;
-            setting_row(ui, t!("settings-global-hotkey").to_string(), None, |ui| {
-                if ui.switch(&mut hotkey, "").changed() {
-                    app.update_settings(|s| s.global_hotkey_enabled = hotkey);
-                }
-            });
-
-            let mut sys_proxy = snap.persisted.settings.system_proxy;
-            setting_row(ui, t!("settings-system-proxy").to_string(), None, |ui| {
-                if ui.switch(&mut sys_proxy, "").disabled(running).changed() {
-                    app.update_settings(|s| s.system_proxy = sys_proxy);
-                }
-            });
-
-            if !is_simple {
                 let mut ipv6 = snap.persisted.settings.block_ipv6_leaks;
                 setting_row(ui, t!("settings-block-ipv6").to_string(), None, |ui| {
                     if ui.switch(&mut ipv6, "").disabled(running).changed() {
@@ -223,12 +246,12 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                         app.update_settings(|s| s.tls_fragment_default = frag);
                     }
                 });
-            }
+            });
         });
 
-        // 3. Advanced-only sections: DNS, Core, Datasets (with niche expert fields tucked in collapsible)
-        if !is_simple {
-            // Smart DNS
+        // Row 2: Two-Column Bento (Smart DNS | Core & Collapsible Expert Options)
+        ui.grid(460).gap(16).children(|ui| {
+            // 3. Smart DNS
             card(ui, |ui| {
                 card_header(ui, t!("settings-section-dns").to_string(), None, |_| {});
                 if let Some(d) = &mut app.settings_draft {
@@ -259,7 +282,7 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                 });
             });
 
-            // sing-box Core, Datasets & Collapsible Expert Options
+            // 4. sing-box Core & Collapsible Expert Options
             card(ui, |ui| {
                 card_header(ui, t!("settings-section-core").to_string(), None, |_| {});
                 let checking_core = app.is_busy("check-core");
@@ -281,37 +304,13 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                         }
                     });
                     if let Some(ver) = &sb_ver {
-                        ui.text(ver).text_sm().text_color(theme::SUCCESS);
+                        ui.text(ver).text_sm().text_color(pal.success);
                     }
                     setting_row(ui, t!("settings-proxy-port").to_string(), None, |ui| {
                         ui.number_input(&mut d.proxy_port, 1024..=65535);
                     });
                 }
 
-                let mut auto_ds = snap.persisted.settings.auto_update_datasets;
-                setting_row(ui, t!("settings-auto-datasets").to_string(), None, |ui| {
-                    if ui.switch(&mut auto_ds, "").changed() {
-                        app.update_settings(|s| s.auto_update_datasets = auto_ds);
-                    }
-                });
-
-                let mut cadence = snap.persisted.settings.subscription_refresh;
-                let cadence_opts = [
-                    (RefreshInterval::Minutes30, t!("interval-30m").to_string()),
-                    (RefreshInterval::Hours1, t!("interval-1h").to_string()),
-                    (RefreshInterval::Hours3, t!("interval-3h").to_string()),
-                    (RefreshInterval::Hours6, t!("interval-6h").to_string()),
-                    (RefreshInterval::Hours12, t!("interval-12h").to_string()),
-                    (RefreshInterval::Hours24, t!("interval-24h").to_string()),
-                    (RefreshInterval::Off, t!("interval-off").to_string()),
-                ];
-                setting_row(ui, t!("settings-sub-interval").to_string(), None, |ui| {
-                    if ui.select(&mut cadence, &cadence_opts).changed() {
-                        app.update_settings(|s| s.subscription_refresh = cadence);
-                    }
-                });
-
-                // Niche expert fields tucked neatly inside a collapsible section
                 ui.collapsible(t!("settings-expert-toggle")).children(|ui| {
                     if let Some(d) = &mut app.settings_draft {
                         ui.column().w_fill().gap(10).pt(8).children(|ui| {
@@ -337,108 +336,116 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                     }
                 });
             });
-        }
-
-        // 4. Encrypted Backup & Restore (available in BOTH Simple & Advanced!)
-        card(ui, |ui| {
-            card_header(
-                ui,
-                t!("settings-section-backup").to_string(),
-                Some(t!("settings-backup-desc").to_string()),
-                |_| {},
-            );
-            ui.row().gap(10).items_center().children(|ui| {
-                if ui
-                    .button(t!("settings-backup-export"))
-                    .icon(IconName::Download)
-                    .outline()
-                    .loading(app.is_busy("backup-export"))
-                    .clicked()
-                {
-                    let dialog = FileDialog::save_file()
-                        .file_name("loneshield-backup.lsbackup")
-                        .filter("LoneShield Backup", &[BACKUP_EXT]);
-                    ui.show_file_dialog("backup-export-file", dialog);
-                }
-                if ui
-                    .button(t!("settings-backup-restore"))
-                    .icon(IconName::Upload)
-                    .outline()
-                    .loading(app.is_busy("backup-restore"))
-                    .clicked()
-                {
-                    let dialog = FileDialog::open_file()
-                        .filter("LoneShield Backup", &[BACKUP_EXT]);
-                    ui.show_file_dialog("backup-restore-file", dialog);
-                }
-            });
         });
 
-        // 5. Updates & About (ALWAYS renders update result in BOTH Simple and Advanced modes!)
-        card(ui, |ui| {
-            card_header(
-                ui,
-                t!("settings-section-updates").to_string(),
-                Some(t!("settings-version-label", version = env!("CARGO_PKG_VERSION")).to_string()),
-                |ui| {
+        // Row 3: Two-Column Bento (Encrypted Backup & Restore | Updates & About)
+        ui.grid(460).gap(16).children(|ui| {
+            // 5. Encrypted Backup & Restore
+            card(ui, |ui| {
+                card_header(
+                    ui,
+                    t!("settings-section-backup").to_string(),
+                    Some(t!("settings-backup-desc").to_string()),
+                    |_| {},
+                );
+                ui.row().gap(10).items_center().children(|ui| {
                     if ui
-                        .button(t!("settings-check-updates"))
-                        .icon(IconName::Refresh)
-                        .outline()
+                        .button(t!("settings-backup-export"))
+                        .icon(IconName::Download)
+                        .primary()
                         .small()
-                        .loading(app.is_busy("check-update"))
+                        .loading(app.is_busy("backup-export"))
                         .clicked()
                     {
-                        app.trigger_check_update(false);
+                        let dialog = FileDialog::save_file()
+                            .file_name("loneshield-backup.lsbackup")
+                            .filter("LoneShield Backup", &[BACKUP_EXT]);
+                        ui.show_file_dialog("backup-export-file", dialog);
                     }
-                },
-            );
-
-            let mut auto_upd = snap.persisted.settings.auto_update;
-            setting_row(ui, t!("settings-auto-update").to_string(), None, |ui| {
-                if ui.switch(&mut auto_upd, "").changed() {
-                    app.update_settings(|s| s.auto_update = auto_upd);
-                }
+                    if ui
+                        .button(t!("settings-backup-restore"))
+                        .icon(IconName::Upload)
+                        .outline()
+                        .small()
+                        .loading(app.is_busy("backup-restore"))
+                        .clicked()
+                    {
+                        let dialog = FileDialog::open_file()
+                            .filter("LoneShield Backup", &[BACKUP_EXT]);
+                        ui.show_file_dialog("backup-restore-file", dialog);
+                    }
+                });
             });
 
-            if let Some(info) = app.update_info.clone() {
-                if info.update_available {
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(12)
-                        .children(|ui| {
-                            pill(
-                                ui,
-                                t!("settings-update-available", version = info.latest.as_str())
-                                    .to_string(),
-                                theme::SUCCESS,
-                            );
-                            if info.installer_url.is_some()
-                                && ui
-                                    .button(t!("action-update-now"))
-                                    .primary()
-                                    .small()
-                                    .clicked()
-                            {
-                                app.trigger_install_update(info);
-                            }
-                        });
-                } else {
-                    ui.text(t!("settings-up-to-date"))
-                        .text_sm()
-                        .text_color(theme::SUCCESS);
-                }
-            }
+            // 6. Updates & About
+            card(ui, |ui| {
+                card_header(
+                    ui,
+                    t!("settings-section-updates").to_string(),
+                    Some(
+                        t!("settings-version-label", version = env!("CARGO_PKG_VERSION"))
+                            .to_string(),
+                    ),
+                    |ui| {
+                        if ui
+                            .button(t!("settings-check-updates"))
+                            .icon(IconName::Refresh)
+                            .outline()
+                            .small()
+                            .loading(app.is_busy("check-update"))
+                            .clicked()
+                        {
+                            app.trigger_check_update(false);
+                        }
+                    },
+                );
 
-            if snap.elevated {
-                ui.text(t!("settings-elevation-ok")).text_sm().muted();
-            } else {
-                ui.text(t!("settings-elevation-warn"))
-                    .text_sm()
-                    .text_color(theme::WARNING);
-            }
+                let mut auto_upd = snap.persisted.settings.auto_update;
+                setting_row(ui, t!("settings-auto-update").to_string(), None, |ui| {
+                    if ui.switch(&mut auto_upd, "").changed() {
+                        app.update_settings(|s| s.auto_update = auto_upd);
+                    }
+                });
+
+                if let Some(info) = app.update_info.clone() {
+                    if info.update_available {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(12)
+                            .children(|ui| {
+                                pill(
+                                    ui,
+                                    t!("settings-update-available", version = info.latest.as_str())
+                                        .to_string(),
+                                    pal.success,
+                                );
+                                if info.installer_url.is_some()
+                                    && ui
+                                        .button(t!("action-update-now"))
+                                        .primary()
+                                        .small()
+                                        .clicked()
+                                {
+                                    app.trigger_install_update(info);
+                                }
+                            });
+                    } else {
+                        ui.text(t!("settings-up-to-date"))
+                            .text_sm()
+                            .text_color(pal.success);
+                    }
+                }
+
+                if snap.elevated {
+                    ui.text(t!("settings-elevation-ok")).text_sm().muted();
+                } else {
+                    ui.text(t!("settings-elevation-warn"))
+                        .text_sm()
+                        .text_color(pal.warning);
+                }
+            });
         });
     });
 
@@ -454,15 +461,15 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                 ui.field(t!("settings-backup-pw-confirm")).children(|ui| {
                     ui.text_input(&mut app.backup_pw_confirm).password().w_fill();
                 });
-                let mismatch = !app.backup_pw_confirm.is_empty()
-                    && app.backup_pw != app.backup_pw_confirm;
+                let mismatch =
+                    !app.backup_pw_confirm.is_empty() && app.backup_pw != app.backup_pw_confirm;
                 if mismatch {
                     ui.text(t!("settings-backup-pw-mismatch"))
                         .text_sm()
-                        .text_color(theme::DANGER);
+                        .text_color(pal.danger);
                 }
-                let valid = app.backup_pw.chars().count() >= 6
-                    && app.backup_pw == app.backup_pw_confirm;
+                let valid =
+                    app.backup_pw.chars().count() >= 6 && app.backup_pw == app.backup_pw_confirm;
                 ui.row().w_fill().justify_end().gap(8).children(|ui| {
                     if ui.button(t!("action-cancel")).outline().clicked() {
                         app.backup_pw.clear();
@@ -547,9 +554,5 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
             });
             ui.toast(t!("action-save"));
         }
-    }
-
-    if toggle_lang {
-        app.toggle_language(ui);
     }
 }

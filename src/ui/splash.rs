@@ -1,4 +1,4 @@
-//! Branded LoneShield startup and update splash view.
+//! Branded LoneShield v2.0 startup and update splash view.
 
 use crate::ui::theme;
 use crate::win::updater::{DownloadProgress, UpdateInfo};
@@ -31,6 +31,7 @@ pub fn render_splash(
     brand_mark: Option<&Bitmap>,
 ) -> SplashAction {
     let mut action = SplashAction::None;
+    let pal = theme::palette();
 
     if let SplashState::Checking { started } = state {
         if started.elapsed() >= Duration::from_secs(5) {
@@ -49,22 +50,20 @@ pub fn render_splash(
         .children(|ui| {
             ui.column()
                 .w(420)
-                .p(28)
+                .p(30)
                 .gap(16)
-                .bg(theme::SURFACE)
-                .border(1, theme::BORDER_STRONG)
+                .bg(pal.surface)
+                .border(1, pal.border_strong)
                 .rounded_lg()
                 .items_center()
                 .children(|ui| {
                     if let Some(bmp) = brand_mark {
-                        ui.row().rounded_lg().overflow_hidden().children(|ui| {
-                            ui.image(bmp).w(72).h(72);
-                        });
+                        ui.image(bmp).w(72).h(72);
                     }
                     ui.title("LoneShield").font_bold();
                     ui.text(t!("app-tagline"))
                         .text_sm()
-                        .text_color(theme::PRIMARY_HOVER);
+                        .text_color(pal.primary_hover);
 
                     match state {
                         SplashState::Checking { .. } => {

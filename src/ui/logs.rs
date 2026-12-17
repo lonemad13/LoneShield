@@ -1,8 +1,8 @@
-//! Virtualized Connection & System Logs viewer using CPUI `ui.list`.
+//! Virtualized Connection & System Logs viewer inside the Tools Hub.
 
 use crate::service::logbook::LogKind;
 use crate::service::AppSnapshot;
-use crate::ui::components::{card, page_container, page_header, pill};
+use crate::ui::components::{card, page_banner, page_container, pill};
 use crate::ui::locale::format_duration_ms;
 use crate::ui::{theme, LoneShieldApp};
 use cpui::{t, IconName, Ui};
@@ -24,8 +24,8 @@ pub enum LogRouteFilter {
     Proxy,
 }
 
-pub fn render_logs(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
-    let mut toggle_lang = false;
+pub fn render_logs(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSnapshot) {
+    let pal = theme::palette();
 
     let kind_opt = match app.log_kind {
         LogFilterKind::Connections => Some(LogKind::Connection),
@@ -41,12 +41,10 @@ pub fn render_logs(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot)
     let entries = app.ctrl.logs(kind_opt, route_opt);
 
     page_container(ui, |ui| {
-        page_header(
+        page_banner(
             ui,
             t!("logs-title").to_string(),
             t!("logs-subtitle").to_string(),
-            snap.persisted.settings.language,
-            &mut toggle_lang,
             |ui| {
                 if ui
                     .button(t!("action-clear"))
@@ -86,7 +84,6 @@ pub fn render_logs(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot)
             if entries.is_empty() {
                 ui.empty(t!("logs-empty"));
             } else {
-                // Header strip
                 ui.row()
                     .w_fill()
                     .px(8)
@@ -96,77 +93,75 @@ pub fn render_logs(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot)
                         ui.text(t!("logs-col-time")).text_sm().muted().w(72);
                         ui.text(t!("logs-col-route")).text_sm().muted().w(84);
                         ui.text(t!("logs-col-process")).text_sm().muted().w(120);
-                        ui.text(t!("logs-col-target"))
-                            .text_sm()
-                            .muted()
-                            .w_fill();
+                        ui.text(t!("logs-col-target")).text_sm().muted().w_fill();
                         ui.text(t!("logs-col-duration")).text_sm().muted().w(76);
                     });
                 ui.separator();
 
-                ui.column().w_fill().h(460).children(|ui| {
+                ui.column().w_fill().h(420).children(|ui| {
                     ui.list(entries.len())
                         .row_height(30)
                         .fill()
                         .show(|ui, idx| {
-                        let e = &entries[idx];
-                        let time_str = chrono::DateTime::from_timestamp_millis(e.timestamp_ms as i64)
-                            .map(|dt| dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string())
-                            .unwrap_or_else(|| "--:--:--".into());
-                        let route_color = match e.route.as_str() {
-                            "DIRECT" => theme::ROUTE_DIRECT,
-                            "PROXY" => theme::ROUTE_PROXY,
-                            _ if e.level == "error" => theme::DANGER,
-                            _ => theme::TEXT_FAINT,
-                        };
-                        let badge_text = if !e.route.is_empty() {
-                            e.route.clone()
-                        } else if e.kind == LogKind::Core {
-                            "CORE".to_string()
-                        } else {
-                            e.level.to_ascii_uppercase()
-                        };
-                        let target_or_msg = if !e.target.is_empty() {
-                            if e.protocol.is_empty() {
-                                e.target.clone()
+                            let e = &entries[idx];
+                            let time_str =
+                                chrono::DateTime::from_timestamp_millis(e.timestamp_ms as i64)
+                                    .map(|dt| {
+                                        dt.with_timezone(&chrono::Local)
+                                            .format("%H:%M:%S")
+                                            .to_string()
+                                    })
+                                    .unwrap_or_else(|| "--:--:--".into());
+                            let route_color = match e.route.as_str() {
+                                "DIRECT" => pal.route_direct,
+                                "PROXY" => pal.route_proxy,
+                                _ if e.level == "error" => pal.danger,
+                                _ => pal.text_faint,
+                            };
+                            let badge_text = if !e.route.is_empty() {
+                                e.route.clone()
+                            } else if e.kind == LogKind::Core {
+                                "CORE".to_string()
                             } else {
-                                format!("{} [{}]", e.target, e.protocol)
-                            }
-                        } else {
-                            e.message.clone()
-                        };
-                        let dur = match e.kind {
-                            LogKind::Connection => match e.duration_ms {
-                                Some(ms) => format_duration_ms(ms),
-                                None => t!("logs-open").to_string(),
-                            },
-                            _ => "—".to_string(),
-                        };
+                                e.level.to_ascii_uppercase()
+                            };
+                            let target_or_msg = if !e.target.is_empty() {
+                                if e.protocol.is_empty() {
+                                    e.target.clone()
+                                } else {
+                                    format!("{} [{}]", e.target, e.protocol)
+                                }
+                            } else {
+                                e.message.clone()
+                            };
+                            let dur = match e.kind {
+                                LogKind::Connection => match e.duration_ms {
+                                    Some(ms) => format_duration_ms(ms),
+                                    None => t!("logs-open").to_string(),
+                                },
+                                _ => "—".to_string(),
+                            };
 
-                        ui.row()
-                            .w_fill()
-                            .px(8)
-                            .items_center()
-                            .gap(10)
-                            .children(|ui| {
-                                ui.text(&time_str).text_sm().mono().muted().w(72);
-                                ui.row().w(84).children(|ui| {
-                                    pill(ui, badge_text, route_color);
+                            ui.row()
+                                .w_fill()
+                                .px(8)
+                                .items_center()
+                                .gap(10)
+                                .children(|ui| {
+                                    ui.text(&time_str).text_sm().mono().muted().w(72);
+                                    ui.row().w(84).children(|ui| {
+                                        pill(ui, badge_text, route_color);
+                                    });
+                                    ui.text(if e.process.is_empty() { "—" } else { &e.process })
+                                        .text_sm()
+                                        .mono()
+                                        .w(120);
+                                    ui.text(&target_or_msg).text_sm().mono().w_fill();
+                                    ui.text(&dur).text_sm().muted().tabular_nums(true).w(76);
                                 });
-                                ui.text(if e.process.is_empty() { "—" } else { &e.process })
-                                    .text_sm()
-                                    .mono()
-                                    .w(120);
-                                ui.text(&target_or_msg).text_sm().mono().w_fill();
-                                ui.text(&dur).text_sm().muted().tabular_nums(true).w(76);
-                            });
-                    });
+                        });
                 });
             }
         });
     });
-
-    if toggle_lang {
-        app.toggle_language(ui);
-    }
 }

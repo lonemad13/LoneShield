@@ -1,41 +1,100 @@
-//! LoneShield Obsidian-Violet Design System for CPUI 0.3.0.
-//! Distinct surface hierarchy, high-contrast semantic/route colors, and embedded Vazirmatn font.
+//! LoneShield v2.0 Dual-Mode Cosmic Violet Design System for CPUI 0.3.0.
+//! Preserves LoneShield's signature Electric Violet + Sky Cyan + Emerald identity
+//! across both "Cosmic Obsidian" (Dark) and "Pearl Violet" (Light) themes.
 
 use cpui::{Color, FontSet, FontSpec, Gradient, Theme};
+use std::sync::atomic::{AtomicBool, Ordering};
 
-// Core surfaces (clear separation between window bg, sidebar, cards, and chips)
-pub const BG: Color = Color::hex(0x07040F);
-pub const SIDEBAR: Color = Color::hex(0x0D071E);
-pub const SURFACE: Color = Color::hex(0x140C2B);
-pub const SURFACE_ELEVATED: Color = Color::hex(0x1E1340);
+static IS_DARK: AtomicBool = AtomicBool::new(true);
 
-// Borders
-pub const BORDER: Color = Color::hex(0x2B1D57);
-pub const BORDER_STRONG: Color = Color::hex(0x432D82);
+pub fn set_dark_flag(dark: bool) {
+    IS_DARK.store(dark, Ordering::Relaxed);
+}
 
-// Brand accents (Electric Violet)
-pub const PRIMARY: Color = Color::hex(0x8E01FB);
-pub const PRIMARY_HOVER: Color = Color::hex(0xA43BFF);
-pub const PRIMARY_ACTIVE: Color = Color::hex(0x6D00C7);
+pub fn is_dark() -> bool {
+    IS_DARK.load(Ordering::Relaxed)
+}
 
-// Typography hierarchy
-pub const TEXT: Color = Color::hex(0xF5F2FC);
-pub const TEXT_SECONDARY: Color = Color::hex(0xB8B1CF);
-pub const TEXT_FAINT: Color = Color::hex(0x7C7399);
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub bg: Color,
+    pub topbar: Color,
+    pub surface: Color,
+    pub surface_elevated: Color,
+    pub border: Color,
+    pub border_strong: Color,
+    pub primary: Color,
+    pub primary_hover: Color,
+    pub primary_active: Color,
+    pub primary_fg: Color,
+    pub text: Color,
+    pub text_secondary: Color,
+    pub text_faint: Color,
+    pub success: Color,
+    pub warning: Color,
+    pub danger: Color,
+    pub danger_hover: Color,
+    pub danger_active: Color,
+    pub route_direct: Color,
+    pub route_proxy: Color,
+    pub route_block: Color,
+}
 
-// Semantic statuses (distinct hover/active shades)
-pub const SUCCESS: Color = Color::hex(0x34D399);
-pub const WARNING: Color = Color::hex(0xFBBF24);
-pub const DANGER: Color = Color::hex(0xF43F5E);
-pub const DANGER_HOVER: Color = Color::hex(0xFB7185);
-pub const DANGER_ACTIVE: Color = Color::hex(0xE11D48);
+pub const DARK: Palette = Palette {
+    bg: Color::hex(0x080512),
+    topbar: Color::hex(0x0E0820),
+    surface: Color::hex(0x130C29),
+    surface_elevated: Color::hex(0x1D143D),
+    border: Color::hex(0x2B1E57),
+    border_strong: Color::hex(0x4C3499),
+    primary: Color::hex(0x8E01FB),
+    primary_hover: Color::hex(0xA855F7),
+    primary_active: Color::hex(0x6D00C7),
+    primary_fg: Color::hex(0xFAF8FF),
+    text: Color::hex(0xF6F3FF),
+    text_secondary: Color::hex(0xB9B0D6),
+    text_faint: Color::hex(0x7B719E),
+    success: Color::hex(0x34D399),
+    warning: Color::hex(0xFBBF24),
+    danger: Color::hex(0xF43F5E),
+    danger_hover: Color::hex(0xFB7185),
+    danger_active: Color::hex(0xE11D48),
+    route_direct: Color::hex(0x38BDF8),
+    route_proxy: Color::hex(0xA855F7),
+    route_block: Color::hex(0xF43F5E),
+};
 
-// Color-blind-friendly route colors (Sky Blue for Direct, Electric Violet for Proxy, Rose for Block)
-pub const ROUTE_DIRECT: Color = Color::hex(0x38BDF8);
-pub const ROUTE_PROXY: Color = Color::hex(0xA855F7);
-pub const ROUTE_BLOCK: Color = Color::hex(0xF43F5E);
+pub const LIGHT: Palette = Palette {
+    bg: Color::hex(0xF5F3FA),
+    topbar: Color::hex(0xFFFFFF),
+    surface: Color::hex(0xFFFFFF),
+    surface_elevated: Color::hex(0xEFEAF9),
+    border: Color::hex(0xE2DAF5),
+    border_strong: Color::hex(0xC5B3EE),
+    primary: Color::hex(0x7C1CFA),
+    primary_hover: Color::hex(0x9333EA),
+    primary_active: Color::hex(0x640ED4),
+    primary_fg: Color::hex(0xFFFFFF),
+    text: Color::hex(0x18102E),
+    text_secondary: Color::hex(0x574D75),
+    text_faint: Color::hex(0x887EA8),
+    success: Color::hex(0x059669),
+    warning: Color::hex(0xD97706),
+    danger: Color::hex(0xE11D48),
+    danger_hover: Color::hex(0xF43F5E),
+    danger_active: Color::hex(0xBE123C),
+    route_direct: Color::hex(0x0284C7),
+    route_proxy: Color::hex(0x7C1CFA),
+    route_block: Color::hex(0xE11D48),
+};
 
-pub const SIDEBAR_WIDTH: f32 = 212.0;
+pub fn palette() -> Palette {
+    if is_dark() {
+        DARK
+    } else {
+        LIGHT
+    }
+}
 
 /// Embedded open-source Vazirmatn variable TTF (crisp Persian + Latin weights 100..900).
 pub const VAZIRMATN_BYTES: &[u8] = include_bytes!("../../assets/fonts/Vazirmatn-Variable.ttf");
@@ -49,62 +108,79 @@ pub fn font_set() -> FontSet {
     fonts
 }
 
-pub fn build_theme() -> Theme {
+pub fn build_theme(dark: bool) -> Theme {
+    let p = if dark { DARK } else { LIGHT };
+    let base = if dark { Theme::dark() } else { Theme::light() };
     Theme {
-        background: BG,
-        foreground: TEXT,
-        surface: SURFACE,
-        muted: SURFACE_ELEVATED,
-        muted_foreground: TEXT_SECONDARY,
-        border: BORDER,
-        border_strong: BORDER_STRONG,
-        accent: PRIMARY,
-        accent_hover: PRIMARY_HOVER,
-        accent_active: PRIMARY_ACTIVE,
-        accent_foreground: TEXT,
-        secondary: SURFACE_ELEVATED,
-        secondary_foreground: TEXT,
-        danger: DANGER,
-        danger_hover: DANGER_HOVER,
-        danger_active: DANGER_ACTIVE,
-        danger_foreground: TEXT,
-        success: SUCCESS,
-        success_foreground: BG,
-        warning: WARNING,
-        warning_foreground: BG,
-        ring: PRIMARY_HOVER,
-        shadow: Color::hex(0x000000).alpha(0.32),
-        scrim: Color::hex(0x04020A).alpha(0.72),
-        tooltip: SURFACE_ELEVATED,
-        tooltip_foreground: TEXT,
-        selection: PRIMARY.alpha(0.35),
+        background: p.bg,
+        foreground: p.text,
+        surface: p.surface,
+        muted: p.surface_elevated,
+        muted_foreground: p.text_secondary,
+        border: p.border,
+        border_strong: p.border_strong,
+        accent: p.primary,
+        accent_hover: p.primary_hover,
+        accent_active: p.primary_active,
+        accent_foreground: p.primary_fg,
+        secondary: p.surface_elevated,
+        secondary_foreground: p.text,
+        danger: p.danger,
+        danger_hover: p.danger_hover,
+        danger_active: p.danger_active,
+        danger_foreground: Color::hex(0xFFFFFF),
+        success: p.success,
+        success_foreground: if dark { p.bg } else { Color::hex(0xFFFFFF) },
+        warning: p.warning,
+        warning_foreground: if dark { p.bg } else { Color::hex(0xFFFFFF) },
+        ring: p.primary_hover,
+        shadow: if dark {
+            Color::hex(0x000000).alpha(0.36)
+        } else {
+            Color::hex(0x2E1065).alpha(0.10)
+        },
+        scrim: if dark {
+            Color::hex(0x04020A).alpha(0.74)
+        } else {
+            Color::hex(0x160C30).alpha(0.42)
+        },
+        tooltip: p.surface_elevated,
+        tooltip_foreground: p.text,
+        selection: p.primary.alpha(0.30),
         font_size: 14.0,
         font_size_sm: 12.0,
         font_size_heading: 18.0,
         font_size_title: 24.0,
-        radius_sm: 6.0,
-        radius: 8.0,
-        radius_lg: 12.0,
+        radius_sm: 8.0,
+        radius: 10.0,
+        radius_lg: 16.0,
         spacing: 8.0,
-        motion: 0.12,
-        ..Theme::dark()
+        motion: 0.14,
+        ..base
     }
 }
 
 pub fn hero_gradient(connected: bool) -> Gradient {
-    if connected {
-        Gradient::linear(135.0, Color::hex(0x102826), SURFACE).via(Color::hex(0x130D2E))
+    if is_dark() {
+        if connected {
+            Gradient::linear(145.0, Color::hex(0x0C2A27), DARK.surface).via(Color::hex(0x130E2F))
+        } else {
+            Gradient::linear(145.0, Color::hex(0x261156), DARK.surface).via(Color::hex(0x170D36))
+        }
+    } else if connected {
+        Gradient::linear(145.0, Color::hex(0xE6FBF3), LIGHT.surface).via(Color::hex(0xF5F3FF))
     } else {
-        Gradient::linear(135.0, Color::hex(0x211048), SURFACE).via(Color::hex(0x160C30))
+        Gradient::linear(145.0, Color::hex(0xF0E6FF), LIGHT.surface).via(Color::hex(0xF8F5FF))
     }
 }
 
 pub fn latency_color(ms: u64) -> Color {
+    let p = palette();
     if ms < 160 {
-        SUCCESS
+        p.success
     } else if ms < 400 {
-        WARNING
+        p.warning
     } else {
-        DANGER
+        p.danger
     }
 }
