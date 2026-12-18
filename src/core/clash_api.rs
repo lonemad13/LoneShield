@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 const MAX_TRACKED_APPS: usize = 120;
 const MAX_HOSTS_PER_APP: usize = 80;
-pub const DELAY_TEST_URL: &str = "http://www.gstatic.com/generate_204";
+pub const DELAY_TEST_URL: &str = crate::state::DEFAULT_PING_URL;
 
 #[derive(Clone, Debug, Default)]
 pub struct HostStats {
@@ -173,8 +173,14 @@ impl ClashMonitor {
             // Active Applications or Connection Logs.
             if c.metadata.inbound_name.eq_ignore_ascii_case("probe-in")
                 || (process == "loneshield.exe"
-                    && host == "www.gstatic.com"
-                    && c.metadata.destination_port == "80")
+                    && c.metadata.destination_port == "80"
+                    && matches!(
+                        host.as_str(),
+                        "cp.cloudflare.com"
+                            | "www.gstatic.com"
+                            | "www.google.com"
+                            | "connectivitycheck.gstatic.com"
+                    ))
             {
                 continue;
             }
@@ -403,7 +409,17 @@ fn extract_host(meta: &ClashMeta) -> String {
 }
 
 /// Standalone non-blocking Clash delay probe with proper 7-second HTTP timeout (> 5s probe timeout).
-pub async fn probe_proxy_delay(port: u16, secret: &str, outbound_tag: &str) -> Result<u64, String> {
+pub async fn probe_proxy_delay(
+    port: u16,
+    secret: &str,
+    outbound_tag: &str,
+    target_url: &str,
+) -> Result<u64, String> {
+    let url = if target_url.trim().is_empty() {
+        DELAY_TEST_URL
+    } else {
+        target_url.trim()
+    };
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(7))
@@ -413,7 +429,7 @@ pub async fn probe_proxy_delay(port: u16, secret: &str, outbound_tag: &str) -> R
         .get(format!(
             "http://127.0.0.1:{port}/proxies/{outbound_tag}/delay"
         ))
-        .query(&[("url", DELAY_TEST_URL), ("timeout", "5000")])
+        .query(&[("url", url), ("timeout", "5000")])
         .bearer_auth(secret)
         .send()
         .await

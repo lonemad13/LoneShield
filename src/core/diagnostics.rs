@@ -397,6 +397,7 @@ async fn check_active_server(
         &direct_dns,
         settings.tls_fragment_default,
         physical_iface.as_deref(),
+        &settings.ping_test_url,
     )
     .await
     {

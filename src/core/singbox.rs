@@ -301,10 +301,10 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         inbounds.push(Value::Object(lan_in));
     }
 
-    // Optional loopback-only authenticated mixed inbound for accurate keep-alive 1-RTT latency checks.
+    // Optional loopback-only authenticated SOCKS5 inbound for true keep-alive 1-RTT latency checks.
     if let Some(p_port) = input.probe_port {
         inbounds.push(json!({
-            "type": "mixed",
+            "type": "socks",
             "tag": INBOUND_PROBE,
             "listen": "127.0.0.1",
             "listen_port": p_port,
@@ -368,11 +368,16 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
                 )?;
                 member_tags.push(tag);
             }
+            let test_url = if settings.ping_test_url.trim().is_empty() {
+                crate::state::DEFAULT_PING_URL
+            } else {
+                settings.ping_test_url.trim()
+            };
             outbounds.push(json!({
                 "type": "urltest",
                 "tag": OUTBOUND_PROXY,
                 "outbounds": member_tags,
-                "url": "http://www.gstatic.com/generate_204",
+                "url": test_url,
                 "interval": "3m",
                 "tolerance": 50,
                 "interrupt_exist_connections": false
@@ -833,7 +838,7 @@ pub fn compile_batch_probe_config(
         },
         "inbounds": [
             {
-                "type": "mixed",
+                "type": "socks",
                 "tag": INBOUND_PROBE,
                 "listen": "127.0.0.1",
                 "listen_port": mixed_port,

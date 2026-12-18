@@ -10,7 +10,7 @@ pub mod singbox;
 
 use crate::core::clash_api::{probe_proxy_delay, AppStats, ClashMonitor};
 use crate::core::datasets::DatasetManager;
-use crate::core::probe::{build_probe_http_client, measure_live_http_204_rtt, pick_two_free_ports};
+use crate::core::probe::{measure_socks5_http_rtt, pick_two_free_ports};
 use crate::core::singbox::{
     compile_tunnel_config, validate_node_for_singbox, CompileInput, MAX_URLTEST_NODES,
     OUTBOUND_PROXY, PROBE_AUTH_USER, TUN_ADAPTER_NAME,
@@ -148,6 +148,7 @@ pub fn compute_config_fingerprint(settings: &AppSettings, rules: &[RoutingRule])
         "block_ipv6_leaks": settings.block_ipv6_leaks,
         "tls_fragment_default": settings.tls_fragment_default,
         "auto_select_fastest": settings.auto_select_fastest,
+        "ping_test_url": settings.ping_test_url.trim(),
         "games": settings.games,
         "lan_share": settings.lan_share,
         "lan_port": settings.lan_port,
@@ -940,16 +941,15 @@ impl CoreSupervisor {
         });
 
         // Spawn decoupled periodic relay latency probe (generation-guarded + biased cancellation)
-        // Uses a persistent keep-alive HTTP/1.1 client over the authenticated loopback probe inbound
-        // so live Home/Topbar latency matches true 1-RTT proxy latency (and falls back to Clash API).
+        // Uses a raw RFC 1928/1929 SOCKS5 keep-alive 1-RTT HTTP 204 probe over the authenticated
+        // loopback probe inbound so live Home/Topbar latency matches v2rayN/V2Box Real Delay
+        // (and falls back to Clash API if needed).
         {
             let sup_probe = Arc::clone(self);
             let notify_probe = Arc::clone(&on_notify);
+            let ping_url = settings.ping_test_url.clone();
             let mut stop_probe = stop_rx;
             tokio::spawn(async move {
-                let probe_client =
-                    build_probe_http_client(probe_port, Some((PROBE_AUTH_USER, &clash_secret)))
-                        .ok();
                 let mut ticker = tokio::time::interval(Duration::from_secs(15));
                 loop {
                     tokio::select! {
@@ -963,12 +963,22 @@ impl CoreSupervisor {
                                 biased;
                                 _ = stop_probe.changed() => break,
                                 res = async {
-                                    if let Some(client) = &probe_client {
-                                        if let Ok(ms) = measure_live_http_204_rtt(client).await {
-                                            return Ok(ms);
-                                        }
+                                    if let Ok(ms) = measure_socks5_http_rtt(
+                                        probe_port,
+                                        Some((PROBE_AUTH_USER, &clash_secret)),
+                                        &ping_url,
+                                    )
+                                    .await
+                                    {
+                                        return Ok(ms);
                                     }
-                                    probe_proxy_delay(clash_port, &clash_secret, OUTBOUND_PROXY).await
+                                    probe_proxy_delay(
+                                        clash_port,
+                                        &clash_secret,
+                                        OUTBOUND_PROXY,
+                                        &ping_url,
+                                    )
+                                    .await
                                 } => res,
                             };
                             if sup_probe.generation.load(Ordering::SeqCst) != my_gen {

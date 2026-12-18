@@ -356,6 +356,7 @@ impl LoneShieldApp {
                     d.lan_user = updated.lan_user;
                     d.lan_password = updated.lan_password;
                     d.global_hotkey_enabled = updated.global_hotkey_enabled;
+                    d.ping_mode = updated.ping_mode;
                 }
                 self.tray_signature.clear();
             }
@@ -2012,12 +2013,12 @@ pub fn render_screenshots(
 }
 
 #[cfg(test)]
+pub(crate) static UI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use cpui_test::{Harness, Role, Setup};
-    use std::sync::Mutex;
-
-    static UI_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     fn make_test_app(dir: &std::path::Path) -> LoneShieldApp {
         locale::install_translations(Language::En);

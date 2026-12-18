@@ -6,7 +6,7 @@ use crate::core::ConnectionState;
 use crate::parser::uri::encode_uri;
 use crate::parser::{looks_like_subscription_url, parse_import_text};
 use crate::service::AppSnapshot;
-use crate::state::ServerNode;
+use crate::state::{PingMode, ServerNode};
 use crate::ui::components::{
     card, card_fill, card_header, inset, page_banner, pill, pill_with_tooltip, qr_code_canvas,
     rtl_dialog_actions, rtl_field, signal_bars, static_page,
@@ -166,6 +166,13 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                                     }
                                 }
                             });
+                        }
+                        let mut ping_mode = snap.persisted.settings.ping_mode;
+                        if ui.segmented(&mut ping_mode).children(|g| {
+                            g.item(PingMode::RealDelay, t!("ping-mode-http"));
+                            g.item(PingMode::Tcp, t!("ping-mode-tcp"));
+                        }) {
+                            app.update_settings(|s| s.ping_mode = ping_mode);
                         }
                         if snap.persisted.servers.len() >= 2 {
                             let mut auto_on = snap.persisted.settings.auto_select_fastest;

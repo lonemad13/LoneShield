@@ -51,6 +51,7 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
             || d.singbox_path != s.singbox_path
             || d.proxy_port != s.proxy_port
             || d.mtu != s.mtu
+            || d.ping_test_url != s.ping_test_url
             || d.geoip_url != s.geoip_url
             || d.geosite_url != s.geosite_url
             || d.log_level != s.log_level
@@ -525,6 +526,9 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                     setting_row(ui, t!("settings-log-level").to_string(), None, |ui| {
                         ui.select(&mut d.log_level, &levels);
                     });
+                    rtl_field(ui, t!("settings-ping-url"), |ui| {
+                        ui.text_input(&mut d.ping_test_url).w_fill();
+                    });
                     rtl_field(ui, t!("settings-geoip-url"), |ui| {
                         ui.text_input(&mut d.geoip_url).w_fill();
                     });
@@ -655,11 +659,13 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                 s.singbox_path = draft.singbox_path;
                 s.proxy_port = draft.proxy_port;
                 s.mtu = draft.mtu;
+                s.ping_test_url = draft.ping_test_url;
                 s.geoip_url = draft.geoip_url;
                 s.geosite_url = draft.geosite_url;
                 s.log_level = draft.log_level;
                 s.failover_threshold = draft.failover_threshold;
             });
+            app.settings_draft = None;
             ui.toast(t!("action-saved"));
         }
     }

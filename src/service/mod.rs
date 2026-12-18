@@ -7,7 +7,8 @@ pub mod logbook;
 use crate::core::datasets::{DatasetManager, DatasetMeta, DatasetStatus};
 use crate::core::diagnostics::{run_quick_diagnostics, DiagnosticsReport};
 use crate::core::probe::{
-    measure_batch_relay_delays, measure_relay_delay, measure_speed, SpeedResult,
+    measure_batch_relay_delays, measure_batch_tcp_pings, measure_relay_delay, measure_speed,
+    measure_tcp_ping, SpeedResult,
 };
 use crate::core::singbox::TUN_ADAPTER_NAME;
 use crate::core::{
@@ -20,8 +21,8 @@ use crate::parser::subscription::{
 use crate::service::logbook::{LogEntry, LogKind, Logbook};
 use crate::state::{
     backup, generate_lan_password, new_id, now_ms, AppPaths, AppSettings, DayTraffic, DpapiStore,
-    PersistedState, RoutingRule, RuleAction, RuleKind, ServerNode, Subscription, TunnelMode,
-    AUTO_DNS, FALLBACK_DIRECT_DNS,
+    PersistedState, PingMode, RoutingRule, RuleAction, RuleKind, ServerNode, Subscription,
+    TunnelMode, AUTO_DNS, DEFAULT_PING_URL, FALLBACK_DIRECT_DNS,
 };
 use crate::win::{
     autostart, firewall, is_elevated, proxy, resolve_physical_dns, resolve_physical_interface,
@@ -979,9 +980,7 @@ impl AppController {
 
     // ─── Latency & Speed Probes ─────────────────────────────────────────────
 
-    async fn resolve_probe_env(
-        &self,
-    ) -> Result<(std::path::PathBuf, String, bool, Option<String>), String> {
+    async fn resolve_probe_env(&self) -> Result<ProbeEnv, String> {
         let settings = self
             .data
             .lock()
@@ -1016,28 +1015,42 @@ impl AppController {
         .await
         .map_err(|e| e.to_string())?;
 
-        Ok((sb, dns, settings.tls_fragment_default, physical_iface))
+        Ok(ProbeEnv {
+            singbox: sb,
+            direct_dns: dns,
+            tls_fragment_default: settings.tls_fragment_default,
+            physical_iface,
+            ping_url: settings.ping_test_url,
+        })
     }
 
     pub async fn test_server_latency(&self, id: &str) -> Result<u64, String> {
-        let node = {
+        let (node, ping_mode) = {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            g.servers
+            let node = g
+                .servers
                 .iter()
                 .find(|s| s.id == id)
                 .cloned()
-                .ok_or_else(|| "Server not found".to_string())?
+                .ok_or_else(|| "Server not found".to_string())?;
+            (node, g.settings.ping_mode)
         };
-        let (sb, dns, frag, iface) = self.resolve_probe_env().await?;
-        let res = measure_relay_delay(
-            &sb,
-            &self.paths.runtime_dir,
-            &node,
-            &dns,
-            frag,
-            iface.as_deref(),
-        )
-        .await;
+        let res = match ping_mode {
+            PingMode::Tcp => measure_tcp_ping(&node).await,
+            PingMode::RealDelay => {
+                let env = self.resolve_probe_env().await?;
+                measure_relay_delay(
+                    &env.singbox,
+                    &self.paths.runtime_dir,
+                    &node,
+                    &env.direct_dns,
+                    env.tls_fragment_default,
+                    env.physical_iface.as_deref(),
+                    &env.ping_url,
+                )
+                .await
+            }
+        };
         {
             let mut map = self.latencies.lock().unwrap_or_else(|e| e.into_inner());
             map.insert(id.to_string(), res.as_ref().ok().copied());
@@ -1055,14 +1068,15 @@ impl AppController {
                 .cloned()
                 .ok_or_else(|| "Server not found".to_string())?
         };
-        let (sb, dns, frag, iface) = self.resolve_probe_env().await?;
+        let env = self.resolve_probe_env().await?;
         let res = measure_speed(
-            &sb,
+            &env.singbox,
             &self.paths.runtime_dir,
             &node,
-            &dns,
-            frag,
-            iface.as_deref(),
+            &env.direct_dns,
+            env.tls_fragment_default,
+            env.physical_iface.as_deref(),
+            &env.ping_url,
         )
         .await?;
         {
@@ -1080,45 +1094,63 @@ impl AppController {
     }
 
     pub async fn test_all_servers(self: &Arc<Self>) -> usize {
-        let nodes = {
+        let (nodes, ping_mode) = {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            g.servers.clone()
-        };
-        let Ok((sb, dns, frag, iface)) = self.resolve_probe_env().await else {
-            return 0;
+            (g.servers.clone(), g.settings.ping_mode)
         };
         let c = Arc::clone(self);
-        let results = measure_batch_relay_delays(
-            &sb,
-            &self.paths.runtime_dir,
-            &nodes,
-            &dns,
-            frag,
-            iface.as_deref(),
-            move |id, latency| {
-                c.latencies
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert(id.to_string(), latency);
-                c.wake_ui();
-            },
-        )
-        .await;
+        let results = match ping_mode {
+            PingMode::Tcp => {
+                measure_batch_tcp_pings(&nodes, move |id, latency| {
+                    c.latencies
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(id.to_string(), latency);
+                    c.wake_ui();
+                })
+                .await
+            }
+            PingMode::RealDelay => {
+                let Ok(env) = self.resolve_probe_env().await else {
+                    return 0;
+                };
+                measure_batch_relay_delays(
+                    &env.singbox,
+                    &self.paths.runtime_dir,
+                    &nodes,
+                    &env.direct_dns,
+                    env.tls_fragment_default,
+                    env.physical_iface.as_deref(),
+                    &env.ping_url,
+                    move |id, latency| {
+                        c.latencies
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(id.to_string(), latency);
+                        c.wake_ui();
+                    },
+                )
+                .await
+            }
+        };
         results.into_iter().filter(|(_, ms)| ms.is_some()).count()
     }
 
     async fn find_fastest_from(self: &Arc<Self>, nodes: Vec<ServerNode>) -> Option<(String, u64)> {
-        let Ok((sb, dns, frag, iface)) = self.resolve_probe_env().await else {
+        // Always use Real Delay (end-to-end HTTP 204 through proxy) for auto-selection & failover
+        // so we never switch to a dead/blocked relay that only completed a local TCP handshake.
+        let Ok(env) = self.resolve_probe_env().await else {
             return None;
         };
         let c = Arc::clone(self);
         let results = measure_batch_relay_delays(
-            &sb,
+            &env.singbox,
             &self.paths.runtime_dir,
             &nodes,
-            &dns,
-            frag,
-            iface.as_deref(),
+            &env.direct_dns,
+            env.tls_fragment_default,
+            env.physical_iface.as_deref(),
+            &env.ping_url,
             move |id, latency| {
                 c.latencies
                     .lock()
@@ -1543,9 +1575,23 @@ impl AppController {
     }
 }
 
+struct ProbeEnv {
+    singbox: std::path::PathBuf,
+    direct_dns: String,
+    tls_fragment_default: bool,
+    physical_iface: Option<String>,
+    ping_url: String,
+}
+
 fn clamp_settings(s: &mut AppSettings) {
     s.mtu = s.mtu.clamp(1280, 9000);
     s.proxy_port = s.proxy_port.max(1024);
     s.lan_port = s.lan_port.max(1024);
     s.failover_threshold = s.failover_threshold.clamp(1, 20);
+    let trimmed_ping = s.ping_test_url.trim();
+    if trimmed_ping.is_empty() {
+        s.ping_test_url = DEFAULT_PING_URL.to_string();
+    } else if trimmed_ping.len() != s.ping_test_url.len() {
+        s.ping_test_url = trimmed_ping.to_string();
+    }
 }

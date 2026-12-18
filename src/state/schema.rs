@@ -7,6 +7,7 @@ use std::net::IpAddr;
 pub const STATE_SCHEMA_VERSION: u32 = 1;
 pub const AUTO_DNS: &str = "auto";
 pub const FALLBACK_DIRECT_DNS: &str = "217.218.155.155";
+pub const DEFAULT_PING_URL: &str = "http://cp.cloudflare.com/generate_204";
 pub const DEFAULT_GEOIP_URL: &str =
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ir.srs";
 pub const DEFAULT_GEOSITE_URL: &str =
@@ -668,6 +669,16 @@ impl RefreshInterval {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum PingMode {
+    /// Real end-to-end HTTP 204 delay through the proxy tunnel (v2rayN Real Delay / V2Box HTTP).
+    #[default]
+    RealDelay,
+    /// Instant direct TCP handshake delay to server:port (v2rayN TCPing / V2Box TCP).
+    Tcp,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum Language {
     #[default]
     En,
@@ -758,6 +769,10 @@ pub struct AppSettings {
     pub global_hotkey_enabled: bool,
     /// Dark theme enabled by default; set false for Pearl Violet light theme.
     pub dark_mode: bool,
+    /// Latency test method (`real_delay` HTTP 204 via proxy tunnel vs `tcp` direct TCPing).
+    pub ping_mode: PingMode,
+    /// HTTP 204 target URL used for Real Delay & urltest probes (default Cloudflare generate_204).
+    pub ping_test_url: String,
 }
 
 impl AppSettings {
@@ -812,6 +827,8 @@ impl Default for AppSettings {
             lan_password: String::new(),
             global_hotkey_enabled: true,
             dark_mode: true,
+            ping_mode: PingMode::RealDelay,
+            ping_test_url: DEFAULT_PING_URL.to_string(),
         }
     }
 }

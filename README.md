@@ -30,7 +30,7 @@ Designed with a **static zero-page-scroll symmetrical Bento layout** (from `1160
 - **Modern Bento UI & Dual Dark/Light Themes:**
   - Floating top pill navigation dock (`Home`, `Servers`, `Rules`, `Tools`, `Settings`) with instant **Dark / Light** theme switcher and **EN / FA** RTL mirroring.
   - Tactile **Power Shield Orb** centerpiece with live uptime counter, 4-step startup progress, quick-toggle Bento tiles, real-time **dual-series Download/Upload sparkline**, and circular **Traffic Split Donut Ring**.
-  - **Visual Server Card Grid** with crisp custom vector country flags, single-core keep-alive 1-RTT latency probes, realistic signal bars, protocol filter chips, and 1-click Share/QR modal.
+  - **Visual Server Card Grid** with crisp custom vector country flags, dual **HTTP Real Delay** (raw SOCKS5 keep-alive 1-RTT) & **TCPing** latency modes with configurable test URL, realistic signal bars, protocol filter chips, and 1-click Share/QR modal.
 - **7 Modern Protocols & Multi-Format Importer:**
   - Share links & **Share/QR export** for `vless://` (REALITY, uTLS, Vision, WebSocket early-data, gRPC, HTTPUpgrade, TLS Fragment), `vmess://`, `trojan://`, `ss://` (SIP002 + legacy + UoT), `hysteria2://` / `hy2://`, `tuic://`, and `wireguard://` / `wg://`.
   - **Clash / Mihomo YAML**, **V2Ray / Xray JSON**, Base64 subscriptions, and drag-and-drop link import.
@@ -57,7 +57,7 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=2.1.0 installer\loneshield.nsi
+makensis /DVERSION=2.1.1 installer\loneshield.nsi
 ```
 
 ---
