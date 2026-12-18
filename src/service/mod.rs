@@ -1400,18 +1400,45 @@ impl AppController {
         Ok(first_line)
     }
 
-    pub async fn fetch_public_ip(&self) -> Result<String, String> {
+    /// Fetches the current public exit IP and optional 2-letter ISO country code
+    /// (`api.country.is` Cloudflare edge with seamless fallback to `api.ipify.org`).
+    pub async fn fetch_public_ip(&self) -> Result<(String, Option<String>), String> {
         let client = self.http_client();
+        if let Ok(resp) = client
+            .get("https://api.country.is/")
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                    if let Some(ip) = val
+                        .get("ip")
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| s.parse::<std::net::IpAddr>().is_ok())
+                    {
+                        let cc = val
+                            .get("country")
+                            .and_then(|v| v.as_str())
+                            .map(|c| c.trim().to_ascii_uppercase())
+                            .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()));
+                        return Ok((ip.to_string(), cc));
+                    }
+                }
+            }
+        }
+
         let resp = client
             .get("https://api.ipify.org")
-            .timeout(Duration::from_secs(6))
+            .timeout(Duration::from_secs(5))
             .send()
             .await
             .map_err(|e| e.to_string())?;
         let text = resp.text().await.map_err(|e| e.to_string())?;
         let trimmed = text.trim().to_string();
         if trimmed.parse::<std::net::IpAddr>().is_ok() {
-            Ok(trimmed)
+            Ok((trimmed, None))
         } else {
             Err("Invalid IP response".into())
         }

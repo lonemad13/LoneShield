@@ -68,7 +68,7 @@ pub fn page_banner(
         });
 }
 
-/// Primary architectural surface card with whisper-subtle translucent hairline border.
+/// Primary architectural surface card with whisper hairline border & subtle elevation shadow.
 pub fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
@@ -78,11 +78,12 @@ pub fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
         .bg(p.surface)
         .border(1, p.border)
         .rounded_lg()
+        .shadow_sm()
         .items_stretch()
         .children(body);
 }
 
-/// Full-height stretching architectural surface card (fills available width AND height cleanly).
+/// Full-height stretching architectural surface card with subtle elevation shadow.
 pub fn card_fill(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
@@ -92,6 +93,7 @@ pub fn card_fill(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
         .bg(p.surface)
         .border(1, p.border)
         .rounded_lg()
+        .shadow_sm()
         .items_stretch()
         .children(body);
 }
@@ -602,13 +604,14 @@ fn pill_inner(ui: &mut Ui<'_>, text: String, color: Color, tooltip: Option<Strin
     });
 }
 
-/// Interactive centerpiece **Power Shield Orb** (136×136 silky ambient aura + concentric rings + emblem).
-/// Accessible as a keyboard-operable ARIA Button (`Space` / `Enter` when interactive).
+/// Interactive centerpiece **Power Shield Orb** (124×124 silky ambient breathing aura + radar
+/// pulse rings + specular disc + emblem). Accessible via keyboard (`Space` / `Enter`).
 pub fn power_shield_orb(
     ui: &mut Ui<'_>,
     state: ConnectionState,
     can_interact: bool,
     aria_label: &str,
+    phase: f32,
 ) -> Response {
     let pal = theme::palette();
     let dark = theme::is_dark();
@@ -618,7 +621,7 @@ pub fn power_shield_orb(
         state,
         ConnectionState::Starting | ConnectionState::Stopping | ConnectionState::Reconnecting
     );
-    let orb_size = 136.0;
+    let orb_size = 124.0;
 
     let mut canvas = ui
         .canvas(orb_size, orb_size)
@@ -636,10 +639,18 @@ pub fn power_shield_orb(
         let hovered = can_interact && p.response().hovered();
         let pressed = can_interact && p.response().pressed();
         let focused = can_interact && p.response().focused();
+        let breathe = if connected || busy {
+            (phase * TAU).sin() * 0.5 + 0.5
+        } else {
+            0.35
+        };
 
-        // 1. Soft radial ambient glow
+        // 1. Soft breathing radial ambient glow
         let aura_alpha = if connected {
-            if hovered { 0.30 } else { 0.22 }
+            let base = if hovered { 0.32 } else { 0.20 };
+            base + breathe * 0.08
+        } else if busy {
+            0.20 + breathe * 0.12
         } else if hovered {
             0.26
         } else {
@@ -651,20 +662,27 @@ pub fn power_shield_orb(
             GradientShape::Radial,
             &[
                 ColorStop::new(accent.alpha(aura_alpha), 0.0),
-                ColorStop::new(accent.alpha(aura_alpha * 0.42), 0.54),
+                ColorStop::new(accent.alpha(aura_alpha * 0.42), 0.56),
                 ColorStop::new(accent.alpha(0.0), 1.0),
             ],
         );
 
-        // 2. Delicate orbital halo rings + crisp focus ring
+        // 2. Expanding radar ripple ring while connecting / subtle breathing halo when connected
+        if busy {
+            let r_exp = w * (0.31 + phase.fract() * 0.17);
+            let a_exp = (1.0 - phase.fract()) * 0.65;
+            p.circle((cx, cy), r_exp, 1.8, accent.alpha(a_exp));
+        }
+
+        // Delicate orbital halo rings + crisp focus ring
         p.circle(
             (cx, cy),
-            w * 0.44,
+            w * (0.43 + breathe * 0.015),
             if focused { 2.0 } else { 1.0 },
             accent.alpha(if focused {
                 0.85
             } else if connected {
-                0.32
+                0.24 + breathe * 0.16
             } else {
                 0.18
             }),
@@ -673,14 +691,14 @@ pub fn power_shield_orb(
             (cx, cy),
             w * 0.37,
             if hovered { 1.8 } else { 1.2 },
-            accent.alpha(if hovered { 0.65 } else { 0.36 }),
+            accent.alpha(if hovered { 0.68 } else { 0.36 }),
         );
 
         // 3. Tactile core disc with smooth diagonal gradient
         let disc_r = if pressed {
             w * 0.29
         } else if hovered {
-            w * 0.315
+            w * 0.32
         } else {
             w * 0.305
         };
@@ -703,20 +721,20 @@ pub fn power_shield_orb(
             &[ColorStop::new(top_col, 0.0), ColorStop::new(bot_col, 1.0)],
         );
 
-        // Specular rim
+        // Crisp specular highlight rim
         p.circle(
             (cx, cy),
             disc_r,
             1.4,
             if can_interact {
-                Color::hex(0xFFFFFF).alpha(if dark { 0.24 } else { 0.45 })
+                Color::hex(0xFFFFFF).alpha(if dark { 0.26 } else { 0.48 })
             } else {
                 pal.border_strong
             },
         );
 
         // 4. Center vector emblem
-        let icon_sz = 32.0;
+        let icon_sz = 30.0;
         let icon_rect = Rect::new(cx - icon_sz * 0.5, cy - icon_sz * 0.5, icon_sz, icon_sz);
         let icon_name = if connected {
             IconName::ShieldCheck
@@ -739,7 +757,8 @@ pub fn power_shield_orb(
     response
 }
 
-/// Real-time dual-series area & line throughput sparkline (Download Violet + Upload Emerald).
+/// Real-time dual-series smooth Cubic Bezier throughput sparkline (Download Violet + Upload Emerald)
+/// with glowing live endpoint dots and subtle peak scale readout.
 pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64], height: f32) {
     let pal = theme::palette();
     let down_vec = down.to_vec();
@@ -747,7 +766,8 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64], height:
 
     ui.canvas(Sizing::FILL, height).paint(move |p| {
         let (w, h) = p.size();
-        let pad_top = 10.0;
+        let pad_x = 12.0;
+        let pad_top = 14.0;
         let pad_bot = 6.0;
         let usable_h = (h - pad_top - pad_bot).max(16.0);
 
@@ -758,74 +778,118 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64], height:
         );
         for i in 1..=3 {
             let gy = pad_top + usable_h * (i as f32 / 4.0);
-            p.line((10.0, gy), (w - 10.0, gy), 1.0, pal.border);
+            p.line((pad_x, gy), (w - pad_x, gy), 1.0, pal.border);
         }
 
-        let max_val = down_vec
+        let peak_raw = down_vec
             .iter()
             .chain(up_vec.iter())
             .copied()
             .max()
-            .unwrap_or(0)
-            .max(1024);
+            .unwrap_or(0);
+        let max_val = peak_raw.max(1024);
+
+        // Subtle peak scale marker at top-left
+        if peak_raw > 0 {
+            let peak_lbl = crate::ui::locale::format_speed(peak_raw);
+            let font = Font::mono(10.0);
+            p.text(font, (pad_x, 2.0), &peak_lbl, pal.text_faint.alpha(0.75));
+        }
 
         let n = down_vec.len().max(2);
-        let step_x = (w - 20.0) / (n - 1) as f32;
+        let step_x = (w - pad_x * 2.0) / (n - 1) as f32;
+
+        let build_smooth_points = |series: &[u64]| -> Vec<(f32, f32)> {
+            series
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| {
+                    let x = pad_x + i as f32 * step_x;
+                    let frac = (v as f32 / max_val as f32).clamp(0.0, 1.0);
+                    let y = pad_top + usable_h * (1.0 - frac);
+                    (x, y)
+                })
+                .collect()
+        };
+
+        let trace_smooth = |path: &mut Path, pts: &[(f32, f32)]| {
+            for i in 1..pts.len() {
+                let prev = pts[i - 1];
+                let cur = pts[i];
+                let mid_x = (prev.0 + cur.0) * 0.5;
+                path.cubic_to(mid_x, prev.1, mid_x, cur.1, cur.0, cur.1);
+            }
+        };
 
         if down_vec.len() >= 2 {
+            let pts = build_smooth_points(&down_vec);
             let mut area = Path::default();
             let mut stroke = Path::default();
-            for (i, &v) in down_vec.iter().enumerate() {
-                let x = 10.0 + i as f32 * step_x;
-                let frac = (v as f32 / max_val as f32).clamp(0.0, 1.0);
-                let y = pad_top + usable_h * (1.0 - frac);
-                if i == 0 {
-                    area.move_to(x, h - pad_bot);
-                    area.line_to(x, y);
-                    stroke.move_to(x, y);
-                } else {
-                    area.line_to(x, y);
-                    stroke.line_to(x, y);
-                }
-                if i + 1 == down_vec.len() {
-                    area.line_to(x, h - pad_bot);
-                }
+            area.move_to(pts[0].0, h - pad_bot);
+            area.line_to(pts[0].0, pts[0].1);
+            stroke.move_to(pts[0].0, pts[0].1);
+            trace_smooth(&mut area, &pts);
+            trace_smooth(&mut stroke, &pts);
+            if let Some(last) = pts.last() {
+                area.line_to(last.0, h - pad_bot);
             }
             area.close();
+
             p.fill_path_gradient(
                 &area,
                 FillRule::NonZero,
                 GradientShape::Linear(180.0),
                 &[
-                    ColorStop::new(pal.route_proxy.alpha(0.28), 0.0),
+                    ColorStop::new(pal.route_proxy.alpha(0.30), 0.0),
                     ColorStop::new(pal.route_proxy.alpha(0.0), 1.0),
                 ],
                 Rect::new(0.0, pad_top, w, usable_h),
             );
             p.stroke_path(
                 &stroke,
-                StrokeStyle::new(2.2).cap(LineCap::Round),
+                StrokeStyle::new(2.3).cap(LineCap::Round),
                 pal.route_proxy,
             );
+            if let Some(&(lx, ly)) = pts.last() {
+                if peak_raw > 0 {
+                    p.rounded(
+                        Rect::new(lx - 5.0, ly - 5.0, 10.0, 10.0),
+                        5.0,
+                        pal.route_proxy.alpha(0.32),
+                    );
+                    p.rounded(
+                        Rect::new(lx - 2.6, ly - 2.6, 5.2, 5.2),
+                        2.6,
+                        pal.route_proxy,
+                    );
+                }
+            }
         }
 
         if up_vec.len() >= 2 {
+            let pts = build_smooth_points(&up_vec);
             let mut stroke = Path::default();
-            for (i, &v) in up_vec.iter().enumerate() {
-                let x = 10.0 + i as f32 * step_x;
-                let frac = (v as f32 / max_val as f32).clamp(0.0, 1.0);
-                let y = pad_top + usable_h * (1.0 - frac);
-                if i == 0 {
-                    stroke.move_to(x, y);
-                } else {
-                    stroke.line_to(x, y);
-                }
-            }
+            stroke.move_to(pts[0].0, pts[0].1);
+            trace_smooth(&mut stroke, &pts);
             p.stroke_path(
                 &stroke,
                 StrokeStyle::new(1.8).cap(LineCap::Round),
                 pal.success,
             );
+            if let Some(&(lx, ly)) = pts.last() {
+                if peak_raw > 0 {
+                    p.rounded(
+                        Rect::new(lx - 4.0, ly - 4.0, 8.0, 8.0),
+                        4.0,
+                        pal.success.alpha(0.28),
+                    );
+                    p.rounded(
+                        Rect::new(lx - 2.2, ly - 2.2, 4.4, 4.4),
+                        2.2,
+                        pal.success,
+                    );
+                }
+            }
         }
     });
 }

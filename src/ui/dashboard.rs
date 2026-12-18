@@ -17,8 +17,9 @@ use crate::ui::flags::{
     clean_server_label, country_flag_canvas, extract_country_and_clean_name,
 };
 use crate::ui::locale::{format_bytes, format_speed, is_rtl};
+use crate::ui::world_map::world_tunnel_map;
 use crate::ui::{theme, HomeTab, LoneShieldApp, Page, ToolTab};
-use cpui::{t, Align, IconName, Key, TableColumn, Ui};
+use cpui::{t, Align, Color, IconName, Key, TableColumn, Ui};
 
 pub fn render_home(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
     let rtl = is_rtl();
@@ -41,7 +42,7 @@ pub fn render_home(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot)
             .children(|ui| {
                 let draw_stage = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                     ui.column()
-                        .w(348)
+                        .w(332)
                         .h_fill()
                         .items_stretch()
                         .children(|ui| {
@@ -210,23 +211,66 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
 
     let mut trigger_toggle = false;
     let mut open_add = false;
+    let phase = app.anim_phase();
+
+    // Active server flag + bold headline (computed early so the World Map knows the exit node)
+    let raw_name = if running {
+        if tun.auto_select_active {
+            None
+        } else {
+            Some(tun.server_name.as_str())
+        }
+    } else if s.auto_select_fastest && snap.persisted.servers.len() >= 2 {
+        None
+    } else {
+        active_server.map(|n| n.name.as_str())
+    };
+    let (flag_code, headline) = match raw_name {
+        Some(raw) => extract_country_and_clean_name(raw),
+        None if (running && tun.auto_select_active)
+            || (s.auto_select_fastest && snap.persisted.servers.len() >= 2) =>
+        {
+            (None, t!("dash-auto-fastest").to_string())
+        }
+        None => (None, t!("dash-no-servers-short").to_string()),
+    };
+    let map_target_cc = app
+        .public_ip_country
+        .clone()
+        .or_else(|| flag_code.clone())
+        .or_else(|| {
+            active_server
+                .and_then(|n| extract_country_and_clean_name(&n.name).0)
+        });
 
     ui.column()
         .fill()
-        .p(16)
-        .gap(12)
+        .p(14)
+        .gap(10)
         .bg_gradient(theme::hero_gradient(connected))
         .border(
             1,
             if connected {
-                pal.success.alpha(0.28)
+                pal.success.alpha(0.30)
             } else {
                 pal.border
             },
         )
         .rounded_lg()
+        .shadow_md()
         .items_stretch()
         .children(|ui| {
+            // Subtle 1px top specular glass rim inside the hero card
+            ui.row()
+                .w_fill()
+                .h(1)
+                .bg(if connected {
+                    pal.success.alpha(0.34)
+                } else {
+                    Color::hex(0xFFFFFF).alpha(if theme::is_dark() { 0.08 } else { 0.72 })
+                })
+                .rounded_full();
+
             // 1. Top Status & Uptime Row
             let st_col = state_color(tun.state);
             ui.row()
@@ -286,43 +330,29 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                     }
                 });
 
+            // 1.5 Dotted World Tunnel Map (IR -> Active Exit Node)
+            world_tunnel_map(ui, map_target_cc.as_deref(), tun.state, phase, 84.0);
+
             // 2. Center Hero Stage (Orb + Primary Button + Active Server Headline)
             ui.column()
                 .fill()
-                .gap(10)
+                .gap(9)
                 .items_center()
                 .justify_center()
                 .children(|ui| {
-                    let orb_resp =
-                        power_shield_orb(ui, tun.state, can_interact, &primary_action_label);
+                    let orb_resp = power_shield_orb(
+                        ui,
+                        tun.state,
+                        can_interact,
+                        &primary_action_label,
+                        phase,
+                    );
                     let orb_activated = orb_resp.clicked()
                         || ui.key_pressed_on(&orb_resp, Key::Space)
                         || ui.key_pressed_on(&orb_resp, Key::Enter);
                     if orb_activated && can_interact {
                         trigger_toggle = true;
                     }
-
-                    // Active server flag + bold headline
-                    let raw_name = if running {
-                        if tun.auto_select_active {
-                            None
-                        } else {
-                            Some(tun.server_name.as_str())
-                        }
-                    } else if s.auto_select_fastest && snap.persisted.servers.len() >= 2 {
-                        None
-                    } else {
-                        active_server.map(|n| n.name.as_str())
-                    };
-                    let (flag_code, headline) = match raw_name {
-                        Some(raw) => extract_country_and_clean_name(raw),
-                        None if (running && tun.auto_select_active)
-                            || (s.auto_select_fastest && snap.persisted.servers.len() >= 2) =>
-                        {
-                            (None, t!("dash-auto-fastest").to_string())
-                        }
-                        None => (None, t!("dash-no-servers-short").to_string()),
-                    };
 
                     ui.column().w_fill().gap(3).items_center().children(|ui| {
                         ui.row().items_center().gap(7).children(|ui| {
@@ -759,6 +789,13 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
     };
     let ip_opt = app.public_ip.clone();
     let ip_str = ip_opt.clone().unwrap_or_else(|| "—".to_string());
+    let ip_cc = app.public_ip_country.clone().or_else(|| {
+        if tun.state == ConnectionState::Connected && !tun.auto_select_active {
+            extract_country_and_clean_name(&tun.server_name).0
+        } else {
+            None
+        }
+    });
     let refreshing_ip = app.is_busy("public-ip");
     let mut do_refresh_ip = false;
 
@@ -770,6 +807,7 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
         .bg(pal.surface)
         .border(1, pal.border)
         .rounded_lg()
+        .shadow_sm()
         .items_center()
         .children(|ui| {
             let draw_dl = |ui: &mut Ui<'_>| {
@@ -791,7 +829,7 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
                 );
             };
             let draw_ping = |ui: &mut Ui<'_>| {
-                ui.column().w(82).children(|ui| {
+                ui.column().w(76).children(|ui| {
                     kpi_cell(
                         ui,
                         IconName::Zap,
@@ -804,7 +842,7 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
                 });
             };
             let mut draw_ip = |ui: &mut Ui<'_>| {
-                let col = ui.column().w(172).px(3).py(2).gap(4);
+                let col = ui.column().w(176).px(3).py(2).gap(4);
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
                     ui.row()
@@ -868,12 +906,30 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
                                 draw_btns(ui);
                             }
                         });
-                    ui.text(&ip_str)
-                        .text_size(14)
-                        .font_bold()
-                        .mono()
-                        .tabular_nums(true)
-                        .truncate();
+                    ui.row().items_center().gap(6).children(|ui| {
+                        let draw_flag = |ui: &mut Ui<'_>| {
+                            if ip_opt.is_some() {
+                                if let Some(cc) = &ip_cc {
+                                    country_flag_canvas(ui, cc);
+                                }
+                            }
+                        };
+                        let draw_val = |ui: &mut Ui<'_>| {
+                            ui.text(&ip_str)
+                                .text_size(13)
+                                .font_bold()
+                                .mono()
+                                .tabular_nums(true)
+                                .truncate();
+                        };
+                        if rtl {
+                            draw_val(ui);
+                            draw_flag(ui);
+                        } else {
+                            draw_flag(ui);
+                            draw_val(ui);
+                        }
+                    });
                 });
             };
 
@@ -1074,9 +1130,25 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                     .gap(10)
                                     .children(|ui| {
                                         let draw_left = |ui: &mut Ui<'_>| {
+                                            let (app_icon, app_tint) =
+                                                app_process_badge(&item.process);
                                             let r = ui.row().w_fill().items_center().gap(8);
                                             let r = if rtl { r.justify_end() } else { r };
                                             r.children(|ui| {
+                                                    let draw_badge = |ui: &mut Ui<'_>| {
+                                                        ui.row()
+                                                            .w(24)
+                                                            .h(24)
+                                                            .bg(app_tint.alpha(0.14))
+                                                            .border(1, app_tint.alpha(0.24))
+                                                            .rounded(6)
+                                                            .items_center()
+                                                            .justify_center()
+                                                            .children(|ui| {
+                                                                ui.icon(app_icon)
+                                                                    .text_color(app_tint);
+                                                            });
+                                                    };
                                                     let draw_name = |ui: &mut Ui<'_>| {
                                                         ui.text(&item.process)
                                                             .font_semibold()
@@ -1108,7 +1180,9 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                                     if rtl {
                                                         draw_tag(ui);
                                                         draw_name(ui);
+                                                        draw_badge(ui);
                                                     } else {
+                                                        draw_badge(ui);
                                                         draw_name(ui);
                                                         draw_tag(ui);
                                                     }
@@ -1561,5 +1635,51 @@ fn render_add_game_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                 ui.toast(e);
             }
         }
+    }
+}
+
+/// Maps well-known Windows process names to a semantic category icon + soft accent color.
+fn app_process_badge(process: &str) -> (IconName, Color) {
+    let pal = theme::palette();
+    let lower = process.to_ascii_lowercase();
+    if [
+        "chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "zen", "tor",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        (IconName::Globe, pal.route_direct)
+    } else if [
+        "telegram", "discord", "slack", "whatsapp", "teams", "skype", "signal", "viber",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        (IconName::MessageCircle, pal.primary_hover)
+    } else if [
+        "spotify", "vlc", "music", "itunes", "netflix", "mpv", "obs", "youtube",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        (IconName::Music, pal.success)
+    } else if [
+        "code", "cursor", "windsurf", "idea", "rustrover", "pycharm", "git", "node", "cargo",
+        "rustc", "python", "docker", "wt.exe", "pwsh", "powershell", "cmd.exe", "ssh",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        (IconName::Terminal, pal.warning)
+    } else if [
+        "steam", "epic", "riot", "valorant", "cs2", "dota", "battle.net", "ea", "ubisoft",
+        "minecraft", "roblox", "gta",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+    {
+        (IconName::Zap, Color::hex(0xF43F5E))
+    } else {
+        (IconName::Layers, pal.text_secondary)
     }
 }

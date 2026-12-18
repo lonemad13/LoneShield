@@ -10,8 +10,8 @@
 
 ## English
 
-**LoneShield v3.0** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
-Designed with a **modern persistent RTL/LTR sidebar shell** (with live always-visible connection pill), **tonal borderless architecture** across Dark ("Obsidian Violet") & Light ("Pearl Violet") themes, **dual Grid & v2rayN-style List server views**, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **vector country flags**, interactive **Power Shield Orb**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
+**LoneShield v3.1** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
+Designed with a **frameless integrated custom titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, an **animated dotted World Tunnel Map** (`IR ➔ Exit Node`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with 1-click Ping/Name sorting, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **vector country flags**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
 
 ### Screenshots
 
@@ -27,10 +27,11 @@ Designed with a **modern persistent RTL/LTR sidebar shell** (with live always-vi
 
 ### Key Features
 
-- **Modern v3.0 Desktop UI & Dual Dark/Light Themes:**
+- **Flagship v3.1 Desktop UI & Dual Dark/Light Themes:**
+  - **Frameless Integrated Titlebar** with native OS drag, Windows 11 Snap Layouts, and a Raycast-style **`Ctrl+K` Quick Command Palette** to switch servers or run actions in milliseconds.
   - Persistent **RTL/LTR Sidebar Rail** with live always-visible connection status pill and 1-click connect/disconnect toggle from any page.
-  - Tactile **Power Shield Orb** split stage with unified 4-metric KPI strip, full-bleed **Download/Upload sparkline**, and 2-tab **Active Apps / Usage & Subscription** panel.
-  - **Dual Server Views (Calm Cards & Compact v2rayN-style List)** with crisp vector country flags, dual **HTTP Real Delay** (raw SOCKS5 keep-alive 1-RTT) & **TCPing** latency modes with configurable test URL, signal bars, protocol chips, and 1-click Share/QR modal.
+  - Atmospheric **Dotted World Tunnel Map** (`IR ➔ Active Exit Node`) + breathing **Power Shield Orb**, unified 4-metric KPI strip with live **Exit Country Flag**, smooth **cubic Bezier Download/Upload sparkline**, and 2-tab **Active Apps (with smart categorized icons) / Usage & Subscription** panel.
+  - **Dual Server Views (Calm Cards & Compact v2rayN-style List)** with 1-click **Default / Ping ↑ / Name sorting**, crisp vector country flags, dual **HTTP Real Delay** (raw SOCKS5 keep-alive 1-RTT) & **TCPing** latency modes with configurable test URL, signal bars, protocol chips, and 1-click Share/QR modal.
 - **7 Modern Protocols & Multi-Format Importer:**
   - Share links & **Share/QR export** for `vless://` (REALITY, uTLS, Vision, WebSocket early-data, gRPC, HTTPUpgrade, TLS Fragment), `vmess://`, `trojan://`, `ss://` (SIP002 + legacy + UoT), `hysteria2://` / `hy2://`, `tuic://`, and `wireguard://` / `wg://`.
   - **Clash / Mihomo YAML**, **V2Ray / Xray JSON**, Base64 subscriptions, and drag-and-drop link import.
@@ -57,19 +58,19 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=3.0.0 installer\loneshield.nsi
+makensis /DVERSION=3.1.0 installer\loneshield.nsi
 ```
 
 ---
 
 ## فارسی
 
-**LoneShield v3.0** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-نسخه ۳.۰ با **سایدبار مدرن راست‌به‌چپ** (با وضعیت اتصال همیشگی در پایین نوار)، طراحی لایه‌ای آرام و بدون کادرهای اضافه، **نمای دوحالته کارتی و جدولی سرورها (شبیه v2rayN)**، موتور پینگ‌گیری دوحالته **`HTTP` (`1-RTT` خام SOCKS5) و `TCP`**، **پرچم‌های وکتور کشورها**، گوی تعاملی اتصال، نمودار لحظه‌ای سرعت، تم تاریک و روشن و فونت داخلی **وزیرمتن (Vazirmatn)** عرضه می‌شود.
+**LoneShield v3.1** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
+نسخه ۳.۱ با **نوار عنوان یکپارچه بدون قاب (Frameless)** همراه با پنجره جستجوی سریع **`Ctrl+K`**، **نقشه نقطه‌ای جهان با قوس نورانی مسیر تونل (`ایران ← سرور مقصد`)**، **سایدبار مدرن راست‌به‌چپ**، گوی تعاملی با انیمیشن تنفس، نمودار منحنی نرم سرعت لحظه‌ای، **نمای دوحالته کارتی و جدولی سرورها با مرتب‌سازی یک‌کلیک بر اساس پینگ**، آیکون هوشمند برنامه‌های فعال، **پرچم کشور کنار آی‌پی عمومی**، موتور پینگ‌گیری دوحالته **`HTTP` (`1-RTT` خام SOCKS5) و `TCP`**، تم تاریک و روشن و فونت داخلی **وزیرمتن (Vazirmatn)** عرضه می‌شود.
 
 ### امکانات کلیدی
 
-- **رابط کاربری مدرن Bento با تم تاریک و روشن:** نوار ناوبری شناور ۵ تبه در بالا بدون سایدبار سنگین، گوی تعاملی اتصال، نمودار موجی لحظه‌ای دانلود/آپلود، حلقه تفکیک ترافیک مستقیم/پروکسی و کارت‌های بصری سرورها با آنتن ۴ خطی پینگ و فیلتر پروتکل.
+- **رابط کاربری حرفه‌ای v3.1 با تم تاریک و روشن:** نوار عنوان یکپارچه با میانبر **`Ctrl+K`**، نقشه نقطه‌ای جهان با مسیر زنده تونل، گوی تعاملی اتصال با هاله تنفسی، نمودار منحنی نرم دانلود/آپلود، آیکون هوشمند برنامه‌های فعال، و نمای دوحالته سرورها (کارتی و جدولی شبیه v2rayN) با مرتب‌سازی خودکار بر اساس سریع‌ترین پینگ.
 - **پشتیبانی از ۷ پروتکل مدرن + اشتراک‌گذاری با QR کد:** `VLESS` (همراه با REALITY، uTLS، Vision و TLS Fragment)، `VMess`، `Trojan`، `Shadowsocks`، `Hysteria2`، `TUIC` و `WireGuard` به‌اضافه درون‌ریزی مستقیم **Clash/Mihomo YAML**، **V2Ray/Xray JSON** و اشتراک‌های Base64.
 - **تعویض یک‌کلیک سرور در حالت متصل و انتخاب خودکار سریع‌ترین سرور (`urltest`):** تغییر سرور بدون قطع دستی از صفحه اصلی، لیست سرورها یا منوی System Tray.
 - **مسیریابی هوشمند، پک‌های آماده قوانین و تستر مسیر:** دو حالت شفاف **هوشمند (ایران مستقیم)** و **سراسری**، ۴ پک یک‌کلیک آماده (مسدودساز تبلیغات، هوش مصنوعی، برنامه‌نویسی و فروشگاه‌های بازی) و تست آنی مسیر دامنه/آی‌پی/برنامه.

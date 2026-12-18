@@ -138,7 +138,7 @@ dash-games-empty = No games added yet.
 # Servers & Add Connection
 servers-title = Servers & Subscriptions
 servers-subtitle = Manage imported servers, subscriptions, latency probes, and speed tests.
-servers-search-placeholder = Search servers by name, address, or protocol…
+servers-search-placeholder = Search servers…
 servers-update-all = Update all
 servers-test-all = Test all
 servers-use-fastest = Use fastest
@@ -436,3 +436,20 @@ tray-servers = Switch server
 tray-more-servers = More servers…
 tray-auto-fastest = Auto (Fastest)
 tray-quit = Quit LoneShield
+
+# v3.1 Titlebar, Command Palette, World Map & Server Sorting
+win-minimize = Minimize
+win-maximize = Maximize
+win-restore = Restore
+win-close = Close
+cmd-title = Command Palette
+cmd-trigger = Search servers & commands…
+cmd-placeholder = Type a server name, country, or command…
+cmd-section-actions = Quick actions
+cmd-section-servers = Switch server
+cmd-empty = No matching servers or commands.
+servers-sort-default = Default
+servers-sort-ping = Ping ↑
+servers-sort-name = Name
+map-tunnel-active = Encrypted route
+map-tunnel-standby = Route preview

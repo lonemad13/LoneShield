@@ -1,9 +1,10 @@
-//! Branded LoneShield v2.0 startup and update splash view.
+//! Branded LoneShield v3.1 startup and update splash view:
+//! Frameless draggable window surface with glowing violet radial emblem aura and soft shadow.
 
 use crate::ui::locale::is_rtl;
 use crate::ui::theme;
 use crate::win::updater::{DownloadProgress, UpdateInfo};
-use cpui::{t, Align, Bitmap, Ui};
+use cpui::{t, Align, Bitmap, ColorStop, GradientShape, Rect, Ui};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -49,23 +50,56 @@ pub fn render_splash(
         .items_center()
         .justify_center()
         .p(32)
+        .drag_window()
         .children(|ui| {
             ui.column()
-                .w(420)
-                .p(30)
+                .w(430)
+                .p(32)
                 .gap(16)
                 .bg(pal.surface)
                 .border(1, pal.border_strong)
                 .rounded_lg()
+                .shadow_lg()
                 .items_center()
                 .children(|ui| {
-                    if let Some(bmp) = brand_mark {
-                        ui.image(bmp).w(72).h(72);
-                    }
-                    ui.title("LoneShield").font_bold();
-                    ui.text(t!("app-tagline"))
-                        .text_sm()
-                        .text_color(pal.primary_hover);
+                    // Ambient radial violet emblem halo
+                    ui.row()
+                        .w(96)
+                        .h(96)
+                        .bg(pal.primary.alpha(0.14))
+                        .border(1, pal.primary_hover.alpha(0.28))
+                        .rounded_full()
+                        .items_center()
+                        .justify_center()
+                        .children(|ui| {
+                            if let Some(bmp) = brand_mark {
+                                ui.image(bmp).w(68).h(68);
+                            } else {
+                                let glow_col = pal.primary_hover;
+                                ui.canvas(80.0, 80.0).paint(move |p| {
+                                    let (w, h) = p.size();
+                                    p.fill_gradient(
+                                        Rect::new(0.0, 0.0, w, h),
+                                        w * 0.5,
+                                        GradientShape::Radial,
+                                        &[
+                                            ColorStop::new(glow_col.alpha(0.35), 0.0),
+                                            ColorStop::new(glow_col.alpha(0.0), 1.0),
+                                        ],
+                                    );
+                                });
+                            }
+                        });
+
+                    ui.column().gap(4).items_center().children(|ui| {
+                        ui.title("LoneShield").font_bold();
+                        ui.text(t!("app-tagline"))
+                            .text_sm()
+                            .text_color(pal.primary_hover);
+                        ui.text(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .text_size(11)
+                            .muted();
+                    });
 
                     match state {
                         SplashState::Checking { .. } => {

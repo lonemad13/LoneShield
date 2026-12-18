@@ -14,7 +14,7 @@ use crate::ui::components::{
 };
 use crate::ui::flags::{country_flag_canvas, extract_country_and_clean_name};
 use crate::ui::locale::{format_bytes, is_rtl};
-use crate::ui::{theme, LoneShieldApp, Page, ServerViewMode};
+use crate::ui::{theme, LoneShieldApp, Page, ServerSortMode, ServerViewMode};
 use cpui::{t, Align, CursorIcon, IconName, Ui};
 
 pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
@@ -49,7 +49,7 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
         snap.persisted.settings.auto_select_fastest && snap.persisted.servers.len() >= 2;
     let query = app.server_search.trim().to_ascii_lowercase();
     let proto_filter = app.server_proto_filter.clone();
-    let filtered: Vec<ServerNode> = snap
+    let mut filtered: Vec<ServerNode> = snap
         .persisted
         .servers
         .iter()
@@ -69,6 +69,24 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
         })
         .cloned()
         .collect();
+
+    match app.server_sort {
+        ServerSortMode::Default => {}
+        ServerSortMode::FastestPing => {
+            filtered.sort_by_key(|s| match latencies.get(&s.id).copied() {
+                Some(Some(ms)) => (0u8, ms),
+                None => (1u8, u64::MAX),
+                Some(None) => (2u8, u64::MAX),
+            });
+        }
+        ServerSortMode::Name => {
+            filtered.sort_by(|a, b| {
+                let (_, na) = extract_country_and_clean_name(&a.name);
+                let (_, nb) = extract_country_and_clean_name(&b.name);
+                na.to_ascii_lowercase().cmp(&nb.to_ascii_lowercase())
+            });
+        }
+    }
 
     let mut select_id: Option<String> = None;
     let mut test_id: Option<String> = None;
@@ -133,9 +151,9 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
         // Unified Sleek Filter, Ping Mode & View Mode Toolbar
         ui.row()
             .w_fill()
-            .px(12)
+            .px(10)
             .py(9)
-            .gap(10)
+            .gap(7)
             .bg(pal.surface)
             .border(1, pal.border)
             .rounded(12)
@@ -175,6 +193,26 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                     g.item(PingMode::Tcp, t!("ping-mode-tcp"));
                 }) {
                     app.update_settings(|s| s.ping_mode = ping_mode);
+                }
+
+                // 1-click Sort cycler (Default -> Ping ↑ -> Name)
+                let sort_lbl = match app.server_sort {
+                    ServerSortMode::Default => t!("servers-sort-default").to_string(),
+                    ServerSortMode::FastestPing => t!("servers-sort-ping").to_string(),
+                    ServerSortMode::Name => t!("servers-sort-name").to_string(),
+                };
+                let sort_btn = ui.button(&sort_lbl).icon(IconName::Sort).small();
+                let sort_resp = if app.server_sort != ServerSortMode::Default {
+                    sort_btn.outline()
+                } else {
+                    sort_btn.ghost()
+                };
+                if sort_resp.clicked() {
+                    app.server_sort = match app.server_sort {
+                        ServerSortMode::Default => ServerSortMode::FastestPing,
+                        ServerSortMode::FastestPing => ServerSortMode::Name,
+                        ServerSortMode::Name => ServerSortMode::Default,
+                    };
                 }
 
                 // Grid vs Compact v2rayN-style List view switcher
@@ -825,7 +863,7 @@ fn render_server_row_actions(
             pill(ui, t!("servers-active-tag").to_string(), pal.success);
         } else if ui
             .button(t!("action-use"))
-            .primary()
+            .outline()
             .small()
             .disabled(transitioning)
             .clicked()

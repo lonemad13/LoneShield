@@ -138,7 +138,7 @@ dash-games-empty = هنوز بازی‌ای اضافه نشده است.
 # سرورها و افزودن اتصال
 servers-title = سرورها و اشتراک‌ها
 servers-subtitle = مدیریت سرورها، لینک‌های اشتراک، تست پینگ و تست سرعت واقعی.
-servers-search-placeholder = جستجو بر اساس نام، نشانی یا پروتکل…
+servers-search-placeholder = جستجوی سرور…
 servers-update-all = بروزرسانی همه
 servers-test-all = تست پینگ همه
 servers-use-fastest = انتخاب سریع‌ترین
@@ -436,3 +436,20 @@ tray-servers = تغییر سرور
 tray-more-servers = سرورهای بیشتر…
 tray-auto-fastest = خودکار (سریع‌ترین)
 tray-quit = خروج از LoneShield
+
+# v3.1 تایتل‌بار، پالت فرمان، نقشه جهان و مرتب‌سازی سرورها
+win-minimize = کوچک کردن
+win-maximize = بزرگ کردن
+win-restore = بازگردانی
+win-close = بستن
+cmd-title = پالت فرمان سریع
+cmd-trigger = جست‌وجوی سریع سرور و دستورات…
+cmd-placeholder = نام سرور، کشور یا دستور موردنظر را تایپ کنید…
+cmd-section-actions = دستورات سریع
+cmd-section-servers = تغییر سریع سرور
+cmd-empty = هیچ سرور یا دستوری با این عبارت پیدا نشد.
+servers-sort-default = پیش‌فرض
+servers-sort-ping = پینگ ↑
+servers-sort-name = نام
+map-tunnel-active = مسیر رمزنگاری‌شده
+map-tunnel-standby = پیش‌نمایش مسیر

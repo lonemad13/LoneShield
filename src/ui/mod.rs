@@ -14,15 +14,16 @@ pub mod settings;
 pub mod sharing;
 pub mod splash;
 pub mod theme;
+pub mod world_map;
 
 use crate::core::diagnostics::{CheckStatus, DiagnosticCheck, DiagnosticDetail, DiagnosticsReport};
 use crate::core::singbox::TUN_ADAPTER_NAME;
 use crate::core::ConnectionState;
 use crate::service::{AppController, AppSnapshot};
-use crate::state::{AppSettings, Language, RuleAction, RuleKind, TunnelMode};
+use crate::state::{AppSettings, Language, PingMode, RoutingMode, RuleAction, RuleKind, TunnelMode};
 use crate::ui::components::{
-    hairline, page_banner, sidebar_nav_item, state_color, state_label, static_page, status_dot,
-    tab_bar,
+    hairline, page_banner, pill, sidebar_nav_item, state_color, state_label, static_page,
+    status_dot, tab_bar,
 };
 use crate::ui::flags::{clean_server_label, country_flag_canvas, extract_country_and_clean_name};
 use crate::ui::logs::{LogFilterKind, LogRouteFilter};
@@ -30,8 +31,8 @@ use crate::ui::splash::{render_splash, SplashAction, SplashState};
 use crate::win::autostart::{self, RunningApp};
 use crate::win::updater::{DownloadProgress, UpdateInfo};
 use cpui::{
-    t, App, AppControl, Appearance, Bitmap, ClipboardImage, Context, IconName, Offscreen, Options,
-    Shortcut, ToastPosition, Ui, Window,
+    t, App, AppControl, Appearance, Bitmap, ClipboardImage, Context, CursorIcon, IconName,
+    Offscreen, Options, Shortcut, ToastPosition, Ui, Window,
 };
 use cpui_desktop::{
     Event as HotkeyEvent, GlobalShortcuts, SingleInstance, Tray, TrayEvent, TrayItem, TrayMenu,
@@ -83,6 +84,14 @@ pub enum ServerViewMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ServerSortMode {
+    #[default]
+    Default,
+    FastestPing,
+    Name,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
     #[default]
     General,
@@ -113,7 +122,7 @@ enum BgResult {
     AllTested(usize),
     SpeedTested(String, Result<(f64, f64), String>),
     FastestSelected(Result<(String, u64), String>),
-    PublicIp(Option<String>),
+    PublicIp(Option<(String, Option<String>)>),
     LanIp(Option<String>),
     DiagnosticsDone(DiagnosticsReport),
     BackupExported(Result<(), String>),
@@ -134,6 +143,7 @@ pub struct LoneShieldApp {
     pub open_tool: ToolTab,
     pub home_tab: HomeTab,
     pub server_view: ServerViewMode,
+    pub server_sort: ServerSortMode,
     pub settings_tab: SettingsTab,
     pub splash: SplashState,
     pub start_hidden: bool,
@@ -164,7 +174,10 @@ pub struct LoneShieldApp {
 
     // Page-local UI states
     pub public_ip: Option<String>,
+    pub public_ip_country: Option<String>,
     last_ip_fetch_key: Option<(ConnectionState, Option<u64>)>,
+    pub anim_origin: Instant,
+    pub cmd_query: String,
     pub expanded_app: Option<String>,
     pub running_apps: Vec<RunningApp>,
     pub new_game_input: String,
@@ -227,7 +240,8 @@ pub fn shared_options(dark: bool) -> Options {
 pub fn main_window_options(dark: bool) -> Options {
     shared_options(dark)
         .size(1160, 760)
-        .min_size(940, 640)
+        .min_size(1040, 680)
+        .decorations(false)
         .centered()
 }
 
@@ -260,6 +274,7 @@ impl LoneShieldApp {
             open_tool: ToolTab::Sharing,
             home_tab: HomeTab::Apps,
             server_view: ServerViewMode::Cards,
+            server_sort: ServerSortMode::Default,
             settings_tab: SettingsTab::General,
             splash,
             start_hidden,
@@ -286,7 +301,10 @@ impl LoneShieldApp {
             last_speed_sample: None,
             was_connected_for_sparkline: false,
             public_ip: None,
+            public_ip_country: None,
             last_ip_fetch_key: None,
+            anim_origin: Instant::now(),
+            cmd_query: String::new(),
             expanded_app: None,
             running_apps: Vec::new(),
             new_game_input: String::new(),
@@ -332,6 +350,12 @@ impl LoneShieldApp {
 
     pub fn is_tunnel_busy(&self) -> bool {
         self.busy.contains("tunnel") || self.busy.contains("tunnel-stop")
+    }
+
+    /// Continuous animation phase in `[0.0, ∞)` (starts at `0.38` so screenshots frame the
+    /// traveling encrypted packet spark cleanly near the apex of the world-map trajectory).
+    pub fn anim_phase(&self) -> f32 {
+        0.38 + self.anim_origin.elapsed().as_secs_f32() * 0.28
     }
 
     pub fn open_add_page(&mut self, from: Page) {
@@ -779,7 +803,15 @@ impl LoneShieldApp {
                         .push(t!("toast-fastest-selected", ms = ms).to_string());
                 }
                 BgResult::FastestSelected(Err(e)) => self.pending_toasts.push(e),
-                BgResult::PublicIp(ip) => self.public_ip = ip,
+                BgResult::PublicIp(info) => {
+                    if let Some((ip, cc)) = info {
+                        self.public_ip = Some(ip);
+                        self.public_ip_country = cc;
+                    } else {
+                        self.public_ip = None;
+                        self.public_ip_country = None;
+                    }
+                }
                 BgResult::SingboxVersion(Ok(v)) => self.singbox_version_text = Some(v),
                 BgResult::SingboxVersion(Err(e)) => {
                     self.singbox_version_text = None;
@@ -1049,7 +1081,7 @@ impl LoneShieldApp {
         let lan_active = snap.persisted.settings.lan_share;
 
         ui.column()
-            .w(218)
+            .w(208)
             .h_fill()
             .px(12)
             .py(16)
@@ -1476,6 +1508,568 @@ impl LoneShieldApp {
         });
     }
 
+    /// Integrated Frameless Custom Titlebar (`h = 38px`):
+    /// Seamless with LoneShield's Obsidian/Pearl Violet sidebar, draggable via `.drag_window()`,
+    /// Windows 11 Snap Layouts support via `.maximize_button()`, and a Raycast/Linear-style
+    /// clickable `Ctrl+K` Command Palette search trigger right in the center.
+    fn render_titlebar(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
+        let pal = theme::palette();
+        let rtl = locale::is_rtl();
+        let dark = theme::is_dark();
+        let maximized = ui.window_maximized();
+        let mut open_palette = false;
+        let mut do_min = false;
+        let mut do_max = false;
+        let mut do_close = false;
+
+        ui.row()
+            .w_fill()
+            .h(38)
+            .px(12)
+            .gap(10)
+            .bg(pal.topbar)
+            .items_center()
+            .justify_between()
+            .children(|ui| {
+                // Left drag region with subtle brand badge
+                ui.row()
+                    .w_fill()
+                    .h_fill()
+                    .items_center()
+                    .gap(7)
+                    .drag_window()
+                    .children(|ui| {
+                        if let Some(icon) = self.brand_mark.as_ref().or(self.window_icon.as_ref()) {
+                            ui.image(icon).w(18).h(18);
+                        }
+                        ui.text("LoneShield").text_sm().font_semibold().muted();
+                        if snap.tunnel.state == ConnectionState::Connected {
+                            status_dot(ui, pal.success);
+                            if let Some(ms) = snap.tunnel.latency_ms {
+                                ui.text(format!("{ms} ms"))
+                                    .text_size(11)
+                                    .text_color(theme::latency_color(ms))
+                                    .tabular_nums(true);
+                            }
+                        }
+                    });
+
+                // Center clickable Command Palette trigger pill (`Ctrl+K`)
+                let (_, pal_resp) = ui
+                    .row()
+                    .w(300)
+                    .h(26)
+                    .px(10)
+                    .gap(8)
+                    .bg(pal.surface)
+                    .border(1, pal.border)
+                    .rounded(8)
+                    .items_center()
+                    .justify_between()
+                    .hover(|s| s.border(1, pal.border_strong).bg(pal.surface_elevated))
+                    .children_with_response(|ui| {
+                        let draw_hint = |ui: &mut Ui<'_>| {
+                            ui.row().items_center().gap(6).children(|ui| {
+                                if rtl {
+                                    ui.text(t!("cmd-trigger")).text_size(11.5).muted().truncate();
+                                    ui.icon(IconName::Search).text_color(pal.text_faint);
+                                } else {
+                                    ui.icon(IconName::Search).text_color(pal.text_faint);
+                                    ui.text(t!("cmd-trigger")).text_size(11.5).muted().truncate();
+                                }
+                            });
+                        };
+                        let draw_kbd = |ui: &mut Ui<'_>| {
+                            ui.row()
+                                .px(6)
+                                .py(1)
+                                .bg(pal.surface_elevated)
+                                .border(1, pal.border)
+                                .rounded(5)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.text("Ctrl+K").text_size(10.5).mono().muted();
+                                });
+                        };
+                        if rtl {
+                            draw_kbd(ui);
+                            draw_hint(ui);
+                        } else {
+                            draw_hint(ui);
+                            draw_kbd(ui);
+                        }
+                    });
+                if pal_resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
+                }
+                if pal_resp.clicked() {
+                    open_palette = true;
+                }
+
+                // Right drag spacer + Native Windows-style frameless window controls
+                ui.row()
+                    .w_fill()
+                    .h_fill()
+                    .items_center()
+                    .justify_end()
+                    .gap(2)
+                    .children(|ui| {
+                        ui.row().w_fill().h_fill().drag_window().children(|_| {});
+
+                        let min_lbl = t!("win-minimize").to_string();
+                        if ui
+                            .button(&min_lbl)
+                            .icon(IconName::Minus)
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .tooltip(&min_lbl)
+                            .clicked()
+                        {
+                            do_min = true;
+                        }
+
+                        let max_lbl = if maximized {
+                            t!("win-restore").to_string()
+                        } else {
+                            t!("win-maximize").to_string()
+                        };
+                        if ui
+                            .button(&max_lbl)
+                            .icon(if maximized {
+                                IconName::WindowRestore
+                            } else {
+                                IconName::WindowMaximize
+                            })
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .maximize_button()
+                            .tooltip(&max_lbl)
+                            .clicked()
+                        {
+                            do_max = true;
+                        }
+
+                        let close_lbl = t!("win-close").to_string();
+                        let (_, close_resp) = ui
+                            .row()
+                            .w(30)
+                            .h(26)
+                            .rounded(6)
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| {
+                                s.bg(pal.danger.alpha(if dark { 0.28 } else { 0.16 }))
+                                    .border(1, pal.danger.alpha(0.45))
+                            })
+                            .children_with_response(|ui| {
+                                ui.icon(IconName::Close)
+                                    .text_color(pal.text_secondary)
+                                    .tooltip(&close_lbl);
+                            });
+                        if close_resp.hovered() {
+                            ui.set_cursor(CursorIcon::Pointer);
+                        }
+                        if close_resp.clicked() {
+                            do_close = true;
+                        }
+                    });
+            });
+
+        hairline(ui);
+
+        if open_palette {
+            self.cmd_query.clear();
+            ui.open_dialog("command-palette");
+        }
+        if do_min {
+            ui.minimize_window();
+        }
+        if do_max {
+            ui.set_window_maximized(!maximized);
+        }
+        if do_close {
+            ui.close_window();
+        }
+    }
+
+    /// Raycast / Linear-style `Ctrl+K` Quick Command Palette for instant server switching & actions.
+    fn render_command_palette(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
+        let pal = theme::palette();
+        let rtl = locale::is_rtl();
+        let running = snap.tunnel.state.is_active();
+        let s = &snap.persisted.settings;
+        let latencies = self.ctrl.latencies_snapshot();
+
+        #[derive(Clone)]
+        enum CmdAction {
+            ToggleConnect,
+            TestAll,
+            UseFastest,
+            TogglePingMode,
+            ToggleRouting,
+            ToggleKillSwitch,
+            ToggleTheme,
+            ToggleLang,
+            GoPage(Page),
+            GoTool(ToolTab),
+            SwitchServer(String),
+        }
+
+        let mut triggered: Option<CmdAction> = None;
+
+        ui.dialog("command-palette")
+            .title(t!("cmd-title"))
+            .children(|ui| {
+                ui.column().w(500).gap(10).items_stretch().children(|ui| {
+                    ui.text_input(&mut self.cmd_query)
+                        .placeholder(t!("cmd-placeholder"))
+                        .w_fill();
+
+                    let q = self.cmd_query.trim().to_ascii_lowercase();
+
+                    let actions: Vec<(IconName, String, String, CmdAction)> = vec![
+                        (
+                            if running {
+                                IconName::Power
+                            } else {
+                                IconName::ShieldCheck
+                            },
+                            if running {
+                                t!("action-disconnect").to_string()
+                            } else {
+                                t!("action-connect").to_string()
+                            },
+                            "Ctrl+Alt+L".into(),
+                            CmdAction::ToggleConnect,
+                        ),
+                        (
+                            IconName::Zap,
+                            t!("servers-test-all").to_string(),
+                            match s.ping_mode {
+                                PingMode::RealDelay => "HTTP".into(),
+                                PingMode::Tcp => "TCP".into(),
+                            },
+                            CmdAction::TestAll,
+                        ),
+                        (
+                            IconName::Sparkle,
+                            t!("servers-use-fastest").to_string(),
+                            String::new(),
+                            CmdAction::UseFastest,
+                        ),
+                        (
+                            IconName::Zap,
+                            format!(
+                                "{} ({} → {})",
+                                t!("servers-col-ping"),
+                                match s.ping_mode {
+                                    PingMode::RealDelay => "HTTP",
+                                    PingMode::Tcp => "TCP",
+                                },
+                                match s.ping_mode {
+                                    PingMode::RealDelay => "TCP",
+                                    PingMode::Tcp => "HTTP",
+                                }
+                            ),
+                            String::new(),
+                            CmdAction::TogglePingMode,
+                        ),
+                        (
+                            IconName::GitBranch,
+                            if s.routing_mode == RoutingMode::Smart {
+                                t!("routing-global").to_string()
+                            } else {
+                                t!("routing-smart").to_string()
+                            },
+                            String::new(),
+                            CmdAction::ToggleRouting,
+                        ),
+                        (
+                            IconName::Shield,
+                            t!("dash-kill-switch-short").to_string(),
+                            if s.kill_switch { "ON" } else { "OFF" }.into(),
+                            CmdAction::ToggleKillSwitch,
+                        ),
+                        (
+                            if s.dark_mode {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            },
+                            t!("theme-switch-tooltip").to_string(),
+                            String::new(),
+                            CmdAction::ToggleTheme,
+                        ),
+                        (
+                            IconName::Globe,
+                            t!("lang-switch-tooltip").to_string(),
+                            String::new(),
+                            CmdAction::ToggleLang,
+                        ),
+                        (
+                            IconName::Plus,
+                            t!("nav-add-connection").to_string(),
+                            String::new(),
+                            CmdAction::GoPage(Page::Add),
+                        ),
+                        (
+                            IconName::Wifi,
+                            t!("sharing-title").to_string(),
+                            String::new(),
+                            CmdAction::GoTool(ToolTab::Sharing),
+                        ),
+                        (
+                            IconName::Zap,
+                            t!("nav-diagnostics").to_string(),
+                            String::new(),
+                            CmdAction::GoTool(ToolTab::Diagnostics),
+                        ),
+                        (
+                            IconName::FileText,
+                            t!("nav-logs").to_string(),
+                            String::new(),
+                            CmdAction::GoTool(ToolTab::Logs),
+                        ),
+                        (
+                            IconName::Settings,
+                            t!("nav-settings").to_string(),
+                            String::new(),
+                            CmdAction::GoPage(Page::Settings),
+                        ),
+                    ];
+
+                    let matched_actions: Vec<_> = actions
+                        .into_iter()
+                        .filter(|(_, label, hint, _)| {
+                            q.is_empty()
+                                || label.to_ascii_lowercase().contains(&q)
+                                || hint.to_ascii_lowercase().contains(&q)
+                        })
+                        .take(7)
+                        .collect();
+
+                    let matched_servers: Vec<_> = snap
+                        .persisted
+                        .servers
+                        .iter()
+                        .filter(|srv| {
+                            q.is_empty()
+                                || srv.name.to_ascii_lowercase().contains(&q)
+                                || srv.server.to_ascii_lowercase().contains(&q)
+                                || srv
+                                    .protocol
+                                    .protocol_label()
+                                    .to_ascii_lowercase()
+                                    .contains(&q)
+                        })
+                        .take(8)
+                        .collect();
+
+                    ui.scroll().w_fill().h(320).children(|ui| {
+                        ui.column().w_fill().gap(4).items_stretch().children(|ui| {
+                            if matched_actions.is_empty() && matched_servers.is_empty() {
+                                ui.column()
+                                    .w_fill()
+                                    .py(36)
+                                    .items_center()
+                                    .children(|ui| {
+                                        ui.text(t!("cmd-empty")).text_sm().muted();
+                                    });
+                                return;
+                            }
+
+                            if !matched_actions.is_empty() {
+                                {
+                                    let hdr = ui
+                                        .text(t!("cmd-section-actions"))
+                                        .text_size(11)
+                                        .font_semibold()
+                                        .muted();
+                                    if rtl {
+                                        hdr.text_align(cpui::Align::End);
+                                    }
+                                }
+                                for (icon, label, hint, act) in &matched_actions {
+                                    let (_, r) = ui
+                                        .row()
+                                        .w_fill()
+                                        .h(34)
+                                        .px(10)
+                                        .gap(8)
+                                        .rounded(8)
+                                        .items_center()
+                                        .justify_between()
+                                        .hover(|st| st.bg(pal.surface_elevated))
+                                        .children_with_response(|ui| {
+                                            let draw_lbl = |ui: &mut Ui<'_>| {
+                                                ui.row().items_center().gap(8).children(|ui| {
+                                                    if rtl {
+                                                        ui.text(label).text_sm().font_medium();
+                                                        ui.icon(*icon)
+                                                            .text_color(pal.primary_hover);
+                                                    } else {
+                                                        ui.icon(*icon)
+                                                            .text_color(pal.primary_hover);
+                                                        ui.text(label).text_sm().font_medium();
+                                                    }
+                                                });
+                                            };
+                                            let draw_hint = |ui: &mut Ui<'_>| {
+                                                if !hint.is_empty() {
+                                                    ui.text(hint).text_size(11).mono().muted();
+                                                }
+                                            };
+                                            if rtl {
+                                                draw_hint(ui);
+                                                draw_lbl(ui);
+                                            } else {
+                                                draw_lbl(ui);
+                                                draw_hint(ui);
+                                            }
+                                        });
+                                    if r.hovered() {
+                                        ui.set_cursor(CursorIcon::Pointer);
+                                    }
+                                    if r.clicked() {
+                                        triggered = Some(act.clone());
+                                    }
+                                }
+                            }
+
+                            if !matched_servers.is_empty() {
+                                if !matched_actions.is_empty() {
+                                    hairline(ui);
+                                }
+                                {
+                                    let hdr = ui
+                                        .text(t!("cmd-section-servers"))
+                                        .text_size(11)
+                                        .font_semibold()
+                                        .muted();
+                                    if rtl {
+                                        hdr.text_align(cpui::Align::End);
+                                    }
+                                }
+                                for srv in &matched_servers {
+                                    let (cc, clean) = extract_country_and_clean_name(&srv.name);
+                                    let lat = latencies.get(&srv.id).copied().flatten();
+                                    let (_, r) = ui
+                                        .row()
+                                        .w_fill()
+                                        .h(34)
+                                        .px(10)
+                                        .gap(8)
+                                        .rounded(8)
+                                        .items_center()
+                                        .justify_between()
+                                        .hover(|st| st.bg(pal.surface_elevated))
+                                        .children_with_response(|ui| {
+                                            let draw_srv = |ui: &mut Ui<'_>| {
+                                                ui.row().items_center().gap(7).children(|ui| {
+                                                    if rtl {
+                                                        ui.text(srv.protocol.protocol_label())
+                                                            .text_size(11)
+                                                            .text_color(pal.route_proxy);
+                                                        ui.text(&clean).text_sm().font_medium();
+                                                        if let Some(c) = &cc {
+                                                            country_flag_canvas(ui, c);
+                                                        }
+                                                    } else {
+                                                        if let Some(c) = &cc {
+                                                            country_flag_canvas(ui, c);
+                                                        }
+                                                        ui.text(&clean).text_sm().font_medium();
+                                                        ui.text(srv.protocol.protocol_label())
+                                                            .text_size(11)
+                                                            .text_color(pal.route_proxy);
+                                                    }
+                                                });
+                                            };
+                                            let draw_ms = |ui: &mut Ui<'_>| {
+                                                if let Some(ms) = lat {
+                                                    pill(
+                                                        ui,
+                                                        format!("{ms} ms"),
+                                                        theme::latency_color(ms),
+                                                    );
+                                                }
+                                            };
+                                            if rtl {
+                                                draw_ms(ui);
+                                                draw_srv(ui);
+                                            } else {
+                                                draw_srv(ui);
+                                                draw_ms(ui);
+                                            }
+                                        });
+                                    if r.hovered() {
+                                        ui.set_cursor(CursorIcon::Pointer);
+                                    }
+                                    if r.clicked() {
+                                        triggered = Some(CmdAction::SwitchServer(srv.id.clone()));
+                                    }
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+
+        if ui.dialog_dismissed("command-palette") {
+            self.cmd_query.clear();
+        }
+
+        if let Some(act) = triggered {
+            self.cmd_query.clear();
+            ui.close_dialog("command-palette");
+            match act {
+                CmdAction::ToggleConnect => {
+                    if running {
+                        self.trigger_disconnect();
+                    } else {
+                        self.trigger_connect();
+                    }
+                }
+                CmdAction::TestAll => self.trigger_test_all(),
+                CmdAction::UseFastest => self.trigger_select_fastest(),
+                CmdAction::TogglePingMode => {
+                    let next = match s.ping_mode {
+                        PingMode::RealDelay => PingMode::Tcp,
+                        PingMode::Tcp => PingMode::RealDelay,
+                    };
+                    self.update_settings(|cfg| cfg.ping_mode = next);
+                }
+                CmdAction::ToggleRouting => {
+                    if !running {
+                        let next = if s.routing_mode == RoutingMode::Smart {
+                            RoutingMode::Global
+                        } else {
+                            RoutingMode::Smart
+                        };
+                        self.update_settings(|cfg| cfg.routing_mode = next);
+                    }
+                }
+                CmdAction::ToggleKillSwitch => {
+                    if snap.elevated {
+                        let next = !s.kill_switch;
+                        self.update_settings(|cfg| cfg.kill_switch = next);
+                    }
+                }
+                CmdAction::ToggleTheme => self.request_toggle_dark_mode(),
+                CmdAction::ToggleLang => self.request_toggle_language(),
+                CmdAction::GoPage(Page::Add) => self.open_add_page(self.page),
+                CmdAction::GoPage(p) => self.page = p,
+                CmdAction::GoTool(t) => {
+                    self.open_tool = t;
+                    self.page = Page::Tools;
+                }
+                CmdAction::SwitchServer(id) => self.trigger_switch_server(id),
+            }
+        }
+    }
+
     fn render_active_page(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
         ui.column().fill().children(|ui| match self.page {
             Page::Home => dashboard::render_home(ui, self, snap),
@@ -1523,22 +2117,39 @@ impl App for LoneShieldApp {
         self.record_speed_sample(&snap);
 
         if snap.tunnel.state.is_active() {
-            ui.request_repaint_after(Duration::from_secs(1));
+            let busy = matches!(
+                snap.tunnel.state,
+                ConnectionState::Starting | ConnectionState::Reconnecting
+            );
+            ui.request_repaint_after(Duration::from_millis(if busy { 40 } else { 85 }));
+        }
+
+        // Global Ctrl+K Command Palette shortcut
+        if let Some(sc) = Shortcut::parse("ctrl-k") {
+            if ui.shortcut_pressed(sc) {
+                self.cmd_query.clear();
+                ui.open_dialog("command-palette");
+            }
         }
 
         let pal = theme::palette();
         let rtl = locale::is_rtl();
-        ui.row().fill().items_stretch().children(|ui| {
-            if rtl {
-                self.render_active_page(ui, &snap);
-                ui.column().w(1).h_fill().bg(pal.border).children(|_| {});
-                self.render_sidebar(ui, &snap);
-            } else {
-                self.render_sidebar(ui, &snap);
-                ui.column().w(1).h_fill().bg(pal.border).children(|_| {});
-                self.render_active_page(ui, &snap);
-            }
+        ui.column().fill().items_stretch().children(|ui| {
+            self.render_titlebar(ui, &snap);
+            ui.row().fill().items_stretch().children(|ui| {
+                if rtl {
+                    self.render_active_page(ui, &snap);
+                    ui.column().w(1).h_fill().bg(pal.border).children(|_| {});
+                    self.render_sidebar(ui, &snap);
+                } else {
+                    self.render_sidebar(ui, &snap);
+                    ui.column().w(1).h_fill().bg(pal.border).children(|_| {});
+                    self.render_active_page(ui, &snap);
+                }
+            });
         });
+
+        self.render_command_palette(ui, &snap);
 
         // Apply deferred theme/language toggles at end of frame so the entire next frame renders consistently!
         if let Some(dark) = self.deferred_dark_mode.take() {
@@ -1784,6 +2395,7 @@ pub fn render_screenshots(
 
         let connected_ts = crate::state::now_ms().saturating_sub(5_055_000);
         app.public_ip = Some("185.199.110.153".into());
+        app.public_ip_country = Some("DE".into());
         app.last_ip_fetch_key = Some((ConnectionState::Connected, Some(connected_ts)));
         app.lan_ip = Some("192.168.1.42".into());
         app.lan_ip_fetched = true;
@@ -1956,7 +2568,7 @@ pub fn render_screenshots(
     let (w, h) = if wide {
         (1920.0, 1080.0)
     } else if narrow {
-        (940.0, 640.0)
+        (1040.0, 680.0)
     } else {
         (1160.0, 760.0)
     };
@@ -2086,10 +2698,10 @@ mod tests {
             )
             .unwrap();
 
-        // Render every page at min_size 940x640 (both Dark and Light) without any panic or missing tooltip!
+        // Render every page at min_size 1040x680 (both Dark and Light) without any panic or missing tooltip!
         let mut harness = Harness::with(
             Setup::new()
-                .size(940, 640)
+                .size(1040, 680)
                 .theme(theme::build_theme(true))
                 .fonts(theme::font_set()),
             app,
