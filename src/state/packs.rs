@@ -9,9 +9,69 @@ pub struct BuiltinPack {
     pub id: &'static str,
     pub action: RuleAction,
     pub suffixes: &'static [&'static str],
+    pub processes: &'static [&'static str],
+}
+
+impl BuiltinPack {
+    pub fn item_count(&self) -> usize {
+        self.suffixes.len() + self.processes.len()
+    }
 }
 
 pub const BUILTIN_PACKS: &[BuiltinPack] = &[
+    BuiltinPack {
+        id: "iran_apps",
+        action: RuleAction::Direct,
+        suffixes: &[
+            "eitaa.com",
+            "bale.ai",
+            "igap.net",
+            "skyroom.online",
+            "digikala.com",
+            "aparat.com",
+            "filimo.com",
+            "telewebion.com",
+            "torob.com",
+            "varzesh3.com",
+            "sheypoor.com",
+            "arvancloud.com",
+            "fidibo.com",
+            "taaghche.com",
+            "neshan.org",
+            "digiato.com",
+            "yasdl.com",
+            "downloadha.com",
+            "softgozar.com",
+            "p30world.com",
+            "sarzamindownload.com",
+        ],
+        processes: &[
+            "eitaa.exe",
+            "bale.exe",
+            "rubika.exe",
+            "soroushplus.exe",
+            "soroush.exe",
+            "igap.exe",
+            "gap.exe",
+            "shad.exe",
+            "skyroom.exe",
+            "aparat.exe",
+            "filimo.exe",
+            "namava.exe",
+            "telewebion.exe",
+            "digikala.exe",
+            "snapp.exe",
+            "tapsi.exe",
+            "divar.exe",
+            "sheypoor.exe",
+            "nobitex.exe",
+            "wallex.exe",
+            "ramzinex.exe",
+            "mofid.exe",
+            "easytrader.exe",
+            "blubank.exe",
+        ],
+    },
     BuiltinPack {
         id: "adblock",
         action: RuleAction::Block,
@@ -33,6 +93,7 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
             "hotjar.com",
             "mixpanel.com",
         ],
+        processes: &[],
     },
     BuiltinPack {
         id: "ai",
@@ -56,6 +117,7 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
             "poe.com",
             "midjourney.com",
         ],
+        processes: &[],
     },
     BuiltinPack {
         id: "dev",
@@ -80,6 +142,7 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
             "cloudflare.com",
             "jetbrains.com",
         ],
+        processes: &[],
     },
     BuiltinPack {
         id: "gaming_stores",
@@ -99,6 +162,7 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
             "playstation.com",
             "xboxlive.com",
         ],
+        processes: &[],
     },
 ];
 
@@ -115,6 +179,16 @@ pub fn expand_effective_rules(
                     id: format!("pack:{}:{}", pack.id, suffix),
                     kind: RuleKind::DomainSuffix,
                     value: suffix.to_string(),
+                    action: pack.action,
+                    enabled: true,
+                    program: None,
+                });
+            }
+            for &proc_name in pack.processes {
+                out.push(RoutingRule {
+                    id: format!("pack:{}:{}", pack.id, proc_name),
+                    kind: RuleKind::ProcessName,
+                    value: proc_name.to_string(),
                     action: pack.action,
                     enabled: true,
                     program: None,
@@ -476,5 +550,46 @@ mod tests {
         );
         assert_eq!(res_ir_tld.action, RuleAction::Direct);
         assert_eq!(res_ir_tld.reason, RouteMatchReason::IranTld);
+
+        // Iranian apps pack matches both non-.ir Iranian domains AND desktop process names
+        let res_ir_com = evaluate_route(
+            "www.digikala.com",
+            None,
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &["iran_apps".into()],
+            &[],
+        );
+        assert_eq!(res_ir_com.action, RuleAction::Direct);
+        assert_eq!(
+            res_ir_com.reason,
+            RouteMatchReason::PackRule {
+                pack_id: "iran_apps".into(),
+                value: "digikala.com".into()
+            }
+        );
+
+        let res_ir_proc = evaluate_route(
+            "cdn.example.net",
+            Some("Eitaa.exe"),
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &["iran_apps".into()],
+            &[],
+        );
+        assert_eq!(res_ir_proc.action, RuleAction::Direct);
+        assert_eq!(
+            res_ir_proc.reason,
+            RouteMatchReason::PackRule {
+                pack_id: "iran_apps".into(),
+                value: "eitaa.exe".into()
+            }
+        );
     }
 }

@@ -172,109 +172,118 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                 );
                                 hairline(ui);
                                 let enabled_packs = &snap.persisted.settings.enabled_packs;
-                                ui.column()
-                                    .fill()
-                                    .gap(8)
-                                    .justify_between()
-                                    .items_stretch()
-                                    .children(|ui| {
-                                        for (idx, pack) in BUILTIN_PACKS.iter().enumerate() {
-                                            if idx > 0 {
-                                                hairline(ui);
-                                            }
-                                            let mut is_on =
-                                                enabled_packs.iter().any(|p| p == pack.id);
-                                            let title = pack_display_name(pack.id);
-                                            let desc = match pack.id {
-                                                "adblock" => t!("pack-adblock-desc").to_string(),
-                                                "ai" => t!("pack-ai-desc").to_string(),
-                                                "dev" => t!("pack-dev-desc").to_string(),
-                                                "gaming_stores" => {
-                                                    t!("pack-gaming-desc").to_string()
+                                ui.scroll().fill().children(|ui| {
+                                    ui.column()
+                                        .w_fill()
+                                        .gap(7)
+                                        .items_stretch()
+                                        .children(|ui| {
+                                            for (idx, pack) in BUILTIN_PACKS.iter().enumerate() {
+                                                if idx > 0 {
+                                                    hairline(ui);
                                                 }
-                                                _ => String::new(),
-                                            };
-                                            ui.column()
-                                                .w_fill()
-                                                .gap(4)
-                                                .items_stretch()
-                                                .children(|ui| {
-                                                    ui.row()
-                                                        .w_fill()
-                                                        .items_center()
-                                                        .justify_between()
-                                                        .gap(8)
-                                                        .children(|ui| {
-                                                            let draw_head = |ui: &mut Ui<'_>| {
-                                                                ui.row()
-                                                                    .items_center()
-                                                                    .gap(6)
-                                                                    .children(|ui| {
-                                                                        if rtl {
-                                                                            pill(
-                                                                                ui,
-                                                                                action_label(
-                                                                                    pack.action,
-                                                                                ),
-                                                                                action_color(
-                                                                                    pack.action,
-                                                                                ),
-                                                                            );
-                                                                            ui.text(format!(
-                                                                                "{title} ({})",
-                                                                                pack.suffixes.len()
-                                                                            ))
-                                                                            .font_semibold()
-                                                                            .truncate();
-                                                                        } else {
-                                                                            ui.text(format!(
-                                                                                "{title} ({})",
-                                                                                pack.suffixes.len()
-                                                                            ))
-                                                                            .font_semibold()
-                                                                            .truncate();
-                                                                            pill(
-                                                                                ui,
-                                                                                action_label(
-                                                                                    pack.action,
-                                                                                ),
-                                                                                action_color(
-                                                                                    pack.action,
-                                                                                ),
-                                                                            );
-                                                                        }
-                                                                    });
-                                                            };
-                                                            let mut draw_sw = |ui: &mut Ui<'_>| {
-                                                                if ui
-                                                                    .switch(&mut is_on, "")
-                                                                    .changed()
-                                                                {
-                                                                    if let Err(e) = app
-                                                                        .ctrl
-                                                                        .toggle_rule_pack(
-                                                                            pack.id, is_on,
-                                                                        )
-                                                                    {
-                                                                        ui.toast(e);
-                                                                    }
-                                                                }
-                                                            };
-                                                            if rtl {
-                                                                draw_sw(ui);
-                                                                draw_head(ui);
-                                                            } else {
-                                                                draw_head(ui);
-                                                                draw_sw(ui);
-                                                            }
-                                                        });
-                                                    let d = ui.text(&desc).text_sm().muted();
-                                                    if rtl {
-                                                        d.text_align(Align::End);
+                                                let mut is_on =
+                                                    enabled_packs.iter().any(|p| p == pack.id);
+                                                let title = pack_display_name(pack.id);
+                                                let desc = match pack.id {
+                                                    "iran_apps" => {
+                                                        t!("pack-iran-apps-desc").to_string()
                                                     }
-                                                });
-                                        }
-                                    });
+                                                    "adblock" => {
+                                                        t!("pack-adblock-desc").to_string()
+                                                    }
+                                                    "ai" => t!("pack-ai-desc").to_string(),
+                                                    "dev" => t!("pack-dev-desc").to_string(),
+                                                    "gaming_stores" => {
+                                                        t!("pack-gaming-desc").to_string()
+                                                    }
+                                                    _ => String::new(),
+                                                };
+                                                ui.column()
+                                                    .w_fill()
+                                                    .gap(3)
+                                                    .items_stretch()
+                                                    .children(|ui| {
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap(8)
+                                                            .children(|ui| {
+                                                                let draw_head = |ui: &mut Ui<'_>| {
+                                                                    ui.row()
+                                                                        .items_center()
+                                                                        .gap(6)
+                                                                        .children(|ui| {
+                                                                            if rtl {
+                                                                                pill(
+                                                                                    ui,
+                                                                                    action_label(
+                                                                                        pack.action,
+                                                                                    ),
+                                                                                    action_color(
+                                                                                        pack.action,
+                                                                                    ),
+                                                                                );
+                                                                                ui.text(format!(
+                                                                                    "{title} ({})",
+                                                                                    pack.item_count()
+                                                                                ))
+                                                                                .text_size(13)
+                                                                                .font_semibold()
+                                                                                .truncate();
+                                                                            } else {
+                                                                                ui.text(format!(
+                                                                                    "{title} ({})",
+                                                                                    pack.item_count()
+                                                                                ))
+                                                                                .text_size(13)
+                                                                                .font_semibold()
+                                                                                .truncate();
+                                                                                pill(
+                                                                                    ui,
+                                                                                    action_label(
+                                                                                        pack.action,
+                                                                                    ),
+                                                                                    action_color(
+                                                                                        pack.action,
+                                                                                    ),
+                                                                                );
+                                                                            }
+                                                                        });
+                                                                };
+                                                                let mut draw_sw =
+                                                                    |ui: &mut Ui<'_>| {
+                                                                        if ui
+                                                                            .switch(&mut is_on, "")
+                                                                            .changed()
+                                                                        {
+                                                                            if let Err(e) = app
+                                                                                .ctrl
+                                                                                .toggle_rule_pack(
+                                                                                    pack.id, is_on,
+                                                                                )
+                                                                            {
+                                                                                ui.toast(e);
+                                                                            }
+                                                                        }
+                                                                    };
+                                                                if rtl {
+                                                                    draw_sw(ui);
+                                                                    draw_head(ui);
+                                                                } else {
+                                                                    draw_head(ui);
+                                                                    draw_sw(ui);
+                                                                }
+                                                            });
+                                                        let d = ui.text(&desc).text_size(11.5).muted();
+                                                        if rtl {
+                                                            d.text_align(Align::End);
+                                                        }
+                                                    });
+                                            }
+                                        });
+                                });
                             });
 
                             // Instant Live Route Tester (always visible right below Rule Packs)
@@ -616,6 +625,7 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
 
 fn pack_display_name(pack_id: &str) -> String {
     match pack_id {
+        "iran_apps" => t!("pack-iran-apps-name").to_string(),
         "adblock" => t!("pack-adblock-name").to_string(),
         "ai" => t!("pack-ai-name").to_string(),
         "dev" => t!("pack-dev-name").to_string(),

@@ -10,7 +10,7 @@
 
 ## English
 
-**LoneShield v3.1** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
+**LoneShield v3.2** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
 Designed with a **frameless integrated custom titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, an **animated dotted World Tunnel Map** (`IR ➔ Exit Node`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with 1-click Ping/Name sorting, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **vector country flags**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
 
 ### Screenshots
@@ -39,8 +39,8 @@ Designed with a **frameless integrated custom titlebar** (with native Windows 11
   - Switch servers in one click while connected from Home, Servers, or the System Tray submenu.
   - Enable **Auto (Fastest)** to emit native `sing-box` `urltest` across all valid servers with automatic low-latency selection.
 - **Smart Routing, Built-in Rule Packs & Route Tester:**
-  - Clean 2-way **Smart (Iran Direct)** vs **Global (All via Proxy)** routing.
-  - **4 Built-in 1-click Rule Packs:** Ad & Tracker Blocker, AI Services (OpenAI/Claude/Gemini/Cursor), Developer Platforms (GitHub/Docker/npm/crates.io/PyPI), and Gaming Stores (Steam/Epic/Battle.net/Riot/EA).
+  - Clean 2-way **Smart (Iran Direct)** vs **Global (All via Proxy)** routing backed by daily **`Chocolate4U/Iran-sing-box-rules`** (`300 KB+` `geosite-ir.srs` + `geoip-ir.srs`) covering `.ir` and tens of thousands of Iran-hosted `.com`/`.net`/`.org` domains, plus automatic **`action: resolve`** before `geoip-ir` in Proxy & LAN Sharing modes.
+  - **5 Built-in 1-click Rule Packs:** **Iranian Apps & Services (Direct — enabled by default)** for Windows desktop apps (`Eitaa`, `Bale`, `Rubika`, `Shad`, `SoroushPlus`, `Skyroom`, exchanges, etc.) & major non-`.ir` sites, Ad & Tracker Blocker, AI Services (OpenAI/Claude/Gemini/Cursor), Developer Platforms (GitHub/Docker/npm/crates.io/PyPI), and Gaming Stores (Steam/Epic/Battle.net/Riot/EA).
   - **Instant Route Tester** to preview whether any domain, IP, or executable goes Direct, Proxy, or Block.
 - **Tools Hub (LAN Sharing · Quick Diagnostics · Live Logs):**
   - **LAN Sharing:** Share your encrypted tunnel with phones, tablets, and consoles on the same Wi-Fi over HTTP/SOCKS5 (`0.0.0.0`), with optional auth, automatic `LocalSubnet`-only Windows Firewall rules, and scannable mobile QR code.
@@ -58,25 +58,25 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=3.1.0 installer\loneshield.nsi
+makensis /DVERSION=3.2.0 installer\loneshield.nsi
 ```
 
 ---
 
 ## فارسی
 
-**LoneShield v3.1** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-نسخه ۳.۱ با **نوار عنوان یکپارچه بدون قاب (Frameless)** همراه با پنجره جستجوی سریع **`Ctrl+K`**، **نقشه نقطه‌ای جهان با قوس نورانی مسیر تونل (`ایران ← سرور مقصد`)**، **سایدبار مدرن راست‌به‌چپ**، گوی تعاملی با انیمیشن تنفس، نمودار منحنی نرم سرعت لحظه‌ای، **نمای دوحالته کارتی و جدولی سرورها با مرتب‌سازی یک‌کلیک بر اساس پینگ**، آیکون هوشمند برنامه‌های فعال، **پرچم کشور کنار آی‌پی عمومی**، موتور پینگ‌گیری دوحالته **`HTTP` (`1-RTT` خام SOCKS5) و `TCP`**، تم تاریک و روشن و فونت داخلی **وزیرمتن (Vazirmatn)** عرضه می‌شود.
+**LoneShield v3.2** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
+نسخه ۳.۲ علاوه بر طراحی مدرن و بدون قاب با پنجره جستجوی سریع **`Ctrl+K`** و **نقشه نقطه‌ای جهان با قوس نورانی مسیر تونل**، روتینگ فوق‌هوشمند ایران را با دیتاست روزانه و کامل **`Chocolate4U/Iran-sing-box-rules`** (`300 KB+`) برای دامنه‌های غیر `.ir` ایرانی، مرحله **`resolve`** پیش از `geoip-ir` در حالت پروکسی محلی و اشتراک LAN، و پک پیش‌فرض **اپلیکیشن‌ها و سرویس‌های ایرانی (مستقیم)** عرضه می‌کند.
 
 ### امکانات کلیدی
 
 - **رابط کاربری حرفه‌ای v3.1 با تم تاریک و روشن:** نوار عنوان یکپارچه با میانبر **`Ctrl+K`**، نقشه نقطه‌ای جهان با مسیر زنده تونل، گوی تعاملی اتصال با هاله تنفسی، نمودار منحنی نرم دانلود/آپلود، آیکون هوشمند برنامه‌های فعال، و نمای دوحالته سرورها (کارتی و جدولی شبیه v2rayN) با مرتب‌سازی خودکار بر اساس سریع‌ترین پینگ.
 - **پشتیبانی از ۷ پروتکل مدرن + اشتراک‌گذاری با QR کد:** `VLESS` (همراه با REALITY، uTLS، Vision و TLS Fragment)، `VMess`، `Trojan`، `Shadowsocks`، `Hysteria2`، `TUIC` و `WireGuard` به‌اضافه درون‌ریزی مستقیم **Clash/Mihomo YAML**، **V2Ray/Xray JSON** و اشتراک‌های Base64.
 - **تعویض یک‌کلیک سرور در حالت متصل و انتخاب خودکار سریع‌ترین سرور (`urltest`):** تغییر سرور بدون قطع دستی از صفحه اصلی، لیست سرورها یا منوی System Tray.
-- **مسیریابی هوشمند، پک‌های آماده قوانین و تستر مسیر:** دو حالت شفاف **هوشمند (ایران مستقیم)** و **سراسری**، ۴ پک یک‌کلیک آماده (مسدودساز تبلیغات، هوش مصنوعی، برنامه‌نویسی و فروشگاه‌های بازی) و تست آنی مسیر دامنه/آی‌پی/برنامه.
+- **مسیریابی فوق‌هوشمند ایران، ۵ پک آماده قوانین و تستر مسیر:** دیتاست کامل روزانه **`Iran-sing-box-rules`** برای همه دامنه‌های `.ir` و غیر `.ir` ایرانی + `resolve` خودکار پیش از `geoip-ir` در حالت پروکسی محلی و اشتراک LAN + ۵ پک یک‌کلیک (اپلیکیشن‌ها و سرویس‌های ایرانی، مسدودساز تبلیغات، هوش مصنوعی، برنامه‌نویسی و فروشگاه‌های بازی) و تست آنی مسیر دامنه/آی‌پی/برنامه.
 - **مرکز ابزارها (اشتراک LAN، عیب‌یابی سریع، گزارش زنده):** اشتراک اتصال با موبایل و کنسول روی وای‌فای همراه با QR کد و فایروال امن `LocalSubnet`، به‌علاوه ۵ تست سریع برای تشخیص مسمومیت DNS (`10.10.34.x`) و آی‌پی خروجی.
 - **امنیت و پشتیبان‌گیری رمزنگاری‌شده (`.lsbackup`):** ذخیره‌سازی امن با Windows DPAPI، پشتیبان‌گیری و بازیابی با استاندارد **Argon2id + XChaCha20-Poly1305**، مسدودسازی نشت **IPv6** در حالت TUN، کیل‌سوئیچ امن فایروال ویندوز، کلید میانبر سراسری **`Ctrl+Alt+L`** و آپدیتر خودکار با بررسی SHA-256.
 
 ### مجوز
 
-کد اصلی LoneShield تحت مجوز **MIT** منتشر شده است. جزئیات مجوز وابستگی‌های متن‌باز (`sing-box`، `CPUI`، `Vazirmatn` و `meta-rules-dat`) در فایل [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) درج شده است.
+کد اصلی LoneShield تحت مجوز **MIT** منتشر شده است. جزئیات مجوز وابستگی‌های متن‌باز (`sing-box`، `CPUI`، `Vazirmatn` و `Iran-sing-box-rules`) در فایل [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) درج شده است.

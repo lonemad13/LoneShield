@@ -2343,7 +2343,12 @@ pub fn render_screenshots(
         );
         {
             let mut g = app.ctrl.data.lock().unwrap_or_else(|e| e.into_inner());
-            g.settings.enabled_packs = vec!["adblock".into(), "ai".into(), "dev".into()];
+            g.settings.enabled_packs = vec![
+                "iran_apps".into(),
+                "adblock".into(),
+                "ai".into(),
+                "dev".into(),
+            ];
             g.settings.lan_share = true;
             g.settings.lan_port = 10809;
             g.settings.lan_auth = true;

@@ -478,29 +478,50 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         }));
     }
 
-    if settings.routing_mode == RoutingMode::Smart {
-        let (user_direct_domains, user_direct_suffixes, user_proxy_domains, user_proxy_suffixes) =
-            collect_dns_rule_lists(&effective_rules);
+    let dns_strategy = if settings.block_ipv6_leaks {
+        "ipv4_only"
+    } else {
+        "prefer_ipv4"
+    };
 
-        // If user rules have priority BEFORE Iran, route explicit Proxy domain overrides to dns-proxy first!
-        if settings.rule_priority == RulePriority::BeforeIran
-            && (!user_proxy_domains.is_empty() || !user_proxy_suffixes.is_empty())
-        {
-            let mut rule = Map::new();
-            rule.insert("action".into(), json!("route"));
-            rule.insert("server".into(), json!(DNS_PROXY));
-            if !user_proxy_domains.is_empty() {
-                rule.insert("domain".into(), json!(user_proxy_domains));
+    if settings.routing_mode == RoutingMode::Smart {
+        let dns_lists = collect_dns_rule_lists(&effective_rules);
+
+        // If user rules have priority BEFORE Iran, route explicit Proxy overrides to dns-proxy first!
+        if settings.rule_priority == RulePriority::BeforeIran {
+            if !dns_lists.proxy_domains.is_empty() || !dns_lists.proxy_suffixes.is_empty() {
+                let mut rule = Map::new();
+                rule.insert("action".into(), json!("route"));
+                rule.insert("server".into(), json!(DNS_PROXY));
+                if !dns_lists.proxy_domains.is_empty() {
+                    rule.insert("domain".into(), json!(dns_lists.proxy_domains));
+                }
+                if !dns_lists.proxy_suffixes.is_empty() {
+                    rule.insert("domain_suffix".into(), json!(dns_lists.proxy_suffixes));
+                }
+                dns_rules.push(Value::Object(rule));
             }
-            if !user_proxy_suffixes.is_empty() {
-                rule.insert("domain_suffix".into(), json!(user_proxy_suffixes));
+            if !dns_lists.proxy_process_regexes.is_empty() {
+                dns_rules.push(json!({
+                    "process_path_regex": dns_lists.proxy_process_regexes,
+                    "action": "route",
+                    "server": DNS_PROXY
+                }));
             }
-            dns_rules.push(Value::Object(rule));
+        }
+
+        // Direct processes (e.g., Iranian desktop apps pack or user Always-Direct apps) resolve via local DNS
+        if !dns_lists.direct_process_regexes.is_empty() {
+            dns_rules.push(json!({
+                "process_path_regex": dns_lists.direct_process_regexes,
+                "action": "route",
+                "server": DNS_DIRECT
+            }));
         }
 
         // Iranian domains -> direct DNS
         let mut ir_suffixes = vec!["ir".to_string()];
-        ir_suffixes.extend(user_direct_suffixes);
+        ir_suffixes.extend(dns_lists.direct_suffixes);
         ir_suffixes.sort_by_key(|s| (s != "ir", s.clone()));
         ir_suffixes.dedup();
 
@@ -508,8 +529,8 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         direct_rule.insert("action".into(), json!("route"));
         direct_rule.insert("server".into(), json!(DNS_DIRECT));
         direct_rule.insert("domain_suffix".into(), json!(ir_suffixes));
-        if !user_direct_domains.is_empty() {
-            direct_rule.insert("domain".into(), json!(user_direct_domains));
+        if !dns_lists.direct_domains.is_empty() {
+            direct_rule.insert("domain".into(), json!(dns_lists.direct_domains));
         }
         dns_rules.push(Value::Object(direct_rule));
 
@@ -581,6 +602,14 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         }));
     }
 
+    let mut domain_inbounds: Vec<&str> = Vec::new();
+    if settings.tunnel_mode == TunnelMode::Proxy {
+        domain_inbounds.push("mixed-in");
+    }
+    if settings.lan_share {
+        domain_inbounds.push("lan-in");
+    }
+
     let mut rule_sets = Vec::new();
     match settings.routing_mode {
         RoutingMode::Smart => {
@@ -605,6 +634,16 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
                     "rule_set": ["geosite-ir"],
                     "outbound": OUTBOUND_DIRECT
                 }));
+                // For Proxy & LAN inbounds (which receive domain names without destination IPs),
+                // resolve unknown non-.ir domains before checking `geoip-ir` so Iran-hosted .com/.net
+                // sites & mobile apps bypass the tunnel even outside TUN mode!
+                if !domain_inbounds.is_empty() {
+                    ir_entries.push(json!({
+                        "inbound": domain_inbounds,
+                        "action": "resolve",
+                        "strategy": dns_strategy
+                    }));
+                }
                 ir_entries.push(json!({
                     "rule_set": ["geoip-ir"],
                     "outbound": OUTBOUND_DIRECT
@@ -657,12 +696,6 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
     if !rule_sets.is_empty() {
         route_obj["rule_set"] = Value::Array(rule_sets);
     }
-
-    let dns_strategy = if settings.block_ipv6_leaks {
-        "ipv4_only"
-    } else {
-        "prefer_ipv4"
-    };
 
     let mut root = json!({
         "log": {
@@ -878,27 +911,49 @@ fn emit_node_outbound(
     Ok(())
 }
 
-fn collect_dns_rule_lists(
-    rules: &[RoutingRule],
-) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
-    let mut d_dom = Vec::new();
-    let mut d_suf = Vec::new();
-    let mut p_dom = Vec::new();
-    let mut p_suf = Vec::new();
+#[derive(Default)]
+struct DnsRuleLists {
+    direct_domains: Vec<String>,
+    direct_suffixes: Vec<String>,
+    direct_process_regexes: Vec<String>,
+    proxy_domains: Vec<String>,
+    proxy_suffixes: Vec<String>,
+    proxy_process_regexes: Vec<String>,
+}
+
+fn collect_dns_rule_lists(rules: &[RoutingRule]) -> DnsRuleLists {
+    let mut out = DnsRuleLists::default();
     for r in rules.iter().filter(|r| r.enabled && r.program.is_none()) {
         match (r.action, r.kind) {
-            (RuleAction::Direct, RuleKind::Domain) => d_dom.push(r.value.clone()),
-            (RuleAction::Direct, RuleKind::DomainSuffix) => d_suf.push(r.value.clone()),
-            (RuleAction::Proxy, RuleKind::Domain) => p_dom.push(r.value.clone()),
-            (RuleAction::Proxy, RuleKind::DomainSuffix) => p_suf.push(r.value.clone()),
+            (RuleAction::Direct, RuleKind::Domain) => out.direct_domains.push(r.value.clone()),
+            (RuleAction::Direct, RuleKind::DomainSuffix) => {
+                out.direct_suffixes.push(r.value.clone());
+            }
+            (RuleAction::Direct, RuleKind::ProcessName) => {
+                out.direct_process_regexes.push(process_path_regex(&r.value));
+            }
+            (RuleAction::Proxy, RuleKind::Domain) => out.proxy_domains.push(r.value.clone()),
+            (RuleAction::Proxy, RuleKind::DomainSuffix) => {
+                out.proxy_suffixes.push(r.value.clone());
+            }
+            (RuleAction::Proxy, RuleKind::ProcessName) => {
+                out.proxy_process_regexes.push(process_path_regex(&r.value));
+            }
             _ => {}
         }
     }
-    for list in [&mut d_dom, &mut d_suf, &mut p_dom, &mut p_suf] {
+    for list in [
+        &mut out.direct_domains,
+        &mut out.direct_suffixes,
+        &mut out.direct_process_regexes,
+        &mut out.proxy_domains,
+        &mut out.proxy_suffixes,
+        &mut out.proxy_process_regexes,
+    ] {
         list.sort();
         list.dedup();
     }
-    (d_dom, d_suf, p_dom, p_suf)
+    out
 }
 
 fn build_custom_route_rules(rules: &[RoutingRule]) -> Vec<Value> {
@@ -1295,11 +1350,21 @@ mod tests {
         .unwrap();
 
         let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
-        // Rule 0: proxy server bootstrap, Rule 1: special.ir -> dns-proxy BEFORE ir suffix!
-        assert_eq!(dns_rules[1]["server"], DNS_PROXY);
-        assert_eq!(dns_rules[1]["domain"][0], "special.ir");
-        assert_eq!(dns_rules[2]["server"], DNS_DIRECT);
-        assert_eq!(dns_rules[2]["domain_suffix"][0], "ir");
+        // special.ir -> dns-proxy must precede the Iranian direct DNS suffix rule!
+        let proxy_idx = dns_rules
+            .iter()
+            .position(|r| r["server"] == DNS_PROXY && r["domain"] == json!(["special.ir"]))
+            .expect("special.ir proxy DNS override");
+        let ir_idx = dns_rules
+            .iter()
+            .position(|r| {
+                r["server"] == DNS_DIRECT
+                    && r["domain_suffix"]
+                        .as_array()
+                        .is_some_and(|arr| arr.first() == Some(&json!("ir")))
+            })
+            .expect("Iranian .ir direct DNS rule");
+        assert!(proxy_idx < ir_idx);
     }
 
     #[test]
@@ -1639,5 +1704,64 @@ mod tests {
         assert_eq!(cfg["route"]["default_interface"], "Ethernet");
         assert_eq!(cfg["inbounds"][0]["users"].as_array().unwrap().len(), 2);
         assert_eq!(cfg["route"]["rules"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn proxy_and_lan_resolve_before_geoip_ir_and_iran_apps_bypass_dns_and_route() {
+        let node = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        let ds = ResolvedDatasets {
+            geoip_path: std::path::PathBuf::from("geoip-ir.srs"),
+            geosite_path: std::path::PathBuf::from("geosite-ir.srs"),
+        };
+        let settings = AppSettings {
+            tunnel_mode: TunnelMode::Proxy,
+            lan_share: true,
+            lan_auth: false,
+            routing_mode: RoutingMode::Smart,
+            enabled_packs: vec!["iran_apps".into()],
+            ..Default::default()
+        };
+        let cfg = compile_tunnel_config(&CompileInput {
+            node: Some(&node),
+            all_nodes: std::slice::from_ref(&node),
+            settings: &settings,
+            rules: &[],
+            datasets: Some(&ds),
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+            probe_port: None,
+        })
+        .unwrap();
+
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        let geosite_idx = route_rules
+            .iter()
+            .position(|r| r["rule_set"] == json!(["geosite-ir"]) && r["outbound"] == OUTBOUND_DIRECT)
+            .expect("geosite-ir direct rule");
+        let resolve_idx = route_rules
+            .iter()
+            .position(|r| r["action"] == "resolve" && r["inbound"] == json!(["mixed-in", "lan-in"]))
+            .expect("resolve action for proxy/lan inbounds");
+        let geoip_idx = route_rules
+            .iter()
+            .position(|r| r["rule_set"] == json!(["geoip-ir"]) && r["outbound"] == OUTBOUND_DIRECT)
+            .expect("geoip-ir direct rule");
+        assert!(geosite_idx < resolve_idx && resolve_idx < geoip_idx);
+
+        // Iranian desktop apps pack must emit both DNS direct process rule AND route direct process rule
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| {
+            r["server"] == DNS_DIRECT
+                && r["process_path_regex"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|v| v.as_str().unwrap_or("").contains("eitaa")))
+        }));
+        assert!(route_rules.iter().any(|r| {
+            r["outbound"] == OUTBOUND_DIRECT
+                && r["process_path_regex"]
+                    .as_array()
+                    .is_some_and(|arr| arr.iter().any(|v| v.as_str().unwrap_or("").contains("eitaa")))
+        }));
     }
 }

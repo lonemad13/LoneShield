@@ -165,6 +165,7 @@ pub fn decrypt_backup(bytes: &[u8], password: &str) -> Result<PersistedState, St
 
     let mut restored: PersistedState = serde_json::from_slice(&plain)
         .map_err(|e| format!("Corrupted backup content: {e}"))?;
+    restored.settings.migrate_legacy_defaults();
     // Reset machine-specific paths/autostart to avoid broken paths on a different PC.
     restored.settings.singbox_path.clear();
     restored.settings.autostart = false;

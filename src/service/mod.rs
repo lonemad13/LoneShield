@@ -92,6 +92,9 @@ impl AppController {
     fn initialize_with_paths(paths: AppPaths) -> Result<(Arc<Self>, Option<String>), String> {
         let store = DpapiStore::new(paths.state_file());
         let (persisted, load_warning) = store.load();
+        if paths.state_file().exists() && load_warning.is_none() {
+            let _ = store.save(&persisted);
+        }
         let http = reqwest::Client::builder()
             .user_agent(format!("LoneShield/{}", env!("CARGO_PKG_VERSION")))
             .build()
@@ -375,14 +378,14 @@ impl AppController {
                     (g.settings.auto_update_datasets, g.settings.clone())
                 };
                 if auto_ds && !c2.supervisor.snapshot().state.is_active() {
-                    let last = c2
-                        .datasets
-                        .status()
-                        .active_meta
-                        .map(|m| m.updated_at)
-                        .unwrap_or(0);
+                    let active_meta = c2.datasets.status().active_meta;
+                    let last = active_meta.as_ref().map(|m| m.updated_at).unwrap_or(0);
+                    let source_changed = active_meta.as_ref().is_some_and(|m| {
+                        m.geoip_url.trim() != settings.geoip_url.trim()
+                            || m.geosite_url.trim() != settings.geosite_url.trim()
+                    });
                     let day_ms = 24 * 60 * 60 * 1000u64;
-                    if now_ms().saturating_sub(last) >= day_ms {
+                    if source_changed || now_ms().saturating_sub(last) >= day_ms {
                         let client = c2.http_client();
                         match c2.datasets.update(&client, &settings).await {
                             Ok(_) => {

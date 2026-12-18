@@ -138,7 +138,8 @@ impl DpapiStore {
         });
 
         match res {
-            Ok(state) => {
+            Ok(mut state) => {
+                state.settings.migrate_legacy_defaults();
                 if state.version > STATE_SCHEMA_VERSION {
                     let warn = format!(
                         "Saved state was created by a newer LoneShield schema (v{} > v{}). Some newer fields may be ignored.",

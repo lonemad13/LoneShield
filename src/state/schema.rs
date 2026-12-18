@@ -8,10 +8,14 @@ pub const STATE_SCHEMA_VERSION: u32 = 1;
 pub const AUTO_DNS: &str = "auto";
 pub const FALLBACK_DIRECT_DNS: &str = "217.218.155.155";
 pub const DEFAULT_PING_URL: &str = "http://cp.cloudflare.com/generate_204";
-pub const DEFAULT_GEOIP_URL: &str =
+pub const LEGACY_META_GEOIP_URL: &str =
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geoip/ir.srs";
-pub const DEFAULT_GEOSITE_URL: &str =
+pub const LEGACY_META_GEOSITE_URL: &str =
     "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/sing/geo/geosite/category-ir.srs";
+pub const DEFAULT_GEOIP_URL: &str =
+    "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geoip-ir.srs";
+pub const DEFAULT_GEOSITE_URL: &str =
+    "https://raw.githubusercontent.com/Chocolate4U/Iran-sing-box-rules/rule-set/geosite-ir.srs";
 
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -709,6 +713,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_false() -> bool {
+    false
+}
+
 fn default_failover_threshold() -> u32 {
     3
 }
@@ -755,8 +763,12 @@ pub struct AppSettings {
     pub tls_fragment_default: bool,
     /// Automatically pick the lowest-latency valid server via native sing-box `urltest`.
     pub auto_select_fastest: bool,
-    /// Enabled built-in rule pack IDs (`adblock`, `ai`, `dev`, `gaming_stores`).
+    /// Enabled built-in rule pack IDs (`iran_apps`, `adblock`, `ai`, `dev`, `gaming_stores`).
     pub enabled_packs: Vec<String>,
+    /// Tracks whether the one-time v3.2 default enablement of `iran_apps` has already run
+    /// (so users who explicitly turn it off keep their preference across restarts).
+    #[serde(default = "default_false")]
+    pub iran_apps_default_applied: bool,
     /// Capture & reject IPv6 outbound traffic in TUN mode so native IPv6 cannot leak outside tunnel.
     pub block_ipv6_leaks: bool,
     /// Expose a local LAN mixed (HTTP + SOCKS5) proxy for phones/consoles on the same Wi-Fi.
@@ -776,6 +788,36 @@ pub struct AppSettings {
 }
 
 impl AppSettings {
+    /// Upgrades untouched legacy defaults from older LoneShield versions while strictly
+    /// preserving any user-customized URLs or explicit pack opt-outs.
+    pub fn migrate_legacy_defaults(&mut self) -> bool {
+        let mut changed = false;
+        if self
+            .geoip_url
+            .trim()
+            .eq_ignore_ascii_case(LEGACY_META_GEOIP_URL)
+        {
+            self.geoip_url = DEFAULT_GEOIP_URL.to_string();
+            changed = true;
+        }
+        if self
+            .geosite_url
+            .trim()
+            .eq_ignore_ascii_case(LEGACY_META_GEOSITE_URL)
+        {
+            self.geosite_url = DEFAULT_GEOSITE_URL.to_string();
+            changed = true;
+        }
+        if !self.iran_apps_default_applied {
+            if !self.enabled_packs.iter().any(|p| p == "iran_apps") {
+                self.enabled_packs.insert(0, "iran_apps".to_string());
+            }
+            self.iran_apps_default_applied = true;
+            changed = true;
+        }
+        changed
+    }
+
     /// Returns a comparable signature of the active LAN sharing config, or `None` when disabled.
     pub fn lan_config_signature(&self) -> Option<String> {
         if !self.lan_share {
@@ -818,7 +860,8 @@ impl Default for AppSettings {
             games: Vec::new(),
             tls_fragment_default: false,
             auto_select_fastest: false,
-            enabled_packs: Vec::new(),
+            enabled_packs: vec!["iran_apps".to_string()],
+            iran_apps_default_applied: true,
             block_ipv6_leaks: true,
             lan_share: false,
             lan_port: 10809,
@@ -936,5 +979,39 @@ mod tests {
         let pw = generate_lan_password();
         assert_eq!(pw.len(), 10);
         assert!(pw.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    #[test]
+    fn legacy_settings_migrate_to_chocolate4u_and_enable_iran_apps_once() {
+        let legacy_json = serde_json::json!({
+            "geoipUrl": LEGACY_META_GEOIP_URL,
+            "geositeUrl": LEGACY_META_GEOSITE_URL,
+            "enabledPacks": ["adblock"]
+        });
+        let mut s: AppSettings = serde_json::from_value(legacy_json).unwrap();
+        assert!(!s.iran_apps_default_applied);
+        assert!(s.migrate_legacy_defaults());
+        assert_eq!(s.geoip_url, DEFAULT_GEOIP_URL);
+        assert_eq!(s.geosite_url, DEFAULT_GEOSITE_URL);
+        assert!(s.enabled_packs.iter().any(|p| p == "iran_apps"));
+        assert!(s.enabled_packs.iter().any(|p| p == "adblock"));
+        assert!(s.iran_apps_default_applied);
+
+        // User explicitly disables iran_apps -> subsequent migrations must NOT re-enable it.
+        s.enabled_packs.retain(|p| p != "iran_apps");
+        assert!(!s.migrate_legacy_defaults());
+        assert!(!s.enabled_packs.iter().any(|p| p == "iran_apps"));
+
+        // Custom dataset URLs must never be overwritten.
+        let custom_json = serde_json::json!({
+            "geoipUrl": "https://example.com/my-geoip.srs",
+            "geositeUrl": "https://example.com/my-geosite.srs",
+            "iranAppsDefaultApplied": true,
+            "enabledPacks": []
+        });
+        let mut custom: AppSettings = serde_json::from_value(custom_json).unwrap();
+        assert!(!custom.migrate_legacy_defaults());
+        assert_eq!(custom.geoip_url, "https://example.com/my-geoip.srs");
+        assert_eq!(custom.geosite_url, "https://example.com/my-geosite.srs");
     }
 }
