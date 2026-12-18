@@ -1,6 +1,7 @@
-//! Reusable LoneShield v2.0 Bento components & custom vector Canvas widgets
-//! (Interactive Power Shield Orb, Dual-Series Speed Sparkline, Signal Strength Bars,
-//! Traffic Split Donut Ring, QR Canvas, and RTL-aware Bento cards/fields/dialogs).
+//! Reusable LoneShield v3.0 Modern Desktop Components & Custom Vector Canvas Widgets:
+//! Tonal borderless wells, hairline dividers, whisper-border cards, RTL-mirrored sidebar items,
+//! horizontal tab strips, Power Shield Orb, dual-series throughput sparkline, signal bars,
+//! traffic split donut ring, 7-day stacked bar chart, and scannable QR canvas.
 
 use crate::core::ConnectionState;
 use crate::state::{DayTraffic, RuleAction};
@@ -12,19 +13,19 @@ use cpui::{
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-/// Static non-scrolling full-viewport page canvas.
-/// Dynamic lists (Active Applications, Server Cards, Custom Rules, Logs) own their own internal scroll.
+/// Static non-scrolling full-viewport page canvas with generous breathing room.
+/// Dynamic lists (Active Apps, Servers, Custom Rules, Logs) own their own internal scroll.
 pub fn static_page(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     ui.column()
         .fill()
-        .px(18)
-        .py(12)
-        .gap(10)
+        .px(22)
+        .py(16)
+        .gap(14)
         .items_stretch()
         .children(body);
 }
 
-/// Compact section intro strip (used on inner tabs like Servers, Rules, Tools, Settings).
+/// Clean page header strip with bold title, subtle subtitle, and trailing action buttons.
 pub fn page_banner(
     ui: &mut Ui<'_>,
     title: impl Into<String>,
@@ -39,13 +40,13 @@ pub fn page_banner(
         .w_fill()
         .items_center()
         .justify_between()
-        .gap(12)
+        .gap(14)
         .children(|ui| {
             let draw_titles = |ui: &mut Ui<'_>| {
                 let col = ui.column().w_fill().gap(2);
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
-                    ui.heading(&title).text_size(20).font_bold();
+                    ui.heading(&title).text_size(21).font_bold();
                     if !subtitle.is_empty() {
                         let txt = ui.text(&subtitle).text_sm().muted();
                         if rtl {
@@ -67,13 +68,13 @@ pub fn page_banner(
         });
 }
 
-/// Primary Bento surface card with subtle elevated hairline border.
+/// Primary architectural surface card with whisper-subtle translucent hairline border.
 pub fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .w_fill()
-        .p(14)
-        .gap(10)
+        .p(16)
+        .gap(12)
         .bg(p.surface)
         .border(1, p.border)
         .rounded_lg()
@@ -81,13 +82,13 @@ pub fn card(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
         .children(body);
 }
 
-/// Full-height stretching Bento surface card (fills available width AND height symmetrically).
+/// Full-height stretching architectural surface card (fills available width AND height cleanly).
 pub fn card_fill(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .fill()
-        .p(14)
-        .gap(10)
+        .p(16)
+        .gap(12)
         .bg(p.surface)
         .border(1, p.border)
         .rounded_lg()
@@ -95,18 +96,193 @@ pub fn card_fill(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
         .children(body);
 }
 
-/// Inset tile container inside a Bento card.
+/// Borderless tonal inset well inside a card (zero box-in-box border fatigue).
 pub fn inset(ui: &mut Ui<'_>, body: impl FnOnce(&mut Ui<'_>)) {
     let p = theme::palette();
     ui.column()
         .w_fill()
-        .p(10)
-        .gap(6)
+        .p(11)
+        .gap(7)
         .bg(p.surface_elevated)
-        .border(1, p.border)
         .rounded_md()
         .items_stretch()
         .children(body);
+}
+
+/// Subtle 1px horizontal hairline divider.
+pub fn hairline(ui: &mut Ui<'_>) {
+    let p = theme::palette();
+    ui.row().w_fill().h(1).bg(p.border).children(|_| {});
+}
+
+/// Subtle 1px vertical hairline divider for unified KPI strips and toolbars.
+pub fn v_hairline(ui: &mut Ui<'_>, height: f32) {
+    let p = theme::palette();
+    ui.column().w(1).h(height).bg(p.border).children(|_| {});
+}
+
+/// Small glowing status dot indicator (10×10).
+pub fn status_dot(ui: &mut Ui<'_>, color: Color) {
+    ui.canvas(10, 10).paint(move |p| {
+        p.rounded(Rect::new(0.2, 0.2, 9.6, 9.6), 4.8, color.alpha(0.24));
+        p.rounded(Rect::new(2.0, 2.0, 6.0, 6.0), 3.0, color);
+    });
+}
+
+/// Flagship RTL-mirrored sidebar navigation row (Linear / Proton VPN style):
+/// Soft violet tinted active state + crisp 3px leading accent bar + silky hover + optional trailing badge.
+pub fn sidebar_nav_item(
+    ui: &mut Ui<'_>,
+    active: bool,
+    icon: IconName,
+    label: &str,
+    badge: Option<(&str, Color)>,
+) -> bool {
+    let pal = theme::palette();
+    let dark = theme::is_dark();
+    let rtl = is_rtl();
+    let bg = if active {
+        pal.primary.alpha(if dark { 0.16 } else { 0.11 })
+    } else {
+        Color::hex(0x000000).alpha(0.0)
+    };
+    let hover_bg = if active {
+        pal.primary.alpha(if dark { 0.21 } else { 0.15 })
+    } else {
+        pal.surface_elevated
+    };
+    let icon_col = if active {
+        pal.primary_hover
+    } else {
+        pal.text_faint
+    };
+    let text_col = if active { pal.text } else { pal.text_secondary };
+
+    let (_, resp) = ui
+        .row()
+        .w_fill()
+        .h(38)
+        .px(10)
+        .gap(10)
+        .bg(bg)
+        .rounded(10)
+        .items_center()
+        .justify_between()
+        .hover(move |s| s.bg(hover_bg))
+        .children_with_response(|ui| {
+            let draw_accent = |ui: &mut Ui<'_>| {
+                if active {
+                    ui.column()
+                        .w(3)
+                        .h(18)
+                        .bg(pal.primary_hover)
+                        .rounded(99)
+                        .children(|_| {});
+                } else {
+                    ui.column().w(3).h(18).children(|_| {});
+                }
+            };
+            let draw_main = |ui: &mut Ui<'_>| {
+                let row = ui.row().w_fill().items_center().gap(9);
+                let row = if rtl { row.justify_end() } else { row };
+                row.children(|ui| {
+                    if rtl {
+                        let t = ui.text(label).text_color(text_col).truncate();
+                        if active {
+                            t.font_semibold();
+                        } else {
+                            t.font_medium();
+                        }
+                        ui.icon(icon).text_color(icon_col);
+                    } else {
+                        ui.icon(icon).text_color(icon_col);
+                        let t = ui.text(label).text_color(text_col).truncate();
+                        if active {
+                            t.font_semibold();
+                        } else {
+                            t.font_medium();
+                        }
+                    }
+                });
+            };
+            let draw_badge = |ui: &mut Ui<'_>| {
+                if let Some((btxt, bcol)) = badge {
+                    if btxt.is_empty() {
+                        status_dot(ui, bcol);
+                    } else {
+                        pill(ui, btxt, bcol);
+                    }
+                }
+            };
+
+            if rtl {
+                draw_badge(ui);
+                draw_main(ui);
+                draw_accent(ui);
+            } else {
+                draw_accent(ui);
+                draw_main(ui);
+                draw_badge(ui);
+            }
+        });
+
+    if resp.hovered() {
+        ui.set_cursor(CursorIcon::Pointer);
+    }
+    resp.clicked()
+}
+
+pub type TabItem<T> = (T, IconName, String, Option<(String, Color)>);
+
+/// Sleek horizontal RTL-aware pill tab bar for Tools, Settings, and Home telemetry switching.
+pub fn tab_bar<T: Copy + PartialEq>(
+    ui: &mut Ui<'_>,
+    current: &mut T,
+    items: &[TabItem<T>],
+) {
+    let p = theme::palette();
+    let rtl = is_rtl();
+    let mut clicked_tab: Option<T> = None;
+
+    let row = ui
+        .row()
+        .w_fill()
+        .p(4)
+        .gap(4)
+        .bg(p.surface)
+        .border(1, p.border)
+        .rounded(12)
+        .items_center();
+    let row = if rtl { row.justify_end() } else { row };
+
+    row.children(|ui| {
+        let mut draw_one = |ui: &mut Ui<'_>, tab: T, icon: IconName, label: &str, badge: Option<&(String, Color)>| {
+            let active = *current == tab;
+            let btn = ui.button(label).small();
+            let btn = if rtl { btn.icon_end(icon) } else { btn.icon(icon) };
+            let resp = if active { btn.primary() } else { btn.ghost() };
+            if resp.clicked() {
+                clicked_tab = Some(tab);
+            }
+            if let Some((btxt, bcol)) = badge {
+                pill(ui, btxt.clone(), *bcol);
+            }
+        };
+
+        if rtl {
+            for (tab, icon, label, badge) in items.iter().rev() {
+                draw_one(ui, *tab, *icon, label, badge.as_ref());
+            }
+        } else {
+            for (tab, icon, label, badge) in items {
+                draw_one(ui, *tab, *icon, label, badge.as_ref());
+            }
+        }
+    });
+
+    if let Some(t) = clicked_tab {
+        *current = t;
+    }
 }
 
 /// RTL-aware labeled form field (right-aligned label in Persian, left-aligned in English).
@@ -121,10 +297,11 @@ pub fn rtl_field(
         if rtl {
             ui.text(&label)
                 .text_sm()
+                .muted()
                 .font_medium()
                 .text_align(Align::End);
         } else {
-            ui.text(&label).text_sm().font_medium();
+            ui.text(&label).text_sm().muted().font_medium();
         }
         control(ui);
     });
@@ -148,43 +325,59 @@ pub fn reconnect_banner(
     busy: bool,
     on_reconnect: impl FnOnce(),
 ) {
+    let p = theme::palette();
     let msg = message.to_string();
     let rtl = is_rtl();
     let mut clicked = false;
-    card(ui, |ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
-            .justify_between()
-            .gap(12)
-            .children(|ui| {
-                let draw_alert = |ui: &mut Ui<'_>| {
-                    ui.row().w_fill().children(|ui| {
-                        ui.alert(&msg).warning();
-                    });
-                };
-                let mut draw_btn = |ui: &mut Ui<'_>| {
-                    if ui
-                        .button(t!("action-reconnect"))
-                        .icon(IconName::Refresh)
-                        .primary()
-                        .small()
-                        .loading(busy)
-                        .disabled(busy)
-                        .clicked()
-                    {
-                        clicked = true;
+
+    ui.row()
+        .w_fill()
+        .px(14)
+        .py(9)
+        .bg(p.warning.alpha(if theme::is_dark() { 0.12 } else { 0.10 }))
+        .border(1, p.warning.alpha(0.32))
+        .rounded(12)
+        .items_center()
+        .justify_between()
+        .gap(12)
+        .children(|ui| {
+            let draw_msg = |ui: &mut Ui<'_>| {
+                ui.row().w_fill().items_center().gap(8).children(|ui| {
+                    if rtl {
+                        ui.text(&msg)
+                            .text_sm()
+                            .font_medium()
+                            .w_fill()
+                            .text_align(Align::End);
+                        ui.icon(IconName::Warning).text_color(p.warning);
+                    } else {
+                        ui.icon(IconName::Warning).text_color(p.warning);
+                        ui.text(&msg).text_sm().font_medium().w_fill();
                     }
-                };
-                if rtl {
-                    draw_btn(ui);
-                    draw_alert(ui);
-                } else {
-                    draw_alert(ui);
-                    draw_btn(ui);
+                });
+            };
+            let mut draw_btn = |ui: &mut Ui<'_>| {
+                if ui
+                    .button(t!("action-reconnect"))
+                    .icon(IconName::Refresh)
+                    .primary()
+                    .small()
+                    .loading(busy)
+                    .disabled(busy)
+                    .clicked()
+                {
+                    clicked = true;
                 }
-            });
-    });
+            };
+            if rtl {
+                draw_btn(ui);
+                draw_msg(ui);
+            } else {
+                draw_msg(ui);
+                draw_btn(ui);
+            }
+        });
+
     if clicked {
         on_reconnect();
     }
@@ -209,7 +402,7 @@ pub fn card_header(
                 let col = ui.column().w_fill().gap(2);
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
-                    ui.heading(&title).font_semibold();
+                    ui.heading(&title).text_size(15).font_semibold();
                     if let Some(sub) = &subtitle {
                         let txt = ui.text(sub).text_sm().muted();
                         if rtl {
@@ -228,7 +421,7 @@ pub fn card_header(
         });
 }
 
-/// RTL-aware label + control row.
+/// RTL-aware label + control row with balanced padding.
 pub fn setting_row(
     ui: &mut Ui<'_>,
     label: impl Into<String>,
@@ -271,8 +464,8 @@ pub fn setting_row(
         });
 }
 
-/// Compact KPI badge used inside the Home Telemetry card.
-pub fn mini_kpi(
+/// Clean borderless KPI cell used inside the unified Home Telemetry strip.
+pub fn kpi_cell(
     ui: &mut Ui<'_>,
     icon: IconName,
     accent: Color,
@@ -281,20 +474,11 @@ pub fn mini_kpi(
 ) {
     let label = label.into();
     let value = value.into();
-    let p = theme::palette();
     let rtl = is_rtl();
-    let col = ui
-        .column()
-        .w_fill()
-        .px(10)
-        .py(8)
-        .gap(3)
-        .bg(p.surface_elevated)
-        .border(1, p.border)
-        .rounded_md();
+    let col = ui.column().w_fill().px(3).py(2).gap(4);
     let col = if rtl { col.items_end() } else { col.items_start() };
     col.children(|ui| {
-        ui.row().items_center().gap(5).children(|ui| {
+        ui.row().items_center().gap(4).children(|ui| {
             if rtl {
                 ui.text(&label).text_sm().muted().truncate();
                 ui.icon(icon).text_color(accent);
@@ -308,6 +492,31 @@ pub fn mini_kpi(
             .font_bold()
             .tabular_nums(true)
             .truncate();
+    });
+}
+
+/// Sleek 4px dual-color ratio bar (Proxy Violet + Direct Sky Cyan) for Active Apps rows.
+pub fn traffic_ratio_bar(ui: &mut Ui<'_>, direct: u64, proxy: u64) {
+    let pal = theme::palette();
+    let total = direct.saturating_add(proxy).max(1);
+    let proxy_frac = (proxy as f32 / total as f32).clamp(0.0, 1.0);
+    let direct_frac = (direct as f32 / total as f32).clamp(0.0, 1.0);
+
+    ui.canvas(Sizing::FILL, 4).paint(move |p| {
+        let (w, h) = p.size();
+        p.rounded(Rect::new(0.0, 0.0, w, h), 2.0, pal.surface_elevated);
+        let pw = w * proxy_frac;
+        let dw = w * direct_frac;
+        if pw > 1.0 {
+            p.rounded(Rect::new(0.0, 0.0, pw, h), 2.0, pal.route_proxy);
+        }
+        if dw > 1.0 {
+            let x = (pw + if pw > 1.0 { 2.0 } else { 0.0 }).min(w);
+            let rw = (w - x).min(dw);
+            if rw > 0.5 {
+                p.rounded(Rect::new(x, 0.0, rw, h), 2.0, pal.route_direct);
+            }
+        }
     });
 }
 
@@ -351,12 +560,12 @@ pub fn action_label(action: RuleAction) -> String {
     }
 }
 
-/// Color-coded pill badge with intrinsic content width (never stretches full-width in cards).
+/// Borderless soft translucent badge with intrinsic content width (Linear/Apple style).
 pub fn pill(ui: &mut Ui<'_>, text: impl Into<String>, color: Color) {
     pill_inner(ui, text.into(), color, None);
 }
 
-/// Color-coded pill badge with hover tooltip (useful for truncated error messages).
+/// Borderless soft translucent badge with hover tooltip.
 pub fn pill_with_tooltip(
     ui: &mut Ui<'_>,
     text: impl Into<String>,
@@ -370,10 +579,9 @@ fn pill_inner(ui: &mut Ui<'_>, text: String, color: Color, tooltip: Option<Strin
     let dark = theme::is_dark();
     let row = ui
         .row()
-        .px(9)
-        .py(3)
-        .bg(color.alpha(if dark { 0.16 } else { 0.11 }))
-        .border(1, color.alpha(if dark { 0.42 } else { 0.36 }))
+        .px(8)
+        .py(2)
+        .bg(color.alpha(if dark { 0.14 } else { 0.10 }))
         .rounded(999)
         .items_center();
     let row = if is_rtl() {
@@ -394,7 +602,7 @@ fn pill_inner(ui: &mut Ui<'_>, text: String, color: Color, tooltip: Option<Strin
     });
 }
 
-/// Interactive centerpiece **Power Shield Orb** (168×168 tactile radial glow + orbital rings + emblem).
+/// Interactive centerpiece **Power Shield Orb** (136×136 silky ambient aura + concentric rings + emblem).
 /// Accessible as a keyboard-operable ARIA Button (`Space` / `Enter` when interactive).
 pub fn power_shield_orb(
     ui: &mut Ui<'_>,
@@ -410,7 +618,7 @@ pub fn power_shield_orb(
         state,
         ConnectionState::Starting | ConnectionState::Stopping | ConnectionState::Reconnecting
     );
-    let orb_size = 118.0;
+    let orb_size = 136.0;
 
     let mut canvas = ui
         .canvas(orb_size, orb_size)
@@ -429,13 +637,13 @@ pub fn power_shield_orb(
         let pressed = can_interact && p.response().pressed();
         let focused = can_interact && p.response().focused();
 
-        // 1. Soft radial aura glow
+        // 1. Soft radial ambient glow
         let aura_alpha = if connected {
-            if hovered { 0.34 } else { 0.25 }
+            if hovered { 0.30 } else { 0.22 }
         } else if hovered {
-            0.28
+            0.26
         } else {
-            0.18
+            0.16
         };
         p.fill_gradient(
             Rect::new(0.0, 0.0, w, h),
@@ -443,34 +651,34 @@ pub fn power_shield_orb(
             GradientShape::Radial,
             &[
                 ColorStop::new(accent.alpha(aura_alpha), 0.0),
-                ColorStop::new(accent.alpha(aura_alpha * 0.45), 0.55),
+                ColorStop::new(accent.alpha(aura_alpha * 0.42), 0.54),
                 ColorStop::new(accent.alpha(0.0), 1.0),
             ],
         );
 
-        // 2. Subtle outer orbital rings (plus crisp keyboard focus ring)
+        // 2. Delicate orbital halo rings + crisp focus ring
         p.circle(
             (cx, cy),
             w * 0.44,
-            if focused { 2.2 } else { 1.2 },
+            if focused { 2.0 } else { 1.0 },
             accent.alpha(if focused {
                 0.85
             } else if connected {
-                0.38
+                0.32
             } else {
-                0.22
+                0.18
             }),
         );
         p.circle(
             (cx, cy),
             w * 0.37,
-            if hovered { 2.0 } else { 1.4 },
-            accent.alpha(if hovered { 0.72 } else { 0.42 }),
+            if hovered { 1.8 } else { 1.2 },
+            accent.alpha(if hovered { 0.65 } else { 0.36 }),
         );
 
         // 3. Tactile core disc with smooth diagonal gradient
         let disc_r = if pressed {
-            w * 0.295
+            w * 0.29
         } else if hovered {
             w * 0.315
         } else {
@@ -486,7 +694,7 @@ pub fn power_shield_orb(
         } else if !can_interact {
             (pal.surface_elevated, pal.surface)
         } else {
-            (Color::hex(0xA855F7), Color::hex(0x6D00C7))
+            (Color::hex(0xA45BFF), Color::hex(0x6E19D1))
         };
         p.fill_gradient(
             disc_rect,
@@ -495,20 +703,20 @@ pub fn power_shield_orb(
             &[ColorStop::new(top_col, 0.0), ColorStop::new(bot_col, 1.0)],
         );
 
-        // Crisp specular rim on core disc
+        // Specular rim
         p.circle(
             (cx, cy),
             disc_r,
-            1.5,
+            1.4,
             if can_interact {
-                Color::hex(0xFFFFFF).alpha(if dark { 0.26 } else { 0.48 })
+                Color::hex(0xFFFFFF).alpha(if dark { 0.24 } else { 0.45 })
             } else {
                 pal.border_strong
             },
         );
 
-        // 4. Center vector icon (high-contrast dark ink on amber busy disc; white on violet/emerald/crimson)
-        let icon_sz = 28.0;
+        // 4. Center vector emblem
+        let icon_sz = 32.0;
         let icon_rect = Rect::new(cx - icon_sz * 0.5, cy - icon_sz * 0.5, icon_sz, icon_sz);
         let icon_name = if connected {
             IconName::ShieldCheck
@@ -516,7 +724,7 @@ pub fn power_shield_orb(
             IconName::Power
         };
         let icon_col = if busy {
-            Color::hex(0x18102E)
+            Color::hex(0x16102B)
         } else if can_interact || connected || state == ConnectionState::Error {
             Color::hex(0xFFFFFF)
         } else {
@@ -532,21 +740,25 @@ pub fn power_shield_orb(
 }
 
 /// Real-time dual-series area & line throughput sparkline (Download Violet + Upload Emerald).
-pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
+pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64], height: f32) {
     let pal = theme::palette();
     let down_vec = down.to_vec();
     let up_vec = up.to_vec();
 
-    ui.canvas(Sizing::FILL, 76).paint(move |p| {
+    ui.canvas(Sizing::FILL, height).paint(move |p| {
         let (w, h) = p.size();
-        let pad_top = 8.0;
+        let pad_top = 10.0;
         let pad_bot = 6.0;
-        let usable_h = (h - pad_top - pad_bot).max(12.0);
+        let usable_h = (h - pad_top - pad_bot).max(16.0);
 
-        p.rounded(Rect::new(0.0, 0.0, w, h), 10.0, pal.surface_elevated);
+        p.rounded(
+            Rect::new(0.0, 0.0, w, h),
+            10.0,
+            pal.surface_elevated.alpha(0.65),
+        );
         for i in 1..=3 {
             let gy = pad_top + usable_h * (i as f32 / 4.0);
-            p.line((8.0, gy), (w - 8.0, gy), 1.0, pal.border.alpha(0.55));
+            p.line((10.0, gy), (w - 10.0, gy), 1.0, pal.border);
         }
 
         let max_val = down_vec
@@ -558,13 +770,13 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
             .max(1024);
 
         let n = down_vec.len().max(2);
-        let step_x = (w - 16.0) / (n - 1) as f32;
+        let step_x = (w - 20.0) / (n - 1) as f32;
 
         if down_vec.len() >= 2 {
             let mut area = Path::default();
             let mut stroke = Path::default();
             for (i, &v) in down_vec.iter().enumerate() {
-                let x = 8.0 + i as f32 * step_x;
+                let x = 10.0 + i as f32 * step_x;
                 let frac = (v as f32 / max_val as f32).clamp(0.0, 1.0);
                 let y = pad_top + usable_h * (1.0 - frac);
                 if i == 0 {
@@ -585,8 +797,8 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
                 FillRule::NonZero,
                 GradientShape::Linear(180.0),
                 &[
-                    ColorStop::new(pal.route_proxy.alpha(0.32), 0.0),
-                    ColorStop::new(pal.route_proxy.alpha(0.02), 1.0),
+                    ColorStop::new(pal.route_proxy.alpha(0.28), 0.0),
+                    ColorStop::new(pal.route_proxy.alpha(0.0), 1.0),
                 ],
                 Rect::new(0.0, pad_top, w, usable_h),
             );
@@ -600,7 +812,7 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
         if up_vec.len() >= 2 {
             let mut stroke = Path::default();
             for (i, &v) in up_vec.iter().enumerate() {
-                let x = 8.0 + i as f32 * step_x;
+                let x = 10.0 + i as f32 * step_x;
                 let frac = (v as f32 / max_val as f32).clamp(0.0, 1.0);
                 let y = pad_top + usable_h * (1.0 - frac);
                 if i == 0 {
@@ -618,7 +830,7 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64]) {
     });
 }
 
-/// Crisp 4-bar cellular-style latency signal indicator for visual Server Cards.
+/// Crisp 4-bar cellular-style latency signal indicator.
 pub fn signal_bars(ui: &mut Ui<'_>, latency: Option<Option<u64>>) {
     let pal = theme::palette();
     let (active_bars, color) = match latency {
@@ -631,27 +843,27 @@ pub fn signal_bars(ui: &mut Ui<'_>, latency: Option<Option<u64>>) {
     };
     let failed = matches!(latency, Some(None));
 
-    ui.canvas(22, 16).paint(move |p| {
-        let heights = [4.0f32, 7.5, 11.0, 15.0];
-        let bar_w = 3.6f32;
-        let gap = 2.2f32;
+    ui.canvas(20, 15).paint(move |p| {
+        let heights = [4.0f32, 7.0, 10.5, 14.0];
+        let bar_w = 3.4f32;
+        let gap = 2.0f32;
         for (i, &bh) in heights.iter().enumerate() {
             let x = i as f32 * (bar_w + gap);
-            let y = 16.0 - bh;
+            let y = 15.0 - bh;
             let col = if i < active_bars {
                 color
             } else if failed {
-                pal.danger.alpha(0.28)
+                pal.danger.alpha(0.26)
             } else {
-                pal.border_strong.alpha(0.55)
+                pal.text_faint.alpha(0.28)
             };
-            p.rounded(Rect::new(x, y, bar_w, bh), 1.5, col);
+            p.rounded(Rect::new(x, y, bar_w, bh), 1.4, col);
         }
     });
 }
 
 /// Circular Traffic Split Donut Ring (Direct Sky Cyan vs Proxy Violet).
-pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
+pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64, size: f32) {
     let pal = theme::palette();
     let total = direct_bytes.saturating_add(proxy_bytes);
     let proxy_frac = if total == 0 {
@@ -661,16 +873,17 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
     };
     let proxy_pct = (proxy_frac * 100.0).round() as u32;
 
-    ui.canvas(60, 60).paint(move |p| {
+    ui.canvas(size, size).paint(move |p| {
         let (w, h) = p.size();
         let center = (w * 0.5, h * 0.5);
         let radius = w * 0.38;
-        let stroke = StrokeStyle::new(6.5).cap(LineCap::Round);
+        let stroke_w = (w * 0.105).clamp(6.0, 8.5);
+        let stroke = StrokeStyle::new(stroke_w).cap(LineCap::Round);
 
         p.circle(
             center,
             radius,
-            6.5,
+            stroke_w,
             if total > 0 {
                 pal.route_direct
             } else {
@@ -691,14 +904,14 @@ pub fn split_donut_ring(ui: &mut Ui<'_>, direct_bytes: u64, proxy_bytes: u64) {
         } else {
             "—".to_string()
         };
-        let font = Font::ui(12.0);
+        let font = Font::ui(if size >= 72.0 { 13.5 } else { 12.0 });
         let tw = p.measure(font, &label);
-        p.text(font, (center.0 - tw * 0.5, center.1 - 7.0), &label, pal.text);
+        p.text(font, (center.0 - tw * 0.5, center.1 - 7.5), &label, pal.text);
     });
 }
 
-/// Stacked 7-day traffic bar chart (Direct in Sky Blue + Proxy in Violet).
-pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic]) {
+/// Stacked 7-day traffic bar chart (Direct Sky Cyan + Proxy Violet).
+pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic], height: f32) {
     let pal = theme::palette();
     let slice = if history.len() > 7 {
         &history[history.len() - 7..]
@@ -731,12 +944,12 @@ pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic]) {
     }
 
     let bars = data.clone();
-    ui.canvas(Sizing::FILL, 54).paint(move |p| {
+    ui.canvas(Sizing::FILL, height).paint(move |p| {
         let (w, h) = p.size();
         let count = bars.len().max(1);
         let slot = w / count as f32;
-        let bar_w = (slot * 0.48).clamp(12.0, 34.0);
-        let chart_h = (h - 6.0).max(20.0);
+        let bar_w = (slot * 0.44).clamp(12.0, 28.0);
+        let chart_h = (h - 4.0).max(20.0);
 
         for (i, (_lbl, direct, proxy)) in bars.iter().enumerate() {
             let x = i as f32 * slot + (slot - bar_w) / 2.0;
@@ -798,17 +1011,21 @@ pub fn qr_code_canvas(ui: &mut Ui<'_>, payload: &str, size: f32) {
         p.rounded(Rect::new(0.0, 0.0, side, side), 12.0, Color::hex(0xFFFFFF));
         let quiet = 3usize;
         let total_mods = width + quiet * 2;
-        if total_mods == 0 {
-            return;
-        }
         let cell = side / total_mods as f32;
-        let dark = Color::hex(0x0F172A);
+        let ink = Color::hex(0x0B0816);
         for y in 0..width {
             for x in 0..width {
                 if colors[y * width + x] {
-                    let rx = (x + quiet) as f32 * cell;
-                    let ry = (y + quiet) as f32 * cell;
-                    p.rect(Rect::new(rx, ry, cell + 0.35, cell + 0.35), dark);
+                    p.rounded(
+                        Rect::new(
+                            (x + quiet) as f32 * cell,
+                            (y + quiet) as f32 * cell,
+                            cell + 0.35,
+                            cell + 0.35,
+                        ),
+                        0.0,
+                        ink,
+                    );
                 }
             }
         }

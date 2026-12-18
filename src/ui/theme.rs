@@ -1,6 +1,7 @@
-//! LoneShield v2.0 Dual-Mode Cosmic Violet Design System for CPUI 0.3.0.
-//! Preserves LoneShield's signature Electric Violet + Sky Cyan + Emerald identity
-//! across both "Cosmic Obsidian" (Dark) and "Pearl Violet" (Light) themes with WCAG AA contrast.
+//! LoneShield v3.0 Dual-Mode Cosmic Violet Design System for CPUI 0.3.0.
+//! Preserves LoneShield's signature Electric Violet + Sky Cyan + Emerald brand identity
+//! while applying modern tonal surface elevation and whisper-subtle translucent hairlines
+//! (inspired by Proton VPN, Linear, and macOS) across both Dark and Light themes.
 
 use cpui::{Color, FontSet, FontSpec, Gradient, Theme};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -41,51 +42,51 @@ pub struct Palette {
 }
 
 pub const DARK: Palette = Palette {
-    bg: Color::hex(0x080512),
-    topbar: Color::hex(0x0E0820),
-    surface: Color::hex(0x130C29),
-    surface_elevated: Color::hex(0x1D143D),
-    border: Color::hex(0x2B1E57),
-    border_strong: Color::hex(0x4C3499),
-    primary: Color::hex(0x8E01FB),
-    primary_hover: Color::hex(0xA855F7),
-    primary_active: Color::hex(0x6D00C7),
+    bg: Color::hex(0x090712),
+    topbar: Color::hex(0x0D0A19),
+    surface: Color::hex(0x130F23),
+    surface_elevated: Color::hex(0x1B1632),
+    border: Color::hex(0x231D3B),
+    border_strong: Color::hex(0x372D5C),
+    primary: Color::hex(0x8B2CF5),
+    primary_hover: Color::hex(0xA45BFF),
+    primary_active: Color::hex(0x6E19D1),
     primary_fg: Color::hex(0xFAF8FF),
-    text: Color::hex(0xF6F3FF),
-    text_secondary: Color::hex(0xB9B0D6),
-    text_faint: Color::hex(0x958CB8),
-    success: Color::hex(0x34D399),
-    warning: Color::hex(0xFBBF24),
-    danger: Color::hex(0xE11D48),
-    danger_hover: Color::hex(0xF43F5E),
-    danger_active: Color::hex(0xBE123C),
+    text: Color::hex(0xF6F4FF),
+    text_secondary: Color::hex(0xA9A2C4),
+    text_faint: Color::hex(0x766E96),
+    success: Color::hex(0x10B981),
+    warning: Color::hex(0xF59E0B),
+    danger: Color::hex(0xF43F5E),
+    danger_hover: Color::hex(0xFB7185),
+    danger_active: Color::hex(0xE11D48),
     route_direct: Color::hex(0x38BDF8),
-    route_proxy: Color::hex(0xB975FA),
+    route_proxy: Color::hex(0xA78BFA),
     route_block: Color::hex(0xFB7185),
 };
 
 pub const LIGHT: Palette = Palette {
-    bg: Color::hex(0xF5F3FA),
-    topbar: Color::hex(0xFFFFFF),
+    bg: Color::hex(0xF6F5FB),
+    topbar: Color::hex(0xEFECF8),
     surface: Color::hex(0xFFFFFF),
-    surface_elevated: Color::hex(0xEFEAF9),
-    border: Color::hex(0xDDD3F4),
-    border_strong: Color::hex(0xBEACEB),
-    primary: Color::hex(0x7318EA),
-    primary_hover: Color::hex(0x8A2DF5),
-    primary_active: Color::hex(0x5B10C2),
+    surface_elevated: Color::hex(0xF3F0FA),
+    border: Color::hex(0xE4DEF2),
+    border_strong: Color::hex(0xC9BEE4),
+    primary: Color::hex(0x7C2AE8),
+    primary_hover: Color::hex(0x9044F5),
+    primary_active: Color::hex(0x6019C2),
     primary_fg: Color::hex(0xFFFFFF),
-    text: Color::hex(0x18102E),
-    text_secondary: Color::hex(0x4C436B),
-    text_faint: Color::hex(0x625882),
-    success: Color::hex(0x047857),
-    warning: Color::hex(0xB45309),
-    danger: Color::hex(0xBE123C),
-    danger_hover: Color::hex(0xE11D48),
-    danger_active: Color::hex(0x9F1239),
-    route_direct: Color::hex(0x0369A1),
-    route_proxy: Color::hex(0x6D28D9),
-    route_block: Color::hex(0xBE123C),
+    text: Color::hex(0x16102B),
+    text_secondary: Color::hex(0x4F466E),
+    text_faint: Color::hex(0x736A91),
+    success: Color::hex(0x059669),
+    warning: Color::hex(0xD97706),
+    danger: Color::hex(0xE11D48),
+    danger_hover: Color::hex(0xF43F5E),
+    danger_active: Color::hex(0xBE123C),
+    route_direct: Color::hex(0x0284C7),
+    route_proxy: Color::hex(0x7C3AED),
+    route_block: Color::hex(0xE11D48),
 };
 
 pub fn palette() -> Palette {
@@ -135,42 +136,43 @@ pub fn build_theme(dark: bool) -> Theme {
         warning_foreground: if dark { p.bg } else { Color::hex(0xFFFFFF) },
         ring: p.primary_hover,
         shadow: if dark {
-            Color::hex(0x000000).alpha(0.36)
+            Color::hex(0x000000).alpha(0.32)
         } else {
-            Color::hex(0x2E1065).alpha(0.10)
+            Color::hex(0x2E1065).alpha(0.08)
         },
         scrim: if dark {
-            Color::hex(0x04020A).alpha(0.74)
+            Color::hex(0x04020A).alpha(0.72)
         } else {
-            Color::hex(0x160C30).alpha(0.42)
+            Color::hex(0x160C30).alpha(0.38)
         },
         tooltip: p.surface_elevated,
         tooltip_foreground: p.text,
-        selection: p.primary.alpha(0.30),
-        font_size: 14.0,
+        selection: p.primary.alpha(0.28),
+        font_size: 13.5,
         font_size_sm: 12.0,
-        font_size_heading: 18.0,
-        font_size_title: 24.0,
+        font_size_heading: 17.0,
+        font_size_title: 22.0,
         radius_sm: 8.0,
         radius: 10.0,
-        radius_lg: 16.0,
+        radius_lg: 14.0,
         spacing: 8.0,
         motion: 0.14,
         ..base
     }
 }
 
+/// Subtle, refined top-wash hero gradient for the Home Connection Stage card.
 pub fn hero_gradient(connected: bool) -> Gradient {
     if is_dark() {
         if connected {
-            Gradient::linear(145.0, Color::hex(0x0C2A27), DARK.surface).via(Color::hex(0x130E2F))
+            Gradient::linear(165.0, Color::hex(0x0E2324), DARK.surface).via(Color::hex(0x121426))
         } else {
-            Gradient::linear(145.0, Color::hex(0x261156), DARK.surface).via(Color::hex(0x170D36))
+            Gradient::linear(165.0, Color::hex(0x1F123E), DARK.surface).via(Color::hex(0x160F2B))
         }
     } else if connected {
-        Gradient::linear(145.0, Color::hex(0xE6FBF3), LIGHT.surface).via(Color::hex(0xF5F3FF))
+        Gradient::linear(165.0, Color::hex(0xEAFBF4), LIGHT.surface).via(Color::hex(0xF8FAFF))
     } else {
-        Gradient::linear(145.0, Color::hex(0xF0E6FF), LIGHT.surface).via(Color::hex(0xF8F5FF))
+        Gradient::linear(165.0, Color::hex(0xF3EBFF), LIGHT.surface).via(Color::hex(0xFAF8FF))
     }
 }
 

@@ -1,14 +1,13 @@
-//! LoneShield v2.1 Static Symmetrical Rules Bento Page:
-//! Exact 50/50 equal-height top row (Routing Mode | Instant Route Tester),
-//! symmetrical 2×2 Built-in Rule Packs toggle grid, and full-height Custom Rules card
-//! with internal table scrolling only (zero outer page scroll).
+//! LoneShield v3.0 Modern Routing Rules Workspace:
+//! Compact unified Routing Mode & Priority strip on top, followed by a balanced full-height
+//! 2-column body (Left/Right mirrored: Curated Rule Packs + Live Route Tester | Custom Rules Manager).
 
 use crate::service::AppSnapshot;
 use crate::state::packs::{evaluate_route, RouteMatchReason, BUILTIN_PACKS};
 use crate::state::{new_id, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority};
 use crate::ui::components::{
-    action_color, action_label, card, card_fill, card_header, inset, page_banner, pill,
-    reconnect_banner, rtl_dialog_actions, setting_row, static_page,
+    action_color, action_label, card, card_fill, card_header, hairline, inset, page_banner, pill,
+    reconnect_banner, rtl_dialog_actions, static_page, v_hairline,
 };
 use crate::ui::locale::is_rtl;
 use crate::ui::{theme, LoneShieldApp};
@@ -50,38 +49,47 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
             });
         }
 
-        // ROW 1: Exact 50/50 equal-width, equal-height symmetrical row (Routing Mode | Route Tester)
+        // Top Unified Routing Mode & Custom Rules Priority Strip
         ui.row()
             .w_fill()
-            .gap(12)
-            .items_stretch()
+            .px(14)
+            .py(10)
+            .gap(14)
+            .bg(pal.surface)
+            .border(1, pal.border)
+            .rounded(12)
+            .items_center()
+            .justify_between()
             .children(|ui| {
-                // 1. Routing Mode + Priority Card
-                card(ui, |ui| {
-                    card_header(ui, t!("rules-mode-card").to_string(), None, |_| {});
-                    let mut rmode = snap.persisted.settings.routing_mode;
-                    let mut rmode_changed = false;
-                    ui.row().disabled(running).children(|ui| {
-                        rmode_changed = ui.segmented(&mut rmode).children(|g| {
-                            g.item(RoutingMode::Smart, t!("routing-smart"));
-                            g.item(RoutingMode::Global, t!("routing-global"));
-                        });
+                let draw_mode = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                    ui.row().items_center().gap(10).children(|ui| {
+                        let mut rmode = snap.persisted.settings.routing_mode;
+                        let mut rmode_changed = false;
+                        if rtl {
+                            ui.row().disabled(running).children(|ui| {
+                                rmode_changed = ui.segmented(&mut rmode).small().children(|g| {
+                                    g.item(RoutingMode::Global, t!("routing-global"));
+                                    g.item(RoutingMode::Smart, t!("routing-smart"));
+                                });
+                            });
+                            ui.text(t!("rules-mode-card")).font_semibold();
+                        } else {
+                            ui.text(t!("rules-mode-card")).font_semibold();
+                            ui.row().disabled(running).children(|ui| {
+                                rmode_changed = ui.segmented(&mut rmode).small().children(|g| {
+                                    g.item(RoutingMode::Smart, t!("routing-smart"));
+                                    g.item(RoutingMode::Global, t!("routing-global"));
+                                });
+                            });
+                        }
+                        if rmode_changed {
+                            app.update_settings(|s| s.routing_mode = rmode);
+                        }
                     });
-                    if rmode_changed {
-                        app.update_settings(|s| s.routing_mode = rmode);
-                    }
-                    let desc = match rmode {
-                        RoutingMode::Smart => t!("routing-smart-desc"),
-                        RoutingMode::Global => t!("routing-global-desc"),
-                    };
-                    if rtl {
-                        ui.text(desc).text_sm().muted().text_align(Align::End);
-                    } else {
-                        ui.text(desc).text_sm().muted();
-                    }
+                };
 
+                let draw_priority = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                     if snap.persisted.settings.routing_mode == RoutingMode::Smart {
-                        ui.separator();
                         let mut priority = snap.persisted.settings.rule_priority;
                         let opts = [
                             (
@@ -93,362 +101,445 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                 t!("rules-priority-before").to_string(),
                             ),
                         ];
-                        setting_row(ui, t!("rules-priority-label").to_string(), None, |ui| {
-                            if ui.select(&mut priority, &opts).disabled(running).changed() {
-                                app.update_settings(|s| s.rule_priority = priority);
+                        ui.row().items_center().gap(10).children(|ui| {
+                            if rtl {
+                                if ui
+                                    .select(&mut priority, &opts)
+                                    .disabled(running)
+                                    .w(260)
+                                    .changed()
+                                {
+                                    app.update_settings(|s| s.rule_priority = priority);
+                                }
+                                ui.text(t!("rules-priority-label")).text_sm().muted();
+                            } else {
+                                ui.text(t!("rules-priority-label")).text_sm().muted();
+                                if ui
+                                    .select(&mut priority, &opts)
+                                    .disabled(running)
+                                    .w(260)
+                                    .changed()
+                                {
+                                    app.update_settings(|s| s.rule_priority = priority);
+                                }
                             }
                         });
+                    } else {
+                        let txt = ui.text(t!("routing-global-desc")).text_sm().muted();
+                        if rtl {
+                            txt.text_align(Align::Start);
+                        }
                     }
-                });
+                };
 
-                // 2. Instant Route Tester Card
-                card(ui, |ui| {
-                    card_header(
-                        ui,
-                        t!("rules-tester-card").to_string(),
-                        Some(t!("rules-tester-desc").to_string()),
-                        |_| {},
-                    );
-                    ui.row().w_fill().items_center().gap(8).children(|ui| {
-                        ui.text_input(&mut app.route_test_host)
-                            .placeholder(t!("rules-tester-host"))
-                            .w_fill();
-                        ui.text_input(&mut app.route_test_app)
-                            .placeholder(t!("rules-tester-app"))
-                            .w(160);
-                    });
-                    if !app.route_test_host.trim().is_empty()
-                        || !app.route_test_app.trim().is_empty()
-                    {
-                        let s = &snap.persisted.settings;
-                        let res = evaluate_route(
-                            &app.route_test_host,
-                            if app.route_test_app.trim().is_empty() {
-                                None
-                            } else {
-                                Some(app.route_test_app.as_str())
-                            },
-                            s.tunnel_mode,
-                            s.block_ipv6_leaks,
-                            s.routing_mode,
-                            s.rule_priority,
-                            &snap.persisted.rules,
-                            &s.enabled_packs,
-                            &s.games,
-                        );
-                        let reason_text = format_route_reason(&res.reason);
-                        inset(ui, |ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(10)
-                                .children(|ui| {
-                                    let draw_result = |ui: &mut Ui<'_>| {
-                                        ui.row().items_center().gap(8).children(|ui| {
-                                            if rtl {
-                                                pill(
-                                                    ui,
-                                                    action_label(res.action),
-                                                    action_color(res.action),
-                                                );
-                                                ui.text(t!("rules-tester-result"))
-                                                    .text_sm()
-                                                    .muted();
-                                            } else {
-                                                ui.text(t!("rules-tester-result"))
-                                                    .text_sm()
-                                                    .muted();
-                                                pill(
-                                                    ui,
-                                                    action_label(res.action),
-                                                    action_color(res.action),
-                                                );
-                                            }
-                                        });
-                                    };
-                                    let draw_reason = |ui: &mut Ui<'_>| {
-                                        let txt = ui.text(&reason_text).text_sm().muted().truncate();
-                                        if rtl {
-                                            txt.text_align(Align::Start);
-                                        }
-                                    };
-                                    if rtl {
-                                        draw_reason(ui);
-                                        draw_result(ui);
-                                    } else {
-                                        draw_result(ui);
-                                        draw_reason(ui);
-                                    }
-                                });
-                        });
-                    }
-                });
+                if rtl {
+                    draw_priority(ui, app);
+                    v_hairline(ui, 22.0);
+                    draw_mode(ui, app);
+                } else {
+                    draw_mode(ui, app);
+                    v_hairline(ui, 22.0);
+                    draw_priority(ui, app);
+                }
             });
 
-        // ROW 2: Built-in Rule Packs — exact 2×2 symmetrical equal-width, equal-height grid!
-        card(ui, |ui| {
-            card_header(
-                ui,
-                t!("rules-packs-card").to_string(),
-                Some(t!("rules-packs-desc").to_string()),
-                |_| {},
-            );
-            let enabled_packs = &snap.persisted.settings.enabled_packs;
-            for chunk in BUILTIN_PACKS.chunks(2) {
-                ui.row()
-                    .w_fill()
-                    .gap(10)
-                    .items_stretch()
-                    .children(|ui| {
-                        for pack in chunk {
-                            let mut is_on = enabled_packs.iter().any(|p| p == pack.id);
-                            let title = pack_display_name(pack.id);
-                            let desc = match pack.id {
-                                "adblock" => t!("pack-adblock-desc").to_string(),
-                                "ai" => t!("pack-ai-desc").to_string(),
-                                "dev" => t!("pack-dev-desc").to_string(),
-                                "gaming_stores" => t!("pack-gaming-desc").to_string(),
-                                _ => String::new(),
-                            };
-                            ui.column()
-                                .w_fill()
-                                .p(11)
-                                .gap(5)
-                                .bg(pal.surface_elevated)
-                                .border(
-                                    1,
-                                    if is_on {
-                                        action_color(pack.action).alpha(0.55)
-                                    } else {
-                                        pal.border
-                                    },
-                                )
-                                .rounded_md()
-                                .items_stretch()
-                                .children(|ui| {
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(8)
-                                        .children(|ui| {
-                                            let draw_head = |ui: &mut Ui<'_>| {
-                                                ui.row().items_center().gap(7).children(|ui| {
-                                                    ui.text(format!(
-                                                        "{title} ({})",
-                                                        pack.suffixes.len()
-                                                    ))
-                                                    .font_semibold()
-                                                    .truncate();
-                                                    pill(
-                                                        ui,
-                                                        action_label(pack.action),
-                                                        action_color(pack.action),
-                                                    );
-                                                });
-                                            };
-                                            let mut draw_sw = |ui: &mut Ui<'_>| {
-                                                if ui.switch(&mut is_on, "").changed() {
-                                                    if let Err(e) =
-                                                        app.ctrl.toggle_rule_pack(pack.id, is_on)
-                                                    {
-                                                        ui.toast(e);
-                                                    }
-                                                }
-                                            };
-                                            if rtl {
-                                                draw_sw(ui);
-                                                draw_head(ui);
-                                            } else {
-                                                draw_head(ui);
-                                                draw_sw(ui);
-                                            }
-                                        });
-                                    let d = ui.text(&desc).text_sm().muted();
-                                    if rtl {
-                                        d.text_align(Align::End);
-                                    }
-                                });
-                        }
-                    });
-            }
-        });
-
-        // ROW 3: Full-height Custom Rules Editor Card (internal scroll only on the table!)
+        // Balanced Full-Height 2-Column Workspace (Packs + Route Tester | Custom Rules)
         let rules = snap.persisted.rules.clone();
         let mut remove_idx: Option<usize> = None;
         let mut toggle_idx: Option<usize> = None;
         let mut cycle_idx: Option<usize> = None;
 
-        card_fill(ui, |ui| {
-            card_header(
-                ui,
-                t!("rules-custom-card", count = rules.len()).to_string(),
-                None,
-                |ui| {
-                    if ui
-                        .button(t!("action-export"))
-                        .icon(IconName::Copy)
-                        .outline()
-                        .small()
-                        .clicked()
-                    {
-                        let json = app.ctrl.export_rules_json();
-                        ui.copy_text(&json);
-                        ui.toast(t!("action-copied"));
-                    }
-                    if ui
-                        .button(t!("action-import"))
-                        .icon(IconName::Upload)
-                        .outline()
-                        .small()
-                        .clicked()
-                    {
-                        app.import_rules_text.clear();
-                        ui.open_dialog("import-rules");
-                    }
-                },
-            );
+        ui.row()
+            .fill()
+            .gap(14)
+            .items_stretch()
+            .children(|ui| {
+                // Column A (390px): Built-in Rule Packs + Always-Visible Live Route Tester
+                let draw_packs_and_tester = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                    ui.column()
+                        .w(390)
+                        .h_fill()
+                        .gap(12)
+                        .items_stretch()
+                        .children(|ui| {
+                            // Built-in Curated Rule Packs (clean macOS grouped list with hairlines!)
+                            card_fill(ui, |ui| {
+                                card_header(
+                                    ui,
+                                    t!("rules-packs-card").to_string(),
+                                    Some(t!("rules-packs-desc").to_string()),
+                                    |_| {},
+                                );
+                                hairline(ui);
+                                let enabled_packs = &snap.persisted.settings.enabled_packs;
+                                ui.column()
+                                    .fill()
+                                    .gap(8)
+                                    .justify_between()
+                                    .items_stretch()
+                                    .children(|ui| {
+                                        for (idx, pack) in BUILTIN_PACKS.iter().enumerate() {
+                                            if idx > 0 {
+                                                hairline(ui);
+                                            }
+                                            let mut is_on =
+                                                enabled_packs.iter().any(|p| p == pack.id);
+                                            let title = pack_display_name(pack.id);
+                                            let desc = match pack.id {
+                                                "adblock" => t!("pack-adblock-desc").to_string(),
+                                                "ai" => t!("pack-ai-desc").to_string(),
+                                                "dev" => t!("pack-dev-desc").to_string(),
+                                                "gaming_stores" => {
+                                                    t!("pack-gaming-desc").to_string()
+                                                }
+                                                _ => String::new(),
+                                            };
+                                            ui.column()
+                                                .w_fill()
+                                                .gap(4)
+                                                .items_stretch()
+                                                .children(|ui| {
+                                                    ui.row()
+                                                        .w_fill()
+                                                        .items_center()
+                                                        .justify_between()
+                                                        .gap(8)
+                                                        .children(|ui| {
+                                                            let draw_head = |ui: &mut Ui<'_>| {
+                                                                ui.row()
+                                                                    .items_center()
+                                                                    .gap(6)
+                                                                    .children(|ui| {
+                                                                        if rtl {
+                                                                            pill(
+                                                                                ui,
+                                                                                action_label(
+                                                                                    pack.action,
+                                                                                ),
+                                                                                action_color(
+                                                                                    pack.action,
+                                                                                ),
+                                                                            );
+                                                                            ui.text(format!(
+                                                                                "{title} ({})",
+                                                                                pack.suffixes.len()
+                                                                            ))
+                                                                            .font_semibold()
+                                                                            .truncate();
+                                                                        } else {
+                                                                            ui.text(format!(
+                                                                                "{title} ({})",
+                                                                                pack.suffixes.len()
+                                                                            ))
+                                                                            .font_semibold()
+                                                                            .truncate();
+                                                                            pill(
+                                                                                ui,
+                                                                                action_label(
+                                                                                    pack.action,
+                                                                                ),
+                                                                                action_color(
+                                                                                    pack.action,
+                                                                                ),
+                                                                            );
+                                                                        }
+                                                                    });
+                                                            };
+                                                            let mut draw_sw = |ui: &mut Ui<'_>| {
+                                                                if ui
+                                                                    .switch(&mut is_on, "")
+                                                                    .changed()
+                                                                {
+                                                                    if let Err(e) = app
+                                                                        .ctrl
+                                                                        .toggle_rule_pack(
+                                                                            pack.id, is_on,
+                                                                        )
+                                                                    {
+                                                                        ui.toast(e);
+                                                                    }
+                                                                }
+                                                            };
+                                                            if rtl {
+                                                                draw_sw(ui);
+                                                                draw_head(ui);
+                                                            } else {
+                                                                draw_head(ui);
+                                                                draw_sw(ui);
+                                                            }
+                                                        });
+                                                    let d = ui.text(&desc).text_sm().muted();
+                                                    if rtl {
+                                                        d.text_align(Align::End);
+                                                    }
+                                                });
+                                        }
+                                    });
+                            });
 
-            let kind_opts = [
-                (RuleKind::DomainSuffix, t!("rules-kind-suffix").to_string()),
-                (RuleKind::Domain, t!("rules-kind-domain").to_string()),
-                (RuleKind::Ip, t!("rules-kind-ip").to_string()),
-                (RuleKind::Cidr, t!("rules-kind-cidr").to_string()),
-                (RuleKind::ProcessName, t!("rules-kind-process").to_string()),
-            ];
-            let action_opts = [
-                (RuleAction::Direct, t!("rules-action-direct").to_string()),
-                (RuleAction::Proxy, t!("rules-action-proxy").to_string()),
-                (RuleAction::Block, t!("rules-action-block").to_string()),
-            ];
+                            // Instant Live Route Tester (always visible right below Rule Packs)
+                            card(ui, |ui| {
+                                card_header(ui, t!("rules-tester-card").to_string(), None, |_| {});
+                                ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                    ui.text_input(&mut app.route_test_host)
+                                        .placeholder(t!("rules-tester-host"))
+                                        .w_fill();
+                                    ui.text_input(&mut app.route_test_app)
+                                        .placeholder(t!("rules-tester-app"))
+                                        .w(144);
+                                });
+                                if !app.route_test_host.trim().is_empty()
+                                    || !app.route_test_app.trim().is_empty()
+                                {
+                                    let s = &snap.persisted.settings;
+                                    let res = evaluate_route(
+                                        &app.route_test_host,
+                                        if app.route_test_app.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(app.route_test_app.as_str())
+                                        },
+                                        s.tunnel_mode,
+                                        s.block_ipv6_leaks,
+                                        s.routing_mode,
+                                        s.rule_priority,
+                                        &snap.persisted.rules,
+                                        &s.enabled_packs,
+                                        &s.games,
+                                    );
+                                    let reason_text = format_route_reason(&res.reason);
+                                    inset(ui, |ui| {
+                                        ui.row()
+                                            .w_fill()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap(8)
+                                            .children(|ui| {
+                                                let draw_badge = |ui: &mut Ui<'_>| {
+                                                    pill(
+                                                        ui,
+                                                        action_label(res.action),
+                                                        action_color(res.action),
+                                                    );
+                                                };
+                                                let draw_reason = |ui: &mut Ui<'_>| {
+                                                    let t = ui
+                                                        .text(&reason_text)
+                                                        .text_sm()
+                                                        .muted()
+                                                        .truncate();
+                                                    if rtl {
+                                                        t.text_align(Align::End);
+                                                    }
+                                                };
+                                                if rtl {
+                                                    draw_reason(ui);
+                                                    draw_badge(ui);
+                                                } else {
+                                                    draw_badge(ui);
+                                                    draw_reason(ui);
+                                                }
+                                            });
+                                    });
+                                }
+                            });
+                        });
+                };
 
-            ui.row().w_fill().items_center().gap(8).children(|ui| {
-                ui.select(&mut app.new_rule_kind, &kind_opts).w(134);
-                if ui
-                    .text_input(&mut app.new_rule_value)
-                    .placeholder(t!("rules-add-placeholder"))
-                    .w_fill()
-                    .changed()
-                {
-                    app.rule_error = None;
-                }
-                if app.new_rule_kind != RuleKind::ProcessName {
-                    ui.text_input(&mut app.new_rule_scope)
-                        .placeholder(t!("rules-scope-placeholder"))
-                        .w(160);
-                }
-                ui.select(&mut app.new_rule_action, &action_opts).w(108);
-                if ui
-                    .button(t!("action-add"))
-                    .icon(IconName::Plus)
-                    .primary()
-                    .clicked()
-                {
-                    let candidate = RoutingRule {
-                        id: new_id(),
-                        kind: app.new_rule_kind,
-                        value: app.new_rule_value.clone(),
-                        action: app.new_rule_action,
-                        enabled: true,
-                        program: if app.new_rule_scope.trim().is_empty() {
-                            None
-                        } else {
-                            Some(app.new_rule_scope.clone())
-                        },
-                    };
-                    match candidate.normalize() {
-                        Ok(clean) => {
-                            let mut next = rules.clone();
-                            next.insert(0, clean);
-                            if let Err(e) = app.ctrl.save_rules(next) {
-                                app.rule_error = Some(e);
-                            } else {
-                                app.new_rule_value.clear();
-                                app.new_rule_scope.clear();
-                                app.rule_error = None;
-                            }
+                // Column B (fill): Custom Rules Editor
+                let mut draw_custom_rules = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                    card_fill(ui, |ui| {
+                        card_header(
+                            ui,
+                            t!("rules-custom-card", count = rules.len()).to_string(),
+                            None,
+                            |ui| {
+                                if ui
+                                    .button(t!("action-export"))
+                                    .icon(IconName::Copy)
+                                    .ghost()
+                                    .small()
+                                    .clicked()
+                                {
+                                    let json = app.ctrl.export_rules_json();
+                                    ui.copy_text(&json);
+                                    ui.toast(t!("action-copied"));
+                                }
+                                if ui
+                                    .button(t!("action-import"))
+                                    .icon(IconName::Upload)
+                                    .ghost()
+                                    .small()
+                                    .clicked()
+                                {
+                                    app.import_rules_text.clear();
+                                    ui.open_dialog("import-rules");
+                                }
+                            },
+                        );
+
+                        let kind_opts = [
+                            (RuleKind::DomainSuffix, t!("rules-kind-suffix").to_string()),
+                            (RuleKind::Domain, t!("rules-kind-domain").to_string()),
+                            (RuleKind::Ip, t!("rules-kind-ip").to_string()),
+                            (RuleKind::Cidr, t!("rules-kind-cidr").to_string()),
+                            (RuleKind::ProcessName, t!("rules-kind-process").to_string()),
+                        ];
+                        let action_opts = [
+                            (RuleAction::Direct, t!("rules-action-direct").to_string()),
+                            (RuleAction::Proxy, t!("rules-action-proxy").to_string()),
+                            (RuleAction::Block, t!("rules-action-block").to_string()),
+                        ];
+
+                        // Sleek 2-row inline add strip so inputs never cramp at 940px–1160px
+                        ui.column().w_fill().gap(8).items_stretch().children(|ui| {
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                ui.select(&mut app.new_rule_kind, &kind_opts).w(146);
+                                if ui
+                                    .text_input(&mut app.new_rule_value)
+                                    .placeholder(t!("rules-add-placeholder"))
+                                    .w_fill()
+                                    .changed()
+                                {
+                                    app.rule_error = None;
+                                }
+                            });
+                            ui.row().w_fill().items_center().gap(6).children(|ui| {
+                                if app.new_rule_kind != RuleKind::ProcessName {
+                                    ui.text_input(&mut app.new_rule_scope)
+                                        .placeholder(t!("rules-scope-placeholder"))
+                                        .w_fill();
+                                } else {
+                                    ui.column().w_fill().children(|_| {});
+                                }
+                                ui.select(&mut app.new_rule_action, &action_opts).w(104);
+                                if ui
+                                    .button(t!("action-add"))
+                                    .icon(IconName::Plus)
+                                    .primary()
+                                    .small()
+                                    .clicked()
+                                {
+                                    let candidate = RoutingRule {
+                                        id: new_id(),
+                                        kind: app.new_rule_kind,
+                                        value: app.new_rule_value.clone(),
+                                        action: app.new_rule_action,
+                                        enabled: true,
+                                        program: if app.new_rule_scope.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(app.new_rule_scope.clone())
+                                        },
+                                    };
+                                    match candidate.normalize() {
+                                        Ok(clean) => {
+                                            let mut next = rules.clone();
+                                            next.insert(0, clean);
+                                            if let Err(e) = app.ctrl.save_rules(next) {
+                                                app.rule_error = Some(e);
+                                            } else {
+                                                app.new_rule_value.clear();
+                                                app.new_rule_scope.clear();
+                                                app.rule_error = None;
+                                            }
+                                        }
+                                        Err(e) => app.rule_error = Some(e),
+                                    }
+                                }
+                            });
+                        });
+
+                        if let Some(err) = &app.rule_error {
+                            ui.text(err).text_sm().text_color(pal.danger);
                         }
-                        Err(e) => app.rule_error = Some(e),
-                    }
+
+                        hairline(ui);
+
+                        if rules.is_empty() {
+                            ui.column()
+                                .fill()
+                                .items_center()
+                                .justify_center()
+                                .gap(6)
+                                .children(|ui| {
+                                    ui.icon(IconName::GitBranch).text_color(pal.text_faint);
+                                    ui.text(t!("rules-empty")).text_sm().muted();
+                                });
+                        } else {
+                            ui.scroll().fill().children(|ui| {
+                                let c_on = t!("rules-col-on").to_string();
+                                let c_type = t!("rules-col-type").to_string();
+                                let c_match = t!("rules-col-match").to_string();
+                                let c_app = t!("rules-col-app").to_string();
+                                let c_action = t!("rules-col-action").to_string();
+                                let c_ops = t!("servers-col-actions").to_string();
+                                let cols = [
+                                    TableColumn::new(&c_on).w(40),
+                                    TableColumn::new(&c_type).w(96),
+                                    TableColumn::new(&c_match).w_fill(),
+                                    TableColumn::new(&c_app).w(94),
+                                    TableColumn::new(&c_action).w(94),
+                                    TableColumn::new(&c_ops).w(48),
+                                ];
+                                ui.table(&cols, rules.len()).show(|row, idx| {
+                                    let r = &rules[idx];
+                                    row.cell(|ui| {
+                                        let mut en = r.enabled;
+                                        if ui.checkbox(&mut en, "").changed() {
+                                            toggle_idx = Some(idx);
+                                        }
+                                    });
+                                    row.text(match r.kind {
+                                        RuleKind::Domain => t!("rules-kind-domain").to_string(),
+                                        RuleKind::DomainSuffix => {
+                                            t!("rules-kind-suffix").to_string()
+                                        }
+                                        RuleKind::Ip => t!("rules-kind-ip").to_string(),
+                                        RuleKind::Cidr => t!("rules-kind-cidr").to_string(),
+                                        RuleKind::ProcessName => {
+                                            t!("rules-kind-process").to_string()
+                                        }
+                                    });
+                                    row.text(&r.value);
+                                    row.text(r.program.as_deref().unwrap_or("—"));
+                                    row.cell(|ui| {
+                                        if ui
+                                            .button(action_label(r.action))
+                                            .small()
+                                            .ghost()
+                                            .clicked()
+                                        {
+                                            cycle_idx = Some(idx);
+                                        }
+                                    });
+                                    row.cell(|ui| {
+                                        if ui
+                                            .button(t!("action-delete"))
+                                            .icon(IconName::Trash)
+                                            .icon_only()
+                                            .ghost()
+                                            .small()
+                                            .tooltip(t!("action-delete"))
+                                            .clicked()
+                                        {
+                                            remove_idx = Some(idx);
+                                        }
+                                    });
+                                });
+                            });
+                        }
+                    });
+                };
+
+                if rtl {
+                    draw_custom_rules(ui, app);
+                    draw_packs_and_tester(ui, app);
+                } else {
+                    draw_packs_and_tester(ui, app);
+                    draw_custom_rules(ui, app);
                 }
             });
-
-            if let Some(err) = &app.rule_error {
-                ui.text(err).text_sm().text_color(pal.danger);
-            }
-
-            if rules.is_empty() {
-                ui.column()
-                    .fill()
-                    .items_center()
-                    .justify_center()
-                    .gap(6)
-                    .children(|ui| {
-                        ui.icon(IconName::GitBranch).text_color(pal.text_faint);
-                        ui.text(t!("rules-empty")).text_sm().muted();
-                    });
-            } else {
-                ui.scroll().fill().children(|ui| {
-                    let c_on = t!("rules-col-on").to_string();
-                    let c_type = t!("rules-col-type").to_string();
-                    let c_match = t!("rules-col-match").to_string();
-                    let c_app = t!("rules-col-app").to_string();
-                    let c_action = t!("rules-col-action").to_string();
-                    let c_ops = t!("servers-col-actions").to_string();
-                    let cols = [
-                        TableColumn::new(&c_on).w(48),
-                        TableColumn::new(&c_type).w(112),
-                        TableColumn::new(&c_match).w_fill(),
-                        TableColumn::new(&c_app).w(120),
-                        TableColumn::new(&c_action).w(110),
-                        TableColumn::new(&c_ops).w(84),
-                    ];
-                    ui.table(&cols, rules.len()).show(|row, idx| {
-                        let r = &rules[idx];
-                        row.cell(|ui| {
-                            let mut en = r.enabled;
-                            if ui.checkbox(&mut en, "").changed() {
-                                toggle_idx = Some(idx);
-                            }
-                        });
-                        row.text(match r.kind {
-                            RuleKind::Domain => t!("rules-kind-domain").to_string(),
-                            RuleKind::DomainSuffix => t!("rules-kind-suffix").to_string(),
-                            RuleKind::Ip => t!("rules-kind-ip").to_string(),
-                            RuleKind::Cidr => t!("rules-kind-cidr").to_string(),
-                            RuleKind::ProcessName => t!("rules-kind-process").to_string(),
-                        });
-                        row.text(&r.value);
-                        row.text(r.program.as_deref().unwrap_or("—"));
-                        row.cell(|ui| {
-                            if ui
-                                .button(action_label(r.action))
-                                .small()
-                                .outline()
-                                .clicked()
-                            {
-                                cycle_idx = Some(idx);
-                            }
-                        });
-                        row.cell(|ui| {
-                            if ui
-                                .button(t!("action-delete"))
-                                .icon(IconName::Trash)
-                                .icon_only()
-                                .ghost()
-                                .small()
-                                .tooltip(t!("action-delete"))
-                                .clicked()
-                            {
-                                remove_idx = Some(idx);
-                            }
-                        });
-                    });
-                });
-            }
-        });
 
         if let Some(idx) = toggle_idx {
             let mut next = rules.clone();

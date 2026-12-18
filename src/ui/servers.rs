@@ -1,6 +1,7 @@
-//! LoneShield v2.1 Static Server Cards & Subscriptions page + unified Add Connection sheet.
-//! Zero outer page scroll — Server cards render crisp vector country flags, realistic ping badges,
-//! and scroll internally inside their dedicated viewport while header, filters, and subscriptions stay pinned.
+//! LoneShield v3.0 Modern Servers & Subscriptions Workspace:
+//! Dual Grid (calm 2-row hover cards with emerald leading accent bar) + List (compact v2rayN-style
+//! scannable rows), dual HTTP 1-RTT / TCPing ping switcher, slim pinned subscription strip,
+//! and clean unified Add Connection sheet.
 
 use crate::core::ConnectionState;
 use crate::parser::uri::encode_uri;
@@ -8,16 +9,17 @@ use crate::parser::{looks_like_subscription_url, parse_import_text};
 use crate::service::AppSnapshot;
 use crate::state::{PingMode, ServerNode};
 use crate::ui::components::{
-    card, card_fill, card_header, inset, page_banner, pill, pill_with_tooltip, qr_code_canvas,
-    rtl_dialog_actions, rtl_field, signal_bars, static_page,
+    card, card_fill, hairline, page_banner, pill, pill_with_tooltip, qr_code_canvas,
+    rtl_dialog_actions, rtl_field, signal_bars, static_page, v_hairline,
 };
 use crate::ui::flags::{country_flag_canvas, extract_country_and_clean_name};
 use crate::ui::locale::{format_bytes, is_rtl};
-use crate::ui::{theme, LoneShieldApp, Page};
-use cpui::{t, Align, IconName, Ui};
+use crate::ui::{theme, LoneShieldApp, Page, ServerViewMode};
+use cpui::{t, Align, CursorIcon, IconName, Ui};
 
 pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
     let pal = theme::palette();
+    let dark = theme::is_dark();
     let rtl = is_rtl();
     let running = snap.tunnel.state.is_active();
     let transitioning = app.is_tunnel_busy()
@@ -115,7 +117,7 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                     }
                     if ui
                         .button(t!("servers-use-fastest"))
-                        .icon(IconName::Zap)
+                        .icon(IconName::Sparkle)
                         .outline()
                         .small()
                         .disabled(transitioning)
@@ -128,66 +130,100 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
             },
         );
 
-        // Compact Search & Protocol Filter Toolbar
-        ui.column()
+        // Unified Sleek Filter, Ping Mode & View Mode Toolbar
+        ui.row()
             .w_fill()
-            .p(10)
-            .gap(8)
+            .px(12)
+            .py(9)
+            .gap(10)
             .bg(pal.surface)
             .border(1, pal.border)
-            .rounded_lg()
-            .items_stretch()
+            .rounded(12)
+            .items_center()
             .children(|ui| {
-                ui.row()
-                    .w_fill()
-                    .items_center()
-                    .gap(10)
-                    .children(|ui| {
-                        ui.text_input(&mut app.server_search)
-                            .placeholder(t!("servers-search-placeholder"))
-                            .w_fill();
-                        if proto_list.len() > 1 {
-                            ui.row().items_center().gap(5).children(|ui| {
-                                let all_btn = ui.button(t!("logs-filter-all")).small();
-                                let all_resp = if app.server_proto_filter.is_empty() {
-                                    all_btn.primary()
-                                } else {
-                                    all_btn.outline()
-                                };
-                                if all_resp.clicked() {
-                                    app.server_proto_filter.clear();
-                                }
-                                for proto in &proto_list {
-                                    let active = app.server_proto_filter == *proto;
-                                    let btn = ui.button(proto).small();
-                                    let resp = if active { btn.primary() } else { btn.outline() };
-                                    if resp.clicked() {
-                                        app.server_proto_filter = proto.clone();
-                                    }
-                                }
-                            });
+                ui.text_input(&mut app.server_search)
+                    .placeholder(t!("servers-search-placeholder"))
+                    .w_fill();
+
+                if proto_list.len() > 1 {
+                    ui.row().items_center().gap(3).children(|ui| {
+                        let all_btn = ui.button(t!("logs-filter-all")).small();
+                        let all_resp = if app.server_proto_filter.is_empty() {
+                            all_btn.primary()
+                        } else {
+                            all_btn.ghost()
+                        };
+                        if all_resp.clicked() {
+                            app.server_proto_filter.clear();
                         }
-                        let mut ping_mode = snap.persisted.settings.ping_mode;
-                        if ui.segmented(&mut ping_mode).children(|g| {
-                            g.item(PingMode::RealDelay, t!("ping-mode-http"));
-                            g.item(PingMode::Tcp, t!("ping-mode-tcp"));
-                        }) {
-                            app.update_settings(|s| s.ping_mode = ping_mode);
-                        }
-                        if snap.persisted.servers.len() >= 2 {
-                            let mut auto_on = snap.persisted.settings.auto_select_fastest;
-                            if ui
-                                .switch(&mut auto_on, t!("tray-auto-fastest"))
-                                .disabled(transitioning)
-                                .changed()
-                            {
-                                app.trigger_set_auto_select(auto_on);
+                        for proto in &proto_list {
+                            let active = app.server_proto_filter == *proto;
+                            let btn = ui.button(proto).small();
+                            let resp = if active { btn.primary() } else { btn.ghost() };
+                            if resp.clicked() {
+                                app.server_proto_filter = proto.clone();
                             }
                         }
                     });
+                    v_hairline(ui, 20.0);
+                }
+
+                // Dual HTTP (1-RTT SOCKS5) | TCP (TCPing) mode toggle
+                let mut ping_mode = snap.persisted.settings.ping_mode;
+                if ui.segmented(&mut ping_mode).small().children(|g| {
+                    g.item(PingMode::RealDelay, t!("ping-mode-http"));
+                    g.item(PingMode::Tcp, t!("ping-mode-tcp"));
+                }) {
+                    app.update_settings(|s| s.ping_mode = ping_mode);
+                }
+
+                // Grid vs Compact v2rayN-style List view switcher
+                ui.row().items_center().gap(2).children(|ui| {
+                    let cards_btn = ui
+                        .button(t!("servers-view-cards"))
+                        .icon(IconName::Modules)
+                        .icon_only()
+                        .small()
+                        .tooltip(t!("servers-view-cards"));
+                    let cards_resp = if app.server_view == ServerViewMode::Cards {
+                        cards_btn.primary()
+                    } else {
+                        cards_btn.ghost()
+                    };
+                    if cards_resp.clicked() {
+                        app.server_view = ServerViewMode::Cards;
+                    }
+
+                    let list_btn = ui
+                        .button(t!("servers-view-list"))
+                        .icon(IconName::List)
+                        .icon_only()
+                        .small()
+                        .tooltip(t!("servers-view-list"));
+                    let list_resp = if app.server_view == ServerViewMode::List {
+                        list_btn.primary()
+                    } else {
+                        list_btn.ghost()
+                    };
+                    if list_resp.clicked() {
+                        app.server_view = ServerViewMode::List;
+                    }
+                });
+
+                if snap.persisted.servers.len() >= 2 {
+                    v_hairline(ui, 20.0);
+                    let mut auto_on = snap.persisted.settings.auto_select_fastest;
+                    if ui
+                        .switch(&mut auto_on, t!("tray-auto-fastest"))
+                        .disabled(transitioning)
+                        .changed()
+                    {
+                        app.trigger_set_auto_select(auto_on);
+                    }
+                }
             });
 
-        // Dedicated Server Cards Viewport (fills remaining height; internal scroll ONLY when needed!)
+        // Dedicated Server Viewport (fills remaining height; internal scroll ONLY when needed)
         if snap.persisted.servers.is_empty() {
             card_fill(ui, |ui| {
                 ui.column()
@@ -236,233 +272,498 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                     });
             });
         } else {
-            ui.scroll().fill().children(|ui| {
-                ui.grid(380).gap(12).children(|ui| {
-                    for s in &filtered {
-                        let is_active = !auto_effective
-                            && snap.persisted.active_server_id.as_deref() == Some(s.id.as_str());
-                        let delete_locked = running
-                            && (is_active
-                                || snap.tunnel.auto_select_active
-                                || snap.tunnel.server_id.as_deref() == Some(s.id.as_str()));
-                        let lat_entry = latencies.get(&s.id).copied();
-                        let spd_entry = speeds.get(&s.id).cloned();
-                        let (flag_code, display_name) = extract_country_and_clean_name(&s.name);
+            match app.server_view {
+                ServerViewMode::Cards => {
+                    ui.scroll().fill().children(|ui| {
+                        ui.grid(320).gap(10).children(|ui| {
+                            for s in &filtered {
+                                let is_active = !auto_effective
+                                    && snap.persisted.active_server_id.as_deref()
+                                        == Some(s.id.as_str());
+                                let delete_locked = running
+                                    && (is_active
+                                        || snap.tunnel.auto_select_active
+                                        || snap.tunnel.server_id.as_deref()
+                                            == Some(s.id.as_str()));
+                                let lat_entry = latencies.get(&s.id).copied();
+                                let spd_entry = speeds.get(&s.id).cloned();
+                                let (flag_code, display_name) =
+                                    extract_country_and_clean_name(&s.name);
+                                let card_bg = if is_active {
+                                    pal.success.alpha(if dark { 0.09 } else { 0.07 })
+                                } else {
+                                    pal.surface
+                                };
+                                let hover_bg = if is_active {
+                                    pal.success.alpha(if dark { 0.13 } else { 0.11 })
+                                } else {
+                                    pal.surface_elevated
+                                };
 
-                        ui.key(&s.id, |ui| {
+                                ui.key(&s.id, |ui| {
+                                    let (_, card_resp) = ui
+                                        .row()
+                                        .w_fill()
+                                        .p(12)
+                                        .gap(10)
+                                        .bg(card_bg)
+                                        .border(
+                                            1,
+                                            if is_active {
+                                                pal.success.alpha(0.36)
+                                            } else {
+                                                pal.border
+                                            },
+                                        )
+                                        .rounded(12)
+                                        .items_stretch()
+                                        .hover(move |st| st.bg(hover_bg))
+                                        .children_with_response(|ui| {
+                                            let draw_accent = |ui: &mut Ui<'_>| {
+                                                if is_active {
+                                                    ui.column()
+                                                        .w(3)
+                                                        .h_fill()
+                                                        .bg(pal.success)
+                                                        .rounded(99)
+                                                        .children(|_| {});
+                                                }
+                                            };
+                                            let mut draw_body = |ui: &mut Ui<'_>| {
+                                                ui.column()
+                                                    .w_fill()
+                                                    .gap(8)
+                                                    .items_stretch()
+                                                    .children(|ui| {
+                                                        // Row 1: Flag + Bold Name + Protocol tag | Signal + Ping
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap(8)
+                                                            .children(|ui| {
+                                                                let draw_name = |ui: &mut Ui<'_>| {
+                                                                    let r = ui
+                                                                        .row()
+                                                                        .w_fill()
+                                                                        .items_center()
+                                                                        .gap(7);
+                                                                    let r = if rtl {
+                                                                        r.justify_end()
+                                                                    } else {
+                                                                        r
+                                                                    };
+                                                                    r.children(|ui| {
+                                                                        if rtl {
+                                                                            ui.text(
+                                                                                s.protocol
+                                                                                    .protocol_label(
+                                                                                    ),
+                                                                            )
+                                                                            .text_size(11)
+                                                                            .text_color(
+                                                                                pal.route_proxy,
+                                                                            );
+                                                                            ui.text(&display_name)
+                                                                                .font_semibold()
+                                                                                .truncate();
+                                                                            if let Some(cc) =
+                                                                                &flag_code
+                                                                            {
+                                                                                country_flag_canvas(
+                                                                                    ui, cc,
+                                                                                );
+                                                                            }
+                                                                        } else {
+                                                                            if let Some(cc) =
+                                                                                &flag_code
+                                                                            {
+                                                                                country_flag_canvas(
+                                                                                    ui, cc,
+                                                                                );
+                                                                            }
+                                                                            ui.text(&display_name)
+                                                                                .font_semibold()
+                                                                                .truncate();
+                                                                            ui.text(
+                                                                                s.protocol
+                                                                                    .protocol_label(
+                                                                                    ),
+                                                                            )
+                                                                            .text_size(11)
+                                                                            .text_color(
+                                                                                pal.route_proxy,
+                                                                            );
+                                                                        }
+                                                                    });
+                                                                };
+                                                                let draw_sig = |ui: &mut Ui<'_>| {
+                                                                    ui.row()
+                                                                        .items_center()
+                                                                        .gap(6)
+                                                                        .children(|ui| {
+                                                                            signal_bars(
+                                                                                ui, lat_entry,
+                                                                            );
+                                                                            match lat_entry {
+                                                                                Some(Some(ms)) => {
+                                                                                    pill(
+                                                                                        ui,
+                                                                                        format!("{ms} ms"),
+                                                                                        theme::latency_color(ms),
+                                                                                    );
+                                                                                }
+                                                                                Some(None) => {
+                                                                                    pill(
+                                                                                        ui,
+                                                                                        t!("dash-no-answer").to_string(),
+                                                                                        pal.danger,
+                                                                                    );
+                                                                                }
+                                                                                None => {}
+                                                                            }
+                                                                        });
+                                                                };
+                                                                if rtl {
+                                                                    draw_sig(ui);
+                                                                    draw_name(ui);
+                                                                } else {
+                                                                    draw_name(ui);
+                                                                    draw_sig(ui);
+                                                                }
+                                                            });
+
+                                                        // Row 2: Muted mono endpoint + speed | Compact inline actions
+                                                        ui.row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .justify_between()
+                                                            .gap(8)
+                                                            .children(|ui| {
+                                                                let draw_addr = |ui: &mut Ui<'_>| {
+                                                                    let r = ui
+                                                                        .row()
+                                                                        .w_fill()
+                                                                        .items_center()
+                                                                        .gap(8);
+                                                                    let r = if rtl {
+                                                                        r.justify_end()
+                                                                    } else {
+                                                                        r
+                                                                    };
+                                                                    r.children(|ui| {
+                                                                        if let Some(sp) = &spd_entry
+                                                                        {
+                                                                            ui.text(format!(
+                                                                                "↓{:.0} ↑{:.0}M",
+                                                                                sp.download_mbps,
+                                                                                sp.upload_mbps
+                                                                            ))
+                                                                            .text_size(11)
+                                                                            .text_color(
+                                                                                pal.route_direct,
+                                                                            )
+                                                                            .tabular_nums(true);
+                                                                        }
+                                                                        ui.text(s.address_display())
+                                                                            .text_sm()
+                                                                            .mono()
+                                                                            .muted()
+                                                                            .truncate();
+                                                                    });
+                                                                };
+                                                                let mut draw_ops =
+                                                                    |ui: &mut Ui<'_>| {
+                                                                        render_server_row_actions(
+                                                                            ui,
+                                                                            app,
+                                                                            s,
+                                                                            &display_name,
+                                                                            is_active,
+                                                                            transitioning,
+                                                                            delete_locked,
+                                                                            rtl,
+                                                                            &mut select_id,
+                                                                            &mut test_id,
+                                                                            &mut speed_id,
+                                                                            &mut share_node,
+                                                                            &mut edit_node,
+                                                                            &mut ask_delete_id,
+                                                                        );
+                                                                    };
+                                                                if rtl {
+                                                                    draw_ops(ui);
+                                                                    draw_addr(ui);
+                                                                } else {
+                                                                    draw_addr(ui);
+                                                                    draw_ops(ui);
+                                                                }
+                                                            });
+                                                    });
+                                            };
+
+                                            if rtl {
+                                                draw_body(ui);
+                                                draw_accent(ui);
+                                            } else {
+                                                draw_accent(ui);
+                                                draw_body(ui);
+                                            }
+                                        });
+
+                                    if !is_active && !transitioning {
+                                        if card_resp.hovered() {
+                                            ui.set_cursor(CursorIcon::Pointer);
+                                        }
+                                        if card_resp.clicked() {
+                                            select_id = Some(s.id.clone());
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                    });
+                }
+
+                ServerViewMode::List => {
+                    // Compact v2rayN-style High-Density Scannable List View
+                    card_fill(ui, |ui| {
+                        // Header row (exact same container widths & alignment as data rows)
+                        ui.row()
+                            .w_fill()
+                            .px(10)
+                            .py(2)
+                            .gap(10)
+                            .items_center()
+                            .children(|ui| {
+                                let draw_h_srv = |ui: &mut Ui<'_>| {
+                                    let r = ui.row().w_fill().items_center();
+                                    let r = if rtl { r.justify_end() } else { r };
+                                    r.children(|ui| {
+                                        ui.text(t!("servers-col-server")).text_sm().muted();
+                                    });
+                                };
+                                let draw_h_proto = |ui: &mut Ui<'_>| {
+                                    ui.row().w(74).items_center().children(|ui| {
+                                        ui.text(t!("servers-col-proto")).text_sm().muted();
+                                    });
+                                };
+                                let draw_h_addr = |ui: &mut Ui<'_>| {
+                                    ui.row().w(200).items_center().children(|ui| {
+                                        ui.text(t!("servers-col-address")).text_sm().muted();
+                                    });
+                                };
+                                let draw_h_ping = |ui: &mut Ui<'_>| {
+                                    ui.row().w(104).items_center().children(|ui| {
+                                        ui.text(t!("servers-col-ping")).text_sm().muted();
+                                    });
+                                };
+                                let draw_h_ops = |ui: &mut Ui<'_>| {
+                                    ui.row()
+                                        .w(156)
+                                        .items_center()
+                                        .justify_end()
+                                        .children(|ui| {
+                                            ui.text(t!("servers-col-actions")).text_sm().muted();
+                                        });
+                                };
+                                if rtl {
+                                    draw_h_ops(ui);
+                                    draw_h_ping(ui);
+                                    draw_h_addr(ui);
+                                    draw_h_proto(ui);
+                                    draw_h_srv(ui);
+                                } else {
+                                    draw_h_srv(ui);
+                                    draw_h_proto(ui);
+                                    draw_h_addr(ui);
+                                    draw_h_ping(ui);
+                                    draw_h_ops(ui);
+                                }
+                            });
+
+                        hairline(ui);
+
+                        ui.scroll().fill().children(|ui| {
                             ui.column()
                                 .w_fill()
-                                .p(13)
-                                .gap(8)
-                                .bg(pal.surface)
-                                .border(
-                                    if is_active { 2 } else { 1 },
-                                    if is_active { pal.success } else { pal.border },
-                                )
-                                .rounded_lg()
+                                .gap(2)
                                 .items_stretch()
                                 .children(|ui| {
-                                    // Top row: Country Flag + Clean Name + Active Pill | Signal Bars + Ping
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(8)
-                                        .children(|ui| {
-                                            let draw_name = |ui: &mut Ui<'_>| {
-                                                let row = ui.row().w_fill().items_center().gap(7);
-                                                let row = if rtl { row.justify_end() } else { row };
-                                                row.children(|ui| {
-                                                        if rtl {
-                                                            if is_active {
+                                    for (idx, s) in filtered.iter().enumerate() {
+                                        if idx > 0 {
+                                            hairline(ui);
+                                        }
+                                        let is_active = !auto_effective
+                                            && snap.persisted.active_server_id.as_deref()
+                                                == Some(s.id.as_str());
+                                        let delete_locked = running
+                                            && (is_active
+                                                || snap.tunnel.auto_select_active
+                                                || snap.tunnel.server_id.as_deref()
+                                                    == Some(s.id.as_str()));
+                                        let lat_entry = latencies.get(&s.id).copied();
+                                        let (flag_code, display_name) =
+                                            extract_country_and_clean_name(&s.name);
+                                        let row_bg = if is_active {
+                                            pal.success.alpha(if dark { 0.11 } else { 0.08 })
+                                        } else {
+                                            cpui::Color::hex(0x000000).alpha(0.0)
+                                        };
+                                        let hover_bg = if is_active {
+                                            pal.success.alpha(if dark { 0.15 } else { 0.12 })
+                                        } else {
+                                            pal.surface_elevated
+                                        };
+
+                                        ui.key(&s.id, |ui| {
+                                            let (_, resp) = ui
+                                                .row()
+                                                .w_fill()
+                                                .h(42)
+                                                .px(10)
+                                                .gap(10)
+                                                .bg(row_bg)
+                                                .rounded(8)
+                                                .items_center()
+                                                .hover(move |st| st.bg(hover_bg))
+                                                .children_with_response(|ui| {
+                                                    let draw_srv = |ui: &mut Ui<'_>| {
+                                                        let r = ui
+                                                            .row()
+                                                            .w_fill()
+                                                            .items_center()
+                                                            .gap(7);
+                                                        let r = if rtl { r.justify_end() } else { r };
+                                                        r.children(|ui| {
+                                                            if rtl {
+                                                                ui.text(&display_name)
+                                                                    .font_semibold()
+                                                                    .truncate();
+                                                                if let Some(cc) = &flag_code {
+                                                                    country_flag_canvas(ui, cc);
+                                                                }
+                                                            } else {
+                                                                if let Some(cc) = &flag_code {
+                                                                    country_flag_canvas(ui, cc);
+                                                                }
+                                                                ui.text(&display_name)
+                                                                    .font_semibold()
+                                                                    .truncate();
+                                                            }
+                                                        });
+                                                    };
+                                                    let draw_proto = |ui: &mut Ui<'_>| {
+                                                        ui.row().w(74).items_center().children(
+                                                            |ui| {
                                                                 pill(
                                                                     ui,
-                                                                    t!("servers-active-tag")
+                                                                    s.protocol
+                                                                        .protocol_label()
                                                                         .to_string(),
-                                                                    pal.success,
+                                                                    pal.route_proxy,
                                                                 );
-                                                            }
-                                                            ui.text(&display_name)
-                                                                .font_semibold()
-                                                                .truncate();
-                                                            if let Some(cc) = &flag_code {
-                                                                country_flag_canvas(ui, cc);
-                                                            }
-                                                        } else {
-                                                            if let Some(cc) = &flag_code {
-                                                                country_flag_canvas(ui, cc);
-                                                            }
-                                                            ui.text(&display_name)
-                                                                .font_semibold()
-                                                                .truncate();
-                                                            if is_active {
-                                                                pill(
+                                                            },
+                                                        );
+                                                    };
+                                                    let draw_addr = |ui: &mut Ui<'_>| {
+                                                        ui.text(s.address_display())
+                                                            .text_sm()
+                                                            .mono()
+                                                            .muted()
+                                                            .truncate()
+                                                            .w(200);
+                                                    };
+                                                    let draw_ping = |ui: &mut Ui<'_>| {
+                                                        ui.row()
+                                                            .w(104)
+                                                            .items_center()
+                                                            .gap(6)
+                                                            .children(|ui| {
+                                                                signal_bars(ui, lat_entry);
+                                                                match lat_entry {
+                                                                    Some(Some(ms)) => {
+                                                                        ui.text(format!("{ms} ms"))
+                                                                            .text_sm()
+                                                                            .font_semibold()
+                                                                            .text_color(
+                                                                                theme::latency_color(
+                                                                                    ms,
+                                                                                ),
+                                                                            )
+                                                                            .tabular_nums(true);
+                                                                    }
+                                                                    Some(None) => {
+                                                                        ui.text("—")
+                                                                            .text_sm()
+                                                                            .text_color(pal.danger);
+                                                                    }
+                                                                    None => {
+                                                                        ui.text("—")
+                                                                            .text_sm()
+                                                                            .muted();
+                                                                    }
+                                                                }
+                                                            });
+                                                    };
+                                                    let mut draw_ops = |ui: &mut Ui<'_>| {
+                                                        ui.row()
+                                                            .w(156)
+                                                            .items_center()
+                                                            .justify_end()
+                                                            .children(|ui| {
+                                                                render_server_row_actions(
                                                                     ui,
-                                                                    t!("servers-active-tag")
-                                                                        .to_string(),
-                                                                    pal.success,
+                                                                    app,
+                                                                    s,
+                                                                    &display_name,
+                                                                    is_active,
+                                                                    transitioning,
+                                                                    delete_locked,
+                                                                    rtl,
+                                                                    &mut select_id,
+                                                                    &mut test_id,
+                                                                    &mut speed_id,
+                                                                    &mut share_node,
+                                                                    &mut edit_node,
+                                                                    &mut ask_delete_id,
                                                                 );
-                                                            }
-                                                        }
-                                                    });
-                                            };
-                                            let draw_sig = |ui: &mut Ui<'_>| {
-                                                ui.row().items_center().gap(6).children(|ui| {
-                                                    signal_bars(ui, lat_entry);
-                                                    match lat_entry {
-                                                        Some(Some(ms)) => {
-                                                            pill(
-                                                                ui,
-                                                                format!("{ms} ms"),
-                                                                theme::latency_color(ms),
-                                                            );
-                                                        }
-                                                        Some(None) => {
-                                                            pill(
-                                                                ui,
-                                                                t!("dash-no-answer").to_string(),
-                                                                pal.danger,
-                                                            );
-                                                        }
-                                                        None => {}
+                                                            });
+                                                    };
+
+                                                    if rtl {
+                                                        draw_ops(ui);
+                                                        draw_ping(ui);
+                                                        draw_addr(ui);
+                                                        draw_proto(ui);
+                                                        draw_srv(ui);
+                                                    } else {
+                                                        draw_srv(ui);
+                                                        draw_proto(ui);
+                                                        draw_addr(ui);
+                                                        draw_ping(ui);
+                                                        draw_ops(ui);
                                                     }
                                                 });
-                                            };
-                                            if rtl {
-                                                draw_sig(ui);
-                                                draw_name(ui);
-                                            } else {
-                                                draw_name(ui);
-                                                draw_sig(ui);
-                                            }
-                                        });
 
-                                    // Middle row: Protocol pill + endpoint + optional speed badge
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(8)
-                                        .children(|ui| {
-                                            ui.row()
-                                                .w_fill()
-                                                .items_center()
-                                                .gap(8)
-                                                .children(|ui| {
-                                                    pill(
-                                                        ui,
-                                                        s.protocol.protocol_label().to_string(),
-                                                        pal.primary_hover,
-                                                    );
-                                                    ui.text(s.address_display())
-                                                        .text_sm()
-                                                        .mono()
-                                                        .muted()
-                                                        .truncate();
-                                                });
-                                            if let Some(sp) = &spd_entry {
-                                                ui.text(format!(
-                                                    "↓{:.1} ↑{:.1}M",
-                                                    sp.download_mbps, sp.upload_mbps
-                                                ))
-                                                .text_sm()
-                                                .text_color(pal.route_direct)
-                                                .tabular_nums(true);
-                                            }
-                                        });
-
-                                    ui.separator();
-
-                                    // Bottom action strip
-                                    ui.row()
-                                        .w_fill()
-                                        .items_center()
-                                        .justify_between()
-                                        .gap(6)
-                                        .children(|ui| {
-                                            ui.row().items_center().gap(6).children(|ui| {
-                                                if !is_active
-                                                    && ui
-                                                        .button(t!("action-use"))
-                                                        .primary()
-                                                        .small()
-                                                        .disabled(transitioning)
-                                                        .clicked()
-                                                {
+                                            if !is_active && !transitioning {
+                                                if resp.hovered() {
+                                                    ui.set_cursor(CursorIcon::Pointer);
+                                                }
+                                                if resp.clicked() {
                                                     select_id = Some(s.id.clone());
                                                 }
-                                                if ui
-                                                    .button(t!("action-test"))
-                                                    .icon(IconName::Zap)
-                                                    .outline()
-                                                    .small()
-                                                    .loading(app.is_busy(&format!("test-{}", s.id)))
-                                                    .clicked()
-                                                {
-                                                    test_id = Some(s.id.clone());
-                                                }
-                                            });
-                                            ui.row().items_center().gap(4).children(|ui| {
-                                                if ui
-                                                    .button(t!("servers-share-qr"))
-                                                    .icon(IconName::Share)
-                                                    .icon_only()
-                                                    .ghost()
-                                                    .small()
-                                                    .tooltip(t!("servers-share-qr"))
-                                                    .clicked()
-                                                {
-                                                    share_node =
-                                                        Some((display_name.clone(), encode_uri(s)));
-                                                }
-                                                let more = ui
-                                                    .button(t!("servers-col-actions"))
-                                                    .icon(IconName::More)
-                                                    .icon_only()
-                                                    .ghost()
-                                                    .small()
-                                                    .tooltip(t!("servers-col-actions"))
-                                                    .response();
-                                                ui.dropdown_menu(&more)
-                                                    .align(if rtl {
-                                                        Align::Start
-                                                    } else {
-                                                        Align::End
-                                                    })
-                                                    .children(|ui| {
-                                                        if ui
-                                                            .menu_item(t!("servers-speed-test"))
-                                                            .icon(IconName::Zap)
-                                                            .clicked()
-                                                        {
-                                                            speed_id = Some(s.id.clone());
-                                                        }
-                                                        if ui
-                                                            .menu_item(t!("action-edit"))
-                                                            .icon(IconName::Edit)
-                                                            .clicked()
-                                                        {
-                                                            edit_node = Some(s.clone());
-                                                        }
-                                                        if ui
-                                                            .menu_item(t!("action-delete"))
-                                                            .icon(IconName::Trash)
-                                                            .disabled(delete_locked)
-                                                            .clicked()
-                                                        {
-                                                            ask_delete_id = Some(s.id.clone());
-                                                        }
-                                                    });
-                                            });
+                                            }
                                         });
+                                    }
                                 });
                         });
-                    }
-                });
-            });
+                    });
+                }
+            }
         }
 
-        // Compact Pinned Subscriptions Footer Strip (only rendered when subscriptions exist!)
+        // Slim Pinned Subscriptions Strip (only rendered when subscriptions exist)
         if !snap.persisted.subscriptions.is_empty() {
             render_subscriptions_strip(ui, app, snap);
         }
@@ -501,6 +802,99 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
     render_server_dialogs(ui, app, snap);
 }
 
+#[allow(clippy::too_many_arguments)]
+fn render_server_row_actions(
+    ui: &mut Ui<'_>,
+    app: &LoneShieldApp,
+    s: &ServerNode,
+    display_name: &str,
+    is_active: bool,
+    transitioning: bool,
+    delete_locked: bool,
+    rtl: bool,
+    select_id: &mut Option<String>,
+    test_id: &mut Option<String>,
+    speed_id: &mut Option<String>,
+    share_node: &mut Option<(String, String)>,
+    edit_node: &mut Option<ServerNode>,
+    ask_delete_id: &mut Option<String>,
+) {
+    let pal = theme::palette();
+    ui.row().items_center().gap(3).children(|ui| {
+        if is_active {
+            pill(ui, t!("servers-active-tag").to_string(), pal.success);
+        } else if ui
+            .button(t!("action-use"))
+            .primary()
+            .small()
+            .disabled(transitioning)
+            .clicked()
+        {
+            *select_id = Some(s.id.clone());
+        }
+
+        if ui
+            .button(t!("action-test"))
+            .icon(IconName::Zap)
+            .icon_only()
+            .ghost()
+            .small()
+            .loading(app.is_busy(&format!("test-{}", s.id)))
+            .tooltip(t!("action-test"))
+            .clicked()
+        {
+            *test_id = Some(s.id.clone());
+        }
+
+        if ui
+            .button(t!("servers-share-qr"))
+            .icon(IconName::Share)
+            .icon_only()
+            .ghost()
+            .small()
+            .tooltip(t!("servers-share-qr"))
+            .clicked()
+        {
+            *share_node = Some((display_name.to_string(), encode_uri(s)));
+        }
+
+        let more = ui
+            .button(t!("servers-col-actions"))
+            .icon(IconName::More)
+            .icon_only()
+            .ghost()
+            .small()
+            .tooltip(t!("servers-col-actions"))
+            .response();
+        ui.dropdown_menu(&more)
+            .align(if rtl { Align::Start } else { Align::End })
+            .children(|ui| {
+                if ui
+                    .menu_item(t!("servers-speed-test"))
+                    .icon(IconName::Zap)
+                    .clicked()
+                {
+                    *speed_id = Some(s.id.clone());
+                }
+                if ui
+                    .menu_item(t!("action-edit"))
+                    .icon(IconName::Edit)
+                    .clicked()
+                {
+                    *edit_node = Some(s.clone());
+                }
+                if ui
+                    .menu_item(t!("action-delete"))
+                    .icon(IconName::Trash)
+                    .disabled(delete_locked)
+                    .clicked()
+                {
+                    *ask_delete_id = Some(s.id.clone());
+                }
+            });
+    });
+}
+
 fn render_subscriptions_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
     let pal = theme::palette();
     let rtl = is_rtl();
@@ -513,158 +907,76 @@ fn render_subscriptions_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
 
     ui.column()
         .w_fill()
-        .p(12)
+        .px(14)
+        .py(10)
         .gap(8)
         .bg(pal.surface)
         .border(1, pal.border)
-        .rounded_lg()
+        .rounded(12)
         .items_stretch()
         .children(|ui| {
-            card_header(ui, t!("subs-section-title").to_string(), None, |_| {});
-            ui.row()
-                .w_fill()
-                .gap(10)
-                .items_stretch()
-                .children(|ui| {
-                    for sub in &snap.persisted.subscriptions {
-                        let editing = app
-                            .renaming_sub
-                            .as_ref()
-                            .is_some_and(|(id, _)| id == &sub.id);
-                        let sub_holds_running = running
-                            && (snap.tunnel.auto_select_active
-                                || snap.persisted.servers.iter().any(|srv| {
-                                    srv.subscription_id.as_deref() == Some(sub.id.as_str())
-                                        && (snap.tunnel.server_id.as_deref()
-                                            == Some(srv.id.as_str())
-                                            || snap.persisted.active_server_id.as_deref()
-                                                == Some(srv.id.as_str()))
-                                }));
+            for (idx, sub) in snap.persisted.subscriptions.iter().enumerate() {
+                if idx > 0 {
+                    hairline(ui);
+                }
+                let editing = app
+                    .renaming_sub
+                    .as_ref()
+                    .is_some_and(|(id, _)| id == &sub.id);
+                let sub_holds_running = running
+                    && (snap.tunnel.auto_select_active
+                        || snap.persisted.servers.iter().any(|srv| {
+                            srv.subscription_id.as_deref() == Some(sub.id.as_str())
+                                && (snap.tunnel.server_id.as_deref() == Some(srv.id.as_str())
+                                    || snap.persisted.active_server_id.as_deref()
+                                        == Some(srv.id.as_str()))
+                        }));
 
-                        inset(ui, |ui| {
-                            ui.row()
-                                .w_fill()
-                                .items_center()
-                                .justify_between()
-                                .gap(8)
-                                .children(|ui| {
-                                    if editing {
-                                        if let Some((id, name_buf)) = &mut app.renaming_sub {
-                                            let id_clone = id.clone();
-                                            ui.row()
-                                                .gap(6)
-                                                .w_fill()
-                                                .items_center()
-                                                .children(|ui| {
-                                                    ui.text_input(name_buf)
-                                                        .placeholder(t!("subs-rename-placeholder"))
-                                                        .w_fill();
-                                                    if ui
-                                                        .button(t!("action-save"))
-                                                        .primary()
-                                                        .small()
-                                                        .clicked()
-                                                    {
-                                                        save_rename =
-                                                            Some((id_clone, name_buf.clone()));
-                                                    }
-                                                    if ui
-                                                        .button(t!("action-cancel"))
-                                                        .ghost()
-                                                        .small()
-                                                        .clicked()
-                                                    {
-                                                        cancel_rename = true;
-                                                    }
-                                                });
-                                        }
+                if editing {
+                    if let Some((id, name_buf)) = &mut app.renaming_sub {
+                        let id_clone = id.clone();
+                        ui.row().gap(6).w_fill().items_center().children(|ui| {
+                            ui.text_input(name_buf)
+                                .placeholder(t!("subs-rename-placeholder"))
+                                .w_fill();
+                            if ui.button(t!("action-save")).primary().small().clicked() {
+                                save_rename = Some((id_clone, name_buf.clone()));
+                            }
+                            if ui.button(t!("action-cancel")).ghost().small().clicked() {
+                                cancel_rename = true;
+                            }
+                        });
+                    }
+                    continue;
+                }
+
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(12)
+                    .children(|ui| {
+                        let draw_meta = |ui: &mut Ui<'_>| {
+                            ui.row().items_center().gap(8).children(|ui| {
+                                ui.text(&sub.name).font_semibold().truncate();
+                                if let Some(err) = &sub.last_error {
+                                    let short = if err.chars().count() > 22 {
+                                        format!("{}…", err.chars().take(22).collect::<String>())
                                     } else {
-                                        let draw_meta = |ui: &mut Ui<'_>| {
-                                            ui.row().items_center().gap(8).children(|ui| {
-                                                ui.text(&sub.name).font_semibold().truncate();
-                                                if let Some(err) = &sub.last_error {
-                                                    let short = if err.chars().count() > 22 {
-                                                        format!(
-                                                            "{}…",
-                                                            err.chars()
-                                                                .take(22)
-                                                                .collect::<String>()
-                                                        )
-                                                    } else {
-                                                        err.clone()
-                                                    };
-                                                    pill_with_tooltip(ui, short, pal.danger, err);
-                                                } else if sub.is_expired() {
-                                                    pill(
-                                                        ui,
-                                                        t!("dash-sub-expired").to_string(),
-                                                        pal.danger,
-                                                    );
-                                                } else if sub.is_low_data() {
-                                                    pill(
-                                                        ui,
-                                                        t!("dash-sub-low").to_string(),
-                                                        pal.warning,
-                                                    );
-                                                } else {
-                                                    pill(
-                                                        ui,
-                                                        t!("dash-sub-active").to_string(),
-                                                        pal.success,
-                                                    );
-                                                }
-                                            });
-                                        };
-                                        let mut draw_ops = |ui: &mut Ui<'_>| {
-                                            ui.row().items_center().gap(4).children(|ui| {
-                                                if ui
-                                                    .button(t!("action-refresh"))
-                                                    .icon(IconName::Refresh)
-                                                    .outline()
-                                                    .small()
-                                                    .loading(
-                                                        app.is_busy(&format!("sub-{}", sub.id)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    refresh_sub = Some(sub.id.clone());
-                                                }
-                                                if ui
-                                                    .button(t!("action-edit"))
-                                                    .icon(IconName::Edit)
-                                                    .icon_only()
-                                                    .ghost()
-                                                    .small()
-                                                    .tooltip(t!("action-edit"))
-                                                    .clicked()
-                                                {
-                                                    start_rename =
-                                                        Some((sub.id.clone(), sub.name.clone()));
-                                                }
-                                                if ui
-                                                    .button(t!("action-delete"))
-                                                    .icon(IconName::Trash)
-                                                    .icon_only()
-                                                    .ghost()
-                                                    .small()
-                                                    .disabled(sub_holds_running)
-                                                    .tooltip(t!("action-delete"))
-                                                    .clicked()
-                                                {
-                                                    ask_remove_sub = Some(sub.id.clone());
-                                                }
-                                            });
-                                        };
-                                        if rtl {
-                                            draw_ops(ui);
-                                            draw_meta(ui);
-                                        } else {
-                                            draw_meta(ui);
-                                            draw_ops(ui);
-                                        }
-                                    }
-                                });
+                                        err.clone()
+                                    };
+                                    pill_with_tooltip(ui, short, pal.danger, err);
+                                } else if sub.is_expired() {
+                                    pill(ui, t!("dash-sub-expired").to_string(), pal.danger);
+                                } else if sub.is_low_data() {
+                                    pill(ui, t!("dash-sub-low").to_string(), pal.warning);
+                                } else {
+                                    pill(ui, t!("dash-sub-active").to_string(), pal.success);
+                                }
+                            });
+                        };
 
+                        let draw_quota = |ui: &mut Ui<'_>| {
                             if let Some(total) = sub.total.filter(|t| *t > 0) {
                                 let used = sub.used_bytes();
                                 let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
@@ -690,9 +1002,57 @@ fn render_subscriptions_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                                 .text_sm()
                                 .muted();
                             }
-                        });
-                    }
-                });
+                        };
+
+                        let mut draw_ops = |ui: &mut Ui<'_>| {
+                            ui.row().items_center().gap(3).children(|ui| {
+                                if ui
+                                    .button(t!("action-refresh"))
+                                    .icon(IconName::Refresh)
+                                    .ghost()
+                                    .small()
+                                    .loading(app.is_busy(&format!("sub-{}", sub.id)))
+                                    .clicked()
+                                {
+                                    refresh_sub = Some(sub.id.clone());
+                                }
+                                if ui
+                                    .button(t!("action-edit"))
+                                    .icon(IconName::Edit)
+                                    .icon_only()
+                                    .ghost()
+                                    .small()
+                                    .tooltip(t!("action-edit"))
+                                    .clicked()
+                                {
+                                    start_rename = Some((sub.id.clone(), sub.name.clone()));
+                                }
+                                if ui
+                                    .button(t!("action-delete"))
+                                    .icon(IconName::Trash)
+                                    .icon_only()
+                                    .ghost()
+                                    .small()
+                                    .disabled(sub_holds_running)
+                                    .tooltip(t!("action-delete"))
+                                    .clicked()
+                                {
+                                    ask_remove_sub = Some(sub.id.clone());
+                                }
+                            });
+                        };
+
+                        if rtl {
+                            draw_ops(ui);
+                            draw_quota(ui);
+                            draw_meta(ui);
+                        } else {
+                            draw_meta(ui);
+                            draw_quota(ui);
+                            draw_ops(ui);
+                        }
+                    });
+            }
         });
 
     if let Some(id) = refresh_sub {
@@ -902,7 +1262,7 @@ pub fn render_add_connection(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &A
                 ui.text_input(&mut app.add_input)
                     .placeholder(t!("add-input-placeholder"))
                     .multiline(8)
-                    .h(180)
+                    .h(190)
                     .w_fill();
             });
 

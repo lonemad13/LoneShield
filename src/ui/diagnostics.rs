@@ -1,9 +1,10 @@
-//! Quick Diagnostics & DNS Leak / Poisoning detector accordion body inside Tools Hub.
-//! Displays all 5 diagnostic checks cleanly in symmetrical 2-column rows with zero page scroll.
+//! LoneShield v3.0 Quick Diagnostics & DNS Leak / Poisoning detector tab inside Network Tools:
+//! Displays all 5 structured diagnostic checks as a clean, symmetrical unified list with hairline
+//! dividers and status icons (zero uneven 2+2+1 tile clutter).
 
 use crate::core::diagnostics::{CheckStatus, DiagnosticCheck, DiagnosticDetail};
 use crate::service::AppSnapshot;
-use crate::ui::components::{inset, pill};
+use crate::ui::components::{card_fill, card_header, hairline, pill};
 use crate::ui::locale::is_rtl;
 use crate::ui::{theme, LoneShieldApp};
 use cpui::{t, Align, IconName, Ui};
@@ -13,128 +14,191 @@ pub fn render_diagnostics_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: 
     let running_diag = app.is_busy("diagnostics");
     let rtl = is_rtl();
 
-    let Some(report) = app.diag_report.clone() else {
+    card_fill(ui, |ui| {
+        let Some(report) = app.diag_report.clone() else {
+            ui.column()
+                .fill()
+                .gap(12)
+                .items_center()
+                .justify_center()
+                .children(|ui| {
+                    ui.icon(IconName::Zap).text_color(pal.primary_hover);
+                    ui.text(t!("diag-empty"))
+                        .text_sm()
+                        .muted()
+                        .text_align(Align::Center);
+                    if ui
+                        .button(t!("diag-run"))
+                        .icon(IconName::Zap)
+                        .primary()
+                        .loading(running_diag)
+                        .clicked()
+                    {
+                        app.trigger_run_diagnostics();
+                    }
+                });
+            return;
+        };
+
+        let mut meta_parts = Vec::new();
+        if let Some(ip) = &report.public_ip {
+            meta_parts.push(format!("{}: {ip}", t!("dash-stat-ip")));
+        }
+        if report.ran_at_ms > 0 {
+            if let Some(dt) = chrono::DateTime::from_timestamp_millis(report.ran_at_ms as i64) {
+                let ts = dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
+                meta_parts.push(t!("diag-ran-at", time = ts.as_str()).to_string());
+            }
+        }
+        let pass_n = report
+            .checks
+            .iter()
+            .filter(|c| c.status == CheckStatus::Pass)
+            .count();
+        let warn_n = report
+            .checks
+            .iter()
+            .filter(|c| c.status == CheckStatus::Warn)
+            .count();
+        let fail_n = report
+            .checks
+            .iter()
+            .filter(|c| c.status == CheckStatus::Fail)
+            .count();
+
+        card_header(
+            ui,
+            t!("diag-title").to_string(),
+            if meta_parts.is_empty() {
+                None
+            } else {
+                Some(meta_parts.join(" · "))
+            },
+            |ui| {
+                pill(
+                    ui,
+                    format!("{}: {pass_n}", t!("diag-status-pass")),
+                    pal.success,
+                );
+                if warn_n > 0 {
+                    pill(
+                        ui,
+                        format!("{}: {warn_n}", t!("diag-status-warn")),
+                        pal.warning,
+                    );
+                }
+                if fail_n > 0 {
+                    pill(
+                        ui,
+                        format!("{}: {fail_n}", t!("diag-status-fail")),
+                        pal.danger,
+                    );
+                }
+            },
+        );
+
+        hairline(ui);
+
+        // 5 clean, evenly-spaced, aligned check rows separated by subtle hairlines
         ui.column()
             .fill()
-            .gap(12)
-            .items_center()
-            .justify_center()
-            .children(|ui| {
-                ui.icon(IconName::Wrench).text_color(pal.primary_hover);
-                ui.text(t!("diag-empty"))
-                    .text_sm()
-                    .muted()
-                    .text_align(Align::Center);
-                if ui
-                    .button(t!("diag-run"))
-                    .icon(IconName::Zap)
-                    .primary()
-                    .loading(running_diag)
-                    .clicked()
-                {
-                    app.trigger_run_diagnostics();
-                }
-            });
-        return;
-    };
-
-    let mut meta_parts = Vec::new();
-    if let Some(ip) = &report.public_ip {
-        meta_parts.push(format!("{}: {ip}", t!("dash-stat-ip")));
-    }
-    if report.ran_at_ms > 0 {
-        if let Some(dt) = chrono::DateTime::from_timestamp_millis(report.ran_at_ms as i64) {
-            let ts = dt.with_timezone(&chrono::Local).format("%H:%M:%S").to_string();
-            meta_parts.push(t!("diag-ran-at", time = ts.as_str()).to_string());
-        }
-    }
-    if !meta_parts.is_empty() {
-        let meta = meta_parts.join(" · ");
-        let txt = ui.text(&meta).text_sm().muted();
-        if rtl {
-            txt.text_align(Align::End);
-        }
-    }
-
-    // Symmetrical 2-column rows for checks 1..=4 + full-width bar for check 5 (System/Core)
-    ui.column()
-        .fill()
-        .gap(10)
-        .items_stretch()
-        .children(|ui| {
-            for chunk in report.checks.chunks(2) {
-                ui.row()
-                    .w_fill()
-                    .gap(10)
-                    .items_stretch()
-                    .children(|ui| {
-                        for check in chunk {
-                            render_check_tile(ui, check, rtl);
-                        }
-                    });
-            }
-        });
-}
-
-fn render_check_tile(ui: &mut Ui<'_>, check: &DiagnosticCheck, rtl: bool) {
-    let pal = theme::palette();
-    let (title, status_label, status_color) = (
-        check_title(check.id),
-        match check.status {
-            CheckStatus::Pass => t!("diag-status-pass").to_string(),
-            CheckStatus::Warn => t!("diag-status-warn").to_string(),
-            CheckStatus::Fail => t!("diag-status-fail").to_string(),
-            CheckStatus::Skipped => t!("diag-status-skipped").to_string(),
-        },
-        match check.status {
-            CheckStatus::Pass => pal.success,
-            CheckStatus::Warn => pal.warning,
-            CheckStatus::Fail => pal.danger,
-            CheckStatus::Skipped => pal.text_faint,
-        },
-    );
-    let detail_text = format_detail(&check.detail);
-
-    inset(ui, |ui| {
-        ui.row()
-            .w_fill()
-            .items_center()
             .justify_between()
-            .gap(10)
+            .items_stretch()
             .children(|ui| {
-                let draw_info = |ui: &mut Ui<'_>| {
-                    let col = ui.column().w_fill().gap(3);
-                    let col = if rtl { col.items_end() } else { col.items_start() };
-                    col.children(|ui| {
-                        if rtl {
-                            ui.text(&title).font_semibold().text_align(Align::End);
-                            ui.text(&detail_text)
-                                .text_sm()
-                                .muted()
-                                .text_align(Align::End);
-                        } else {
-                            ui.text(&title).font_semibold();
-                            ui.text(&detail_text).text_sm().muted();
-                        }
-                    });
-                };
-                let draw_badges = |ui: &mut Ui<'_>| {
-                    ui.row().items_center().gap(6).children(|ui| {
-                        if let Some(ms) = check.latency_ms {
-                            pill(ui, format!("{ms} ms"), theme::latency_color(ms));
-                        }
-                        pill(ui, status_label.clone(), status_color);
-                    });
-                };
-                if rtl {
-                    draw_badges(ui);
-                    draw_info(ui);
-                } else {
-                    draw_info(ui);
-                    draw_badges(ui);
+                for (idx, check) in report.checks.iter().enumerate() {
+                    if idx > 0 {
+                        hairline(ui);
+                    }
+                    render_check_row(ui, check, rtl);
                 }
             });
     });
+}
+
+fn render_check_row(ui: &mut Ui<'_>, check: &DiagnosticCheck, rtl: bool) {
+    let pal = theme::palette();
+    let title = check_title(check.id);
+    let (status_label, status_color, status_icon) = match check.status {
+        CheckStatus::Pass => (
+            t!("diag-status-pass").to_string(),
+            pal.success,
+            IconName::Success,
+        ),
+        CheckStatus::Warn => (
+            t!("diag-status-warn").to_string(),
+            pal.warning,
+            IconName::Warning,
+        ),
+        CheckStatus::Fail => (
+            t!("diag-status-fail").to_string(),
+            pal.danger,
+            IconName::Error,
+        ),
+        CheckStatus::Skipped => (
+            t!("diag-status-skipped").to_string(),
+            pal.text_faint,
+            IconName::Info,
+        ),
+    };
+    let detail_text = format_detail(&check.detail);
+
+    ui.row()
+        .w_fill()
+        .px(6)
+        .py(10)
+        .items_center()
+        .justify_between()
+        .gap(12)
+        .rounded(8)
+        .hover(|s| s.bg(pal.surface_elevated.alpha(0.60)))
+        .children(|ui| {
+            let draw_info = |ui: &mut Ui<'_>| {
+                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                    let draw_txt = |ui: &mut Ui<'_>| {
+                        let col = ui.column().w_fill().gap(2);
+                        let col = if rtl { col.items_end() } else { col.items_start() };
+                        col.children(|ui| {
+                            if rtl {
+                                ui.text(&title).font_semibold().text_align(Align::End);
+                                ui.text(&detail_text)
+                                    .text_sm()
+                                    .muted()
+                                    .text_align(Align::End);
+                            } else {
+                                ui.text(&title).font_semibold();
+                                ui.text(&detail_text).text_sm().muted();
+                            }
+                        });
+                    };
+                    if rtl {
+                        draw_txt(ui);
+                        ui.icon(status_icon).text_color(status_color);
+                    } else {
+                        ui.icon(status_icon).text_color(status_color);
+                        draw_txt(ui);
+                    }
+                });
+            };
+            let draw_badges = |ui: &mut Ui<'_>| {
+                ui.row().items_center().gap(8).children(|ui| {
+                    if let Some(ms) = check.latency_ms {
+                        ui.text(format!("{ms} ms"))
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(theme::latency_color(ms))
+                            .tabular_nums(true);
+                    }
+                    pill(ui, status_label.clone(), status_color);
+                });
+            };
+            if rtl {
+                draw_badges(ui);
+                draw_info(ui);
+            } else {
+                draw_info(ui);
+                draw_badges(ui);
+            }
+        });
 }
 
 fn check_title(id: &str) -> String {
