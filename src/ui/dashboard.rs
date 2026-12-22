@@ -1664,6 +1664,16 @@ fn render_subscription_meter_inline(ui: &mut Ui<'_>, snap: &AppSnapshot) {
 }
 
 fn render_add_game_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
+    if !ui.is_dialog_open("add-game") {
+        if !app.running_apps.is_empty() {
+            app.running_apps.clear();
+        }
+        if !app.new_game_input.is_empty() {
+            app.new_game_input.clear();
+        }
+        return;
+    }
+
     let pal = theme::palette();
     let rtl = is_rtl();
     let mut add_exe: Option<String> = None;

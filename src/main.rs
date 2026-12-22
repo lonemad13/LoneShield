@@ -65,7 +65,14 @@ fn main() {
         }
     };
 
+    // Lean Tokio runtime: LoneShield is a desktop proxy manager, not a 32-core server.
+    // Capping worker threads (2) and blocking pool (8) with 1 MiB stacks saves tens of MB
+    // of virtual & committed stack memory on high-core-count Windows CPUs.
     let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(8)
+        .thread_stack_size(1024 * 1024)
+        .thread_name("ls-worker")
         .enable_all()
         .build()
     {

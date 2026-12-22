@@ -80,8 +80,13 @@ pub fn render_sharing_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                                     |ui| {
                                         if ui.switch(&mut enabled, "").changed() {
                                             app.update_settings(|cfg| cfg.lan_share = enabled);
-                                            let fresh_pw =
-                                                app.ctrl.snapshot().persisted.settings.lan_password;
+                                            let fresh_pw = app
+                                                .ctrl
+                                                .snapshot()
+                                                .persisted
+                                                .settings
+                                                .lan_password
+                                                .clone();
                                             if let Some((_, _, pw)) = &mut app.lan_draft {
                                                 if pw.trim().is_empty() && !fresh_pw.is_empty() {
                                                     *pw = fresh_pw;
@@ -107,7 +112,8 @@ pub fn render_sharing_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                                                     .snapshot()
                                                     .persisted
                                                     .settings
-                                                    .lan_password;
+                                                    .lan_password
+                                                    .clone();
                                                 if let Some((_, _, pw)) = &mut app.lan_draft {
                                                     if pw.trim().is_empty() && !fresh_pw.is_empty()
                                                     {
@@ -466,7 +472,7 @@ pub fn render_sharing_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
 
     if quick_enable {
         app.update_settings(|cfg| cfg.lan_share = true);
-        let fresh_pw = app.ctrl.snapshot().persisted.settings.lan_password;
+        let fresh_pw = app.ctrl.snapshot().persisted.settings.lan_password.clone();
         if let Some((_, _, pw)) = &mut app.lan_draft {
             if pw.trim().is_empty() && !fresh_pw.is_empty() {
                 *pw = fresh_pw;

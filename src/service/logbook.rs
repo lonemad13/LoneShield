@@ -4,8 +4,8 @@
 use std::collections::VecDeque;
 use std::sync::Mutex;
 
-const MAX_SYSTEM_LOGS: usize = 1500;
-const MAX_CONN_LOGS: usize = 3500;
+const MAX_SYSTEM_LOGS: usize = 500;
+const MAX_CONN_LOGS: usize = 1000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogKind {
@@ -36,8 +36,8 @@ pub struct Logbook {
 impl Default for Logbook {
     fn default() -> Self {
         Self {
-            system: Mutex::new(VecDeque::with_capacity(256)),
-            connections: Mutex::new(VecDeque::with_capacity(512)),
+            system: Mutex::new(VecDeque::with_capacity(64)),
+            connections: Mutex::new(VecDeque::with_capacity(128)),
         }
     }
 }
@@ -79,7 +79,7 @@ impl Logbook {
 
     pub fn close_connection(&self, conn_id: &str, duration_ms: u64) {
         let mut guard = self.connections.lock().unwrap_or_else(|e| e.into_inner());
-        for entry in guard.iter_mut().rev() {
+        for entry in guard.iter_mut().rev().take(400) {
             if entry.id == conn_id {
                 entry.duration_ms = Some(duration_ms);
                 break;

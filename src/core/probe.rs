@@ -473,6 +473,8 @@ async fn spawn_probe_json(
         .arg(&cfg_path)
         .arg("-D")
         .arg(&probes_dir)
+        .env("GOGC", "50")
+        .env("GOMEMLIMIT", "32MiB")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
@@ -482,30 +484,42 @@ async fn spawn_probe_json(
         .spawn()
         .map_err(|e| format!("Failed to start probe sing-box: {e}"))?;
 
-    // Wait up to 6 seconds for Clash API readiness (absorbs Windows Defender cold-scan jitter).
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(500))
-        .build()
-        .map_err(|e| e.to_string())?;
-
+    // Fast raw loopback HTTP readiness probe with adaptive backoff (absorbs Defender cold-scan jitter
+    // without allocating a reqwest client or sleeping 150ms when ready in 20ms).
+    let req_bytes = format!(
+        "GET /version HTTP/1.1\r\nHost: 127.0.0.1:{clash_port}\r\nAuthorization: Bearer {secret}\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
     let mut ready = false;
-    for _ in 0..40 {
+    let deadline = Instant::now() + Duration::from_secs(6);
+    const BACKOFF_MS: &[u64] = &[10, 15, 20, 25, 30, 50, 75, 100];
+    let mut attempt = 0usize;
+    while Instant::now() < deadline {
         if let Ok(Some(status)) = child.try_wait() {
             return Err(format!("Probe core exited early ({status})"));
         }
-        if let Ok(r) = client
-            .get(format!("http://127.0.0.1:{clash_port}/version"))
-            .bearer_auth(secret)
-            .send()
-            .await
-        {
-            if r.status().is_success() {
-                ready = true;
-                break;
-            }
+        let ok = tokio::time::timeout(Duration::from_millis(250), async {
+            let mut stream = TcpStream::connect(("127.0.0.1", clash_port)).await.ok()?;
+            let _ = stream.set_nodelay(true);
+            stream.write_all(&req_bytes).await.ok()?;
+            let mut buf = [0u8; 32];
+            let n = stream.read(&mut buf).await.ok()?;
+            std::str::from_utf8(&buf[..n])
+                .ok()
+                .filter(|s| s.starts_with("HTTP/1.") && s.contains(" 200"))
+                .map(|_| ())
+        })
+        .await
+        .ok()
+        .flatten()
+        .is_some();
+        if ok {
+            ready = true;
+            break;
         }
-        tokio::time::sleep(Duration::from_millis(150)).await;
+        let delay = BACKOFF_MS[attempt.min(BACKOFF_MS.len() - 1)];
+        attempt += 1;
+        tokio::time::sleep(Duration::from_millis(delay)).await;
     }
 
     if !ready {

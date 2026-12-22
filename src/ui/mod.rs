@@ -148,15 +148,16 @@ pub struct LoneShieldApp {
     pub settings_tab: SettingsTab,
     pub splash: SplashState,
     pub start_hidden: bool,
+    window_open: bool,
     started: bool,
     instance: Option<SingleInstance>,
     tray: Option<Tray>,
-    tray_signature: String,
+    tray_key: Option<(u64, ConnectionState, bool, bool)>,
+    tray_server_name: String,
     shortcuts: Option<GlobalShortcuts>,
     pub hotkey_state: HotkeyState,
     notifications: Option<Notifications>,
     brand_mark: Option<Bitmap>,
-    window_icon: Option<Bitmap>,
     tx: Sender<(String, BgResult)>,
     rx: Receiver<(String, BgResult)>,
     busy: HashSet<String>,
@@ -182,6 +183,7 @@ pub struct LoneShieldApp {
     pub cmd_query: String,
     cmd_last_query: String,
     pub cmd_selected: usize,
+    cmd_was_open: bool,
     pub expanded_app: Option<String>,
     pub running_apps: Vec<RunningApp>,
     pub new_game_input: String,
@@ -276,6 +278,9 @@ impl LoneShieldApp {
             }
         };
 
+        ctrl.supervisor
+            .set_ui_visibility(!start_hidden, !start_hidden);
+
         Self {
             ctrl,
             rt,
@@ -288,15 +293,16 @@ impl LoneShieldApp {
             settings_tab: SettingsTab::General,
             splash,
             start_hidden,
+            window_open: !start_hidden,
             started: false,
             instance,
             tray: None,
-            tray_signature: String::new(),
+            tray_key: None,
+            tray_server_name: String::new(),
             shortcuts: None,
             hotkey_state: HotkeyState::Idle,
             notifications: None,
             brand_mark: Bitmap::from_png(BRAND_MARK_PNG).ok(),
-            window_icon: Bitmap::from_png(WINDOW_PNG).ok(),
             tx,
             rx,
             busy: HashSet::new(),
@@ -318,6 +324,7 @@ impl LoneShieldApp {
             cmd_query: String::new(),
             cmd_last_query: String::new(),
             cmd_selected: 0,
+            cmd_was_open: false,
             expanded_app: None,
             running_apps: Vec::new(),
             new_game_input: String::new(),
@@ -429,7 +436,7 @@ impl LoneShieldApp {
                     d.global_hotkey_enabled = updated.global_hotkey_enabled;
                     d.ping_mode = updated.ping_mode;
                 }
-                self.tray_signature.clear();
+                self.tray_key = None;
             }
             Err(e) => self.pending_toasts.push(e),
         }
@@ -478,7 +485,7 @@ impl LoneShieldApp {
             ToastPosition::BottomRight
         });
         self.language_synced = Some(lang);
-        self.tray_signature.clear();
+        self.tray_key = None;
     }
 
     fn apply_theme_now(&mut self, ui: &mut Ui<'_>, dark: bool) {
@@ -521,7 +528,7 @@ impl LoneShieldApp {
         self.spawn_job("tunnel", async move {
             BgResult::SwitchedServer(ctrl.switch_server(id).await)
         });
-        self.tray_signature.clear();
+        self.tray_key = None;
     }
 
     pub fn trigger_set_auto_select(&mut self, enabled: bool) {
@@ -532,7 +539,7 @@ impl LoneShieldApp {
         self.spawn_job("tunnel", async move {
             BgResult::AutoSelectUpdated(ctrl.set_auto_select(enabled).await)
         });
-        self.tray_signature.clear();
+        self.tray_key = None;
     }
 
     pub fn trigger_refresh_public_ip(&mut self) {
@@ -742,9 +749,9 @@ impl LoneShieldApp {
                 BgResult::Connected(Err(e)) => self.pending_toasts.push(e),
                 BgResult::Disconnected(Err(e)) => self.pending_toasts.push(e),
                 BgResult::Disconnected(Ok(())) => {}
-                BgResult::SwitchedServer(Ok(())) => self.tray_signature.clear(),
+                BgResult::SwitchedServer(Ok(())) => self.tray_key = None,
                 BgResult::SwitchedServer(Err(e)) => self.pending_toasts.push(e),
-                BgResult::AutoSelectUpdated(Ok(())) => self.tray_signature.clear(),
+                BgResult::AutoSelectUpdated(Ok(())) => self.tray_key = None,
                 BgResult::AutoSelectUpdated(Err(e)) => self.pending_toasts.push(e),
                 BgResult::LanIp(ip) => {
                     self.lan_ip = ip;
@@ -765,7 +772,7 @@ impl LoneShieldApp {
                     self.lan_draft = None;
                     self.language_synced = None;
                     self.theme_synced = None;
-                    self.tray_signature.clear();
+                    self.tray_key = None;
                     self.pending_toasts
                         .push(t!("toast-backup-restored", count = count).to_string());
                 }
@@ -944,31 +951,18 @@ impl LoneShieldApp {
             return;
         };
         let s = &snap.persisted.settings;
-        let srv_fingerprint: String = snap
-            .persisted
-            .servers
-            .iter()
-            .take(24)
-            .map(|n| format!("{}:{}", n.id, n.name))
-            .collect::<Vec<_>>()
-            .join(",");
-        let sig = format!(
-            "{:?}|{}|{}|{:?}|{:?}|{:?}|{}|{:?}|{}|{}",
+        let key = (
+            snap.tray_rev,
             snap.tunnel.state,
-            snap.tunnel.server_name,
             snap.tunnel.auto_select_active,
-            snap.tunnel.latency_ms,
-            s.language,
-            s.tunnel_mode,
-            s.auto_select_fastest,
-            snap.persisted.active_server_id,
-            snap.persisted.servers.len(),
-            srv_fingerprint,
+            snap.singbox_found,
         );
-        if sig == self.tray_signature {
+        if self.tray_key == Some(key) && self.tray_server_name == snap.tunnel.server_name {
             return;
         }
-        self.tray_signature = sig;
+        self.tray_key = Some(key);
+        self.tray_server_name.clear();
+        self.tray_server_name.push_str(&snap.tunnel.server_name);
 
         let active = snap.tunnel.state.is_active();
         let stopping = snap.tunnel.state == ConnectionState::Stopping;
@@ -1137,9 +1131,7 @@ impl LoneShieldApp {
                     .gap(10)
                     .children(|ui| {
                         let draw_logo = |ui: &mut Ui<'_>| {
-                            if let Some(icon) =
-                                self.brand_mark.as_ref().or(self.window_icon.as_ref())
-                            {
+                            if let Some(icon) = self.brand_mark.as_ref() {
                                 ui.image(icon).w(30).h(30);
                             }
                         };
@@ -1580,9 +1572,7 @@ impl LoneShieldApp {
                     .drag_window()
                     .children(|ui| {
                         let draw_logo = |ui: &mut Ui<'_>| {
-                            if let Some(icon) =
-                                self.brand_mark.as_ref().or(self.window_icon.as_ref())
-                            {
+                            if let Some(icon) = self.brand_mark.as_ref() {
                                 ui.image(icon).w(18).h(18);
                             }
                         };
@@ -1754,6 +1744,17 @@ impl LoneShieldApp {
 
     /// Raycast / Linear-style `Ctrl+K` Quick Command Palette for instant server switching & actions.
     fn render_command_palette(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
+        if !ui.is_dialog_open("command-palette") {
+            if self.cmd_was_open {
+                self.cmd_query.clear();
+                self.cmd_last_query.clear();
+                self.cmd_selected = 0;
+                self.cmd_was_open = false;
+            }
+            return;
+        }
+        self.cmd_was_open = true;
+
         let pal = theme::palette();
         let dark = theme::is_dark();
         let rtl = locale::is_rtl();
@@ -2278,15 +2279,25 @@ impl App for LoneShieldApp {
             return;
         }
 
+        self.window_open = true;
+        self.ctrl
+            .supervisor
+            .set_ui_visibility(true, matches!(self.page, Page::Home | Page::Tools));
+
         self.maybe_refresh_ip(snap.tunnel.state, snap.tunnel.connected_at_ms);
         self.record_speed_sample(&snap);
 
-        if snap.tunnel.state.is_active() && self.page == Page::Home && ui.window_focused() {
-            let busy = matches!(
+        // Event-driven software rendering: only animate continuously during brief Starting/Reconnecting
+        // transitions! While Connected, ClashMonitor wakes the UI once per second on Home/Tools
+        // (0 FPS on Servers/Rules/Settings & 0 FPS in System Tray) for minimal CPU usage.
+        if self.page == Page::Home
+            && ui.window_focused()
+            && matches!(
                 snap.tunnel.state,
                 ConnectionState::Starting | ConnectionState::Reconnecting
-            );
-            ui.request_repaint_after(Duration::from_millis(if busy { 40 } else { 85 }));
+            )
+        {
+            ui.request_repaint_after(Duration::from_millis(66));
         }
 
         // Global Ctrl+K Command Palette toggle shortcut
@@ -2350,6 +2361,9 @@ impl App for LoneShieldApp {
             }
             return false;
         }
+        self.window_open = false;
+        self.ctrl.supervisor.set_ui_visibility(false, false);
+        crate::win::trim_working_set();
         true
     }
 
@@ -2387,10 +2401,18 @@ impl App for LoneShieldApp {
             }
 
             if !self.start_hidden {
+                self.window_open = true;
+                self.ctrl
+                    .supervisor
+                    .set_ui_visibility(true, matches!(self.page, Page::Home | Page::Tools));
                 app.open_window(Window::MAIN, main_window_options(initial_dark));
                 if self.splash.is_visible() {
                     self.trigger_check_update(true);
                 }
+            } else {
+                self.window_open = false;
+                self.ctrl.supervisor.set_ui_visibility(false, false);
+                crate::win::trim_working_set();
             }
         }
 
@@ -2464,6 +2486,10 @@ impl App for LoneShieldApp {
 
         if focus_main {
             // Re-sync language/toast position and theme on the newly opened main window.
+            self.window_open = true;
+            self.ctrl
+                .supervisor
+                .set_ui_visibility(true, matches!(self.page, Page::Home | Page::Tools));
             self.language_synced = None;
             self.theme_synced = None;
             app.open_window(Window::MAIN, main_window_options(initial_dark));
@@ -2558,6 +2584,7 @@ pub fn render_screenshots(
                 crate::state::DayTraffic { day: "2026-12-16".into(), direct_up: 95_000_000, direct_down: 520_000_000, proxy_up: 195_000_000, proxy_down: 1_310_000_000 },
             ];
         }
+        app.ctrl.refresh_state_cache();
         let down_wave: Vec<u64> = [
             1800, 2400, 3100, 2900, 4200, 5600, 4900, 6200, 7400, 6800, 8100, 7600, 5900, 6400,
             7900, 9200, 8600, 7100, 6800, 8400, 9600, 10200, 8900, 7800, 8200, 9100, 8700, 9400,
@@ -2703,7 +2730,7 @@ pub fn render_screenshots(
             s.proxy_up_total = 86 * 1024 * 1024;
             s.proxy_down_total = 790 * 1024 * 1024;
             s.open_connections = 24;
-            s.apps = vec![
+            s.apps = Arc::new(vec![
                 crate::core::clash_api::AppStats {
                     process: "chrome.exe".into(),
                     direct_bytes: 215 * 1024 * 1024,
@@ -2757,7 +2784,7 @@ pub fn render_screenshots(
                     open_conns: 4,
                     hosts: vec![],
                 },
-            ];
+            ]);
             s.lan_config_signature = lan_sig;
             s.lan_firewall_open = true;
             s.config_fingerprint = Some(cfg_fp);
@@ -2798,6 +2825,7 @@ pub fn render_screenshots(
             g.settings.language = lang;
             g.settings.dark_mode = dark;
         }
+        app.ctrl.refresh_state_cache();
         locale::set_rtl_flag(lang.is_rtl());
         theme::set_dark_flag(dark);
 

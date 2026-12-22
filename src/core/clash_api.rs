@@ -9,8 +9,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-const MAX_TRACKED_APPS: usize = 120;
-const MAX_HOSTS_PER_APP: usize = 80;
+const MAX_TRACKED_APPS: usize = 60;
+const MAX_HOSTS_PER_APP: usize = 32;
 pub const DELAY_TEST_URL: &str = crate::state::DEFAULT_PING_URL;
 
 #[derive(Clone, Debug, Default)]
@@ -42,7 +42,7 @@ pub struct TrafficTick {
     pub delta_direct: (u64, u64),
     pub delta_proxy: (u64, u64),
     pub open_connections: usize,
-    pub apps: Vec<AppStats>,
+    pub apps: Arc<Vec<AppStats>>,
 }
 
 #[derive(Deserialize)]
@@ -106,10 +106,14 @@ struct AppBucket {
 
 pub struct ClashMonitor {
     client: reqwest::Client,
-    base_url: String,
-    secret: String,
+    connections_url: String,
+    auth_header: String,
     active: HashMap<String, TrackedConn>,
     apps: HashMap<String, AppBucket>,
+    seen_buf: HashSet<String>,
+    open_app_counts: HashMap<String, usize>,
+    open_host_counts: HashMap<(String, String), usize>,
+    cached_apps: Arc<Vec<AppStats>>,
     direct_up_total: u64,
     direct_down_total: u64,
     proxy_up_total: u64,
@@ -123,15 +127,20 @@ impl ClashMonitor {
     pub fn new(port: u16, secret: String) -> Result<Self, String> {
         let client = reqwest::Client::builder()
             .no_proxy()
-            .timeout(Duration::from_secs(3))
+            .pool_max_idle_per_host(1)
+            .timeout(Duration::from_secs(2))
             .build()
             .map_err(|e| format!("Failed to build Clash API client: {e}"))?;
         Ok(Self {
             client,
-            base_url: format!("http://127.0.0.1:{port}"),
-            secret,
-            active: HashMap::new(),
-            apps: HashMap::new(),
+            connections_url: format!("http://127.0.0.1:{port}/connections"),
+            auth_header: format!("Bearer {secret}"),
+            active: HashMap::with_capacity(64),
+            apps: HashMap::with_capacity(16),
+            seen_buf: HashSet::with_capacity(64),
+            open_app_counts: HashMap::with_capacity(16),
+            open_host_counts: HashMap::with_capacity(32),
+            cached_apps: Arc::new(Vec::new()),
             direct_up_total: 0,
             direct_down_total: 0,
             proxy_up_total: 0,
@@ -142,11 +151,15 @@ impl ClashMonitor {
         })
     }
 
-    pub async fn poll_once(&mut self, logbook: &Arc<Logbook>) -> Result<TrafficTick, String> {
+    pub async fn poll_once(
+        &mut self,
+        logbook: &Arc<Logbook>,
+        build_app_list: bool,
+    ) -> Result<TrafficTick, String> {
         let resp = self
             .client
-            .get(format!("{}/connections", self.base_url))
-            .bearer_auth(&self.secret)
+            .get(&self.connections_url)
+            .header(reqwest::header::AUTHORIZATION, &self.auth_header)
             .send()
             .await
             .map_err(|e| e.to_string())?;
@@ -158,13 +171,14 @@ impl ClashMonitor {
         let elapsed = self.last_tick.elapsed().as_secs_f64().max(0.2);
         self.last_tick = Instant::now();
 
-        let mut seen = HashSet::with_capacity(body.connections.len());
+        self.seen_buf.clear();
+        self.open_app_counts.clear();
+        self.open_host_counts.clear();
         let mut delta_dir_up = 0u64;
         let mut delta_dir_down = 0u64;
         let mut delta_prx_up = 0u64;
         let mut delta_prx_down = 0u64;
-        let mut open_app_counts: HashMap<String, usize> = HashMap::new();
-        let mut open_host_counts: HashMap<(String, String), usize> = HashMap::new();
+        let mut apps_dirty = false;
 
         for c in body.connections {
             let process = extract_process(&c.metadata);
@@ -187,14 +201,15 @@ impl ClashMonitor {
             {
                 continue;
             }
-            seen.insert(c.id.clone());
+            self.seen_buf.insert(c.id.clone());
             let is_direct = c
                 .chains
                 .iter()
                 .any(|ch| ch.eq_ignore_ascii_case(OUTBOUND_DIRECT));
 
-            *open_app_counts.entry(process.clone()).or_insert(0) += 1;
-            *open_host_counts
+            *self.open_app_counts.entry(process.clone()).or_insert(0) += 1;
+            *self
+                .open_host_counts
                 .entry((process.clone(), host.clone()))
                 .or_insert(0) += 1;
 
@@ -207,6 +222,7 @@ impl ClashMonitor {
                     (du, dd)
                 }
                 None => {
+                    apps_dirty = true;
                     logbook.push_connection(LogEntry {
                         id: c.id.clone(),
                         timestamp_ms: now_ms(),
@@ -251,6 +267,9 @@ impl ClashMonitor {
             }
 
             let delta_total = du.saturating_add(dd);
+            if delta_total > 0 {
+                apps_dirty = true;
+            }
             if delta_total > 0 || self.apps.len() < MAX_TRACKED_APPS {
                 if self.apps.len() >= MAX_TRACKED_APPS && !self.apps.contains_key(&process) {
                     evict_smallest_app(&mut self.apps);
@@ -272,13 +291,16 @@ impl ClashMonitor {
             }
         }
 
-        // O(N) closed connection detection using HashSet.
+        // O(N) closed connection detection using reused HashSet buffer.
         let closed_ids: Vec<String> = self
             .active
             .keys()
-            .filter(|id| !seen.contains(*id))
+            .filter(|id| !self.seen_buf.contains(*id))
             .cloned()
             .collect();
+        if !closed_ids.is_empty() {
+            apps_dirty = true;
+        }
         for id in closed_ids {
             if let Some(done) = self.active.remove(&id) {
                 let dur = done.started_at.elapsed().as_millis() as u64;
@@ -320,42 +342,46 @@ impl ClashMonitor {
         let total_up_delta = delta_dir_up.saturating_add(delta_prx_up);
         let total_down_delta = delta_dir_down.saturating_add(delta_prx_down);
 
-        let mut app_list: Vec<AppStats> = self
-            .apps
-            .iter()
-            .map(|(proc_name, b)| {
-                let mut hosts: Vec<HostStats> = b
-                    .hosts
-                    .iter()
-                    .map(|(h, (d, p))| HostStats {
-                        host: h.clone(),
-                        direct_bytes: *d,
-                        proxy_bytes: *p,
-                        open_conns: open_host_counts
-                            .get(&(proc_name.clone(), h.clone()))
-                            .copied()
-                            .unwrap_or(0),
-                    })
-                    .collect();
-                hosts.sort_by(|a, b| {
-                    (b.direct_bytes + b.proxy_bytes).cmp(&(a.direct_bytes + a.proxy_bytes))
-                });
-                hosts.truncate(30);
-                AppStats {
-                    process: proc_name.clone(),
-                    direct_bytes: b.direct_bytes,
-                    proxy_bytes: b.proxy_bytes,
-                    open_conns: open_app_counts.get(proc_name).copied().unwrap_or(0),
-                    hosts,
-                }
-            })
-            .collect();
-        app_list.sort_by(|a, b| {
-            (b.direct_bytes + b.proxy_bytes)
-                .cmp(&(a.direct_bytes + a.proxy_bytes))
-                .then_with(|| b.open_conns.cmp(&a.open_conns))
-        });
-        app_list.truncate(25);
+        if build_app_list && (apps_dirty || (self.cached_apps.is_empty() && !self.apps.is_empty())) {
+            let mut app_list: Vec<AppStats> = self
+                .apps
+                .iter()
+                .map(|(proc_name, b)| {
+                    let mut hosts: Vec<HostStats> = b
+                        .hosts
+                        .iter()
+                        .map(|(h, (d, p))| HostStats {
+                            host: h.clone(),
+                            direct_bytes: *d,
+                            proxy_bytes: *p,
+                            open_conns: self
+                                .open_host_counts
+                                .get(&(proc_name.clone(), h.clone()))
+                                .copied()
+                                .unwrap_or(0),
+                        })
+                        .collect();
+                    hosts.sort_by(|a, b| {
+                        (b.direct_bytes + b.proxy_bytes).cmp(&(a.direct_bytes + a.proxy_bytes))
+                    });
+                    hosts.truncate(20);
+                    AppStats {
+                        process: proc_name.clone(),
+                        direct_bytes: b.direct_bytes,
+                        proxy_bytes: b.proxy_bytes,
+                        open_conns: self.open_app_counts.get(proc_name).copied().unwrap_or(0),
+                        hosts,
+                    }
+                })
+                .collect();
+            app_list.sort_by(|a, b| {
+                (b.direct_bytes + b.proxy_bytes)
+                    .cmp(&(a.direct_bytes + a.proxy_bytes))
+                    .then_with(|| b.open_conns.cmp(&a.open_conns))
+            });
+            app_list.truncate(25);
+            self.cached_apps = Arc::new(app_list);
+        }
 
         Ok(TrafficTick {
             up_speed_bps: (total_up_delta as f64 / elapsed) as u64,
@@ -367,7 +393,7 @@ impl ClashMonitor {
             delta_direct: (delta_dir_up, delta_dir_down),
             delta_proxy: (delta_prx_up, delta_prx_down),
             open_connections: self.active.len(),
-            apps: app_list,
+            apps: Arc::clone(&self.cached_apps),
         })
     }
 }

@@ -30,7 +30,7 @@ use crate::win::{
     updater, CREATE_NO_WINDOW,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
@@ -53,19 +53,25 @@ impl Drop for AtomicResetGuard<'_> {
 
 #[derive(Clone, Debug)]
 pub struct AppSnapshot {
-    pub persisted: PersistedState,
-    pub tunnel: TunnelSnapshot,
+    pub persisted: Arc<PersistedState>,
+    pub tunnel: Arc<TunnelSnapshot>,
     pub datasets: DatasetStatus,
     pub singbox_found: bool,
     pub elevated: bool,
     pub kill_switch_file_present: bool,
     pub config_diverged: bool,
+    pub tray_rev: u64,
 }
 
 pub struct AppController {
     pub paths: AppPaths,
     store: DpapiStore,
     pub data: Mutex<PersistedState>,
+    persisted_arc: Mutex<Arc<PersistedState>>,
+    cached_fingerprint: Mutex<String>,
+    cached_singbox_found: AtomicBool,
+    cached_ks_file: AtomicBool,
+    tray_rev: AtomicU64,
     pub supervisor: Arc<CoreSupervisor>,
     pub datasets: Arc<DatasetManager>,
     pub logbook: Arc<Logbook>,
@@ -101,6 +107,8 @@ impl AppController {
         }
         let http = reqwest::Client::builder()
             .user_agent(format!("LoneShield/{}", env!("CARGO_PKG_VERSION")))
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Failed to construct HTTP client: {e}"))?;
         let logbook = Arc::new(Logbook::default());
@@ -108,11 +116,22 @@ impl AppController {
             logbook.push_system("error", w.clone());
         }
 
+        let datasets = Arc::new(DatasetManager::new(paths.datasets_dir.clone()));
+        let singbox_found = paths.find_singbox(&persisted.settings.singbox_path).is_some();
+        let ks_present = firewall::is_active(&paths.killswitch_file());
+        let initial_fp = Self::compute_fp_for(&persisted, &datasets.status());
+        let persisted_arc = Arc::new(persisted.clone());
+
         let ctrl = Arc::new(Self {
-            datasets: Arc::new(DatasetManager::new(paths.datasets_dir.clone())),
+            datasets,
             paths,
             store,
             data: Mutex::new(persisted),
+            persisted_arc: Mutex::new(persisted_arc),
+            cached_fingerprint: Mutex::new(initial_fp),
+            cached_singbox_found: AtomicBool::new(singbox_found),
+            cached_ks_file: AtomicBool::new(ks_present),
+            tray_rev: AtomicU64::new(1),
             supervisor: Arc::new(CoreSupervisor::default()),
             logbook,
             http,
@@ -142,11 +161,21 @@ impl AppController {
         let _ = std::fs::create_dir_all(&paths.datasets_dir);
         let store = DpapiStore::new(paths.state_file());
         let http = reqwest::Client::builder().build().unwrap();
+        let persisted = PersistedState::default();
+        let datasets = Arc::new(DatasetManager::new(paths.datasets_dir.clone()));
+        let singbox_found = paths.find_singbox(&persisted.settings.singbox_path).is_some();
+        let initial_fp = Self::compute_fp_for(&persisted, &datasets.status());
+        let persisted_arc = Arc::new(persisted.clone());
         Arc::new(Self {
-            datasets: Arc::new(DatasetManager::new(paths.datasets_dir.clone())),
+            datasets,
             paths,
             store,
-            data: Mutex::new(PersistedState::default()),
+            data: Mutex::new(persisted),
+            persisted_arc: Mutex::new(persisted_arc),
+            cached_fingerprint: Mutex::new(initial_fp),
+            cached_singbox_found: AtomicBool::new(singbox_found),
+            cached_ks_file: AtomicBool::new(false),
+            tray_rev: AtomicU64::new(1),
             supervisor: Arc::new(CoreSupervisor::default()),
             logbook: Arc::new(Logbook::default()),
             http,
@@ -160,6 +189,57 @@ impl AppController {
             dataset_wake: Arc::new(Notify::new()),
             pending_errors: Mutex::new(Vec::new()),
         })
+    }
+
+    fn compute_fp_for(persisted: &PersistedState, datasets: &DatasetStatus) -> String {
+        let active_server = persisted
+            .active_server_id
+            .as_ref()
+            .and_then(|id| persisted.servers.iter().find(|s| &s.id == id));
+        let ds_sig = datasets
+            .active_meta
+            .as_ref()
+            .map(|m| format!("{}:{}", m.sha256_geoip, m.sha256_geosite));
+        compute_config_fingerprint(
+            &persisted.settings,
+            &persisted.rules,
+            active_server,
+            &persisted.servers,
+            ds_sig.as_deref(),
+        )
+    }
+
+    /// Refreshes the lock-free/O(1) UI snapshot caches (`persisted_arc`, config SHA-256,
+    /// `singbox_found`, and `tray_rev`) whenever persisted state changes.
+    pub fn refresh_state_cache(&self) {
+        let cloned = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let singbox_found = self
+            .paths
+            .find_singbox(&cloned.settings.singbox_path)
+            .is_some();
+        let fp = Self::compute_fp_for(&cloned, &self.datasets.status());
+        *self.persisted_arc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(cloned);
+        *self
+            .cached_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = fp;
+        self.cached_singbox_found
+            .store(singbox_found, Ordering::Release);
+        self.tray_rev.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn refresh_fingerprint_cache(&self) {
+        let persisted = Arc::clone(&self.persisted_arc.lock().unwrap_or_else(|e| e.into_inner()));
+        let fp = Self::compute_fp_for(&persisted, &self.datasets.status());
+        *self
+            .cached_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = fp;
+    }
+
+    fn refresh_ks_cache(&self) {
+        let present = firewall::is_active(&self.paths.killswitch_file());
+        self.cached_ks_file.store(present, Ordering::Release);
     }
 
     pub fn set_waker(&self, waker: cpui::Waker) {
@@ -230,40 +310,29 @@ impl AppController {
         self.http.clone()
     }
 
+    /// O(1) snapshot for UI rendering: zero deep clones of `PersistedState` or `TunnelSnapshot`,
+    /// zero per-frame SHA-256 hashing, and zero NTFS `Path::exists()` syscalls!
     pub fn snapshot(&self) -> AppSnapshot {
-        let persisted = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let singbox_found = self
-            .paths
-            .find_singbox(&persisted.settings.singbox_path)
-            .is_some();
+        let persisted = Arc::clone(&self.persisted_arc.lock().unwrap_or_else(|e| e.into_inner()));
         let tunnel = self.supervisor.snapshot();
         let datasets = self.datasets.status();
-        let active_server = persisted
-            .active_server_id
-            .as_ref()
-            .and_then(|id| persisted.servers.iter().find(|s| &s.id == id));
-        let ds_sig = datasets
-            .active_meta
-            .as_ref()
-            .map(|m| format!("{}:{}", m.sha256_geoip, m.sha256_geosite));
         let config_diverged = tunnel.state == ConnectionState::Connected
             && tunnel.config_fingerprint.as_deref().is_some_and(|fp| {
-                fp != compute_config_fingerprint(
-                    &persisted.settings,
-                    &persisted.rules,
-                    active_server,
-                    &persisted.servers,
-                    ds_sig.as_deref(),
-                )
+                let cur = self
+                    .cached_fingerprint
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                fp != cur.as_str()
             });
         AppSnapshot {
             persisted,
             tunnel,
             datasets,
-            singbox_found,
+            singbox_found: self.cached_singbox_found.load(Ordering::Acquire),
             elevated: self.elevated,
-            kill_switch_file_present: firewall::is_active(&self.paths.killswitch_file()),
+            kill_switch_file_present: self.cached_ks_file.load(Ordering::Acquire),
             config_diverged,
+            tray_rev: self.tray_rev.load(Ordering::Acquire),
         }
     }
 
@@ -296,7 +365,21 @@ impl AppController {
 
     pub fn save(&self) -> Result<(), String> {
         let state = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.store.save(&state)
+        self.store.save(&state)?;
+        let singbox_found = self
+            .paths
+            .find_singbox(&state.settings.singbox_path)
+            .is_some();
+        let fp = Self::compute_fp_for(&state, &self.datasets.status());
+        *self.persisted_arc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(state);
+        *self
+            .cached_fingerprint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = fp;
+        self.cached_singbox_found
+            .store(singbox_found, Ordering::Release);
+        self.tray_rev.fetch_add(1, Ordering::AcqRel);
+        Ok(())
     }
 
     pub fn start_background_tasks(self: &Arc<Self>) {
@@ -380,8 +463,10 @@ impl AppController {
                                         firewall::disable_kill_switch(&ks_undo)
                                     })
                                     .await;
+                                    c0.refresh_ks_cache();
                                     continue;
                                 }
+                                c0.refresh_ks_cache();
                                 c0.supervisor.update_snapshot_if_gen(start_gen, |s| {
                                     s.kill_switch_engaged = enable;
                                 });
@@ -394,7 +479,8 @@ impl AppController {
                                     g.settings.kill_switch = !enable;
                                 }
                                 let _ = c0.save();
-                                let ks_actual = c0.paths.killswitch_file().exists();
+                                c0.refresh_ks_cache();
+                                let ks_actual = c0.cached_ks_file.load(Ordering::Acquire);
                                 c0.supervisor
                                     .update_snapshot(|s| s.kill_switch_engaged = ks_actual);
                                 let msg = format!("Kill switch toggle failed: {e}");
@@ -413,6 +499,7 @@ impl AppController {
             c1.supervisor
                 .recover_stale_session(&c1.paths, &c1.logbook)
                 .await;
+            c1.refresh_ks_cache();
             if !c1.supervisor.snapshot().state.is_active() && c1.cleanup_removed_servers() {
                 let _ = c1.save();
             }
@@ -446,6 +533,7 @@ impl AppController {
                         let client = c2.build_http_client(true);
                         match c2.datasets.update(&client, &settings).await {
                             Ok(_) => {
+                                c2.refresh_fingerprint_cache();
                                 c2.logbook
                                     .push_system("info", "Iranian rule-sets updated automatically");
                                 c2.wake_ui();
@@ -664,7 +752,8 @@ impl AppController {
             c_notify.wake_ui();
         });
 
-        self.supervisor
+        let res = self
+            .supervisor
             .connect(
                 &self.paths,
                 &self.datasets,
@@ -676,7 +765,9 @@ impl AppController {
                 on_traffic,
                 on_notify,
             )
-            .await
+            .await;
+        self.refresh_ks_cache();
+        res
     }
 
     /// Selects a server and seamlessly reconnects if the tunnel is currently connected or reconnecting.
@@ -733,6 +824,7 @@ impl AppController {
             .supervisor
             .disconnect(&self.paths, &self.logbook, &on_notify)
             .await;
+        self.refresh_ks_cache();
         if self.cleanup_removed_servers() {
             let _ = self.save();
         } else {
@@ -777,7 +869,8 @@ impl AppController {
         .await
         .map_err(|e| e.to_string())?;
 
-        let ks_still_on = self.paths.killswitch_file().exists();
+        self.refresh_ks_cache();
+        let ks_still_on = self.cached_ks_file.load(Ordering::Acquire);
         self.supervisor.update_snapshot(|s| {
             s.kill_switch_engaged = ks_still_on;
             s.lan_firewall_open = self.paths.lan_firewall_file().exists();
@@ -835,6 +928,9 @@ impl AppController {
             let excess = g.traffic_history.len() - 60;
             g.traffic_history.drain(0..excess);
         }
+        let cloned = g.clone();
+        drop(g);
+        *self.persisted_arc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(cloned);
         self.dirty_traffic.store(true, Ordering::Release);
     }
 
@@ -1432,6 +1528,8 @@ impl AppController {
             // Roll back in-memory mutation if DPAPI save fails!
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.settings = prev;
+            drop(g);
+            self.refresh_state_cache();
             return Err(e);
         }
 
@@ -1476,6 +1574,7 @@ impl AppController {
             .clone();
         let client = self.http_client();
         let meta = self.datasets.update(&client, &settings).await?;
+        self.refresh_fingerprint_cache();
         self.logbook
             .push_system("info", "Iranian GeoIP/GeoSite datasets updated");
         self.wake_ui();
@@ -1493,10 +1592,13 @@ impl AppController {
                 .singbox_path
                 .clone(),
         };
-        let exe = self
-            .paths
-            .find_singbox(&path_str)
-            .ok_or_else(|| "sing-box.exe not found".to_string())?;
+        let found_exe = self.paths.find_singbox(&path_str);
+        if custom_path.is_none() {
+            self.cached_singbox_found
+                .store(found_exe.is_some(), Ordering::Release);
+            self.tray_rev.fetch_add(1, Ordering::AcqRel);
+        }
+        let exe = found_exe.ok_or_else(|| "sing-box.exe not found".to_string())?;
         let out = tokio::process::Command::new(&exe)
             .arg("version")
             .creation_flags(CREATE_NO_WINDOW)
@@ -1666,6 +1768,8 @@ impl AppController {
         if let Err(e) = self.save() {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             *g = prev_state;
+            drop(g);
+            self.refresh_state_cache();
             return Err(e);
         }
 
@@ -1706,7 +1810,7 @@ impl AppController {
                 .cloned();
             (g.settings.clone(), active)
         };
-        let snap = self.supervisor.snapshot();
+        let snap = (*self.supervisor.snapshot()).clone();
         let report = run_quick_diagnostics(
             self.paths.clone(),
             self.datasets.status(),
