@@ -134,7 +134,8 @@ pub async fn run_quick_diagnostics(
         && snapshot.tunnel_mode == TunnelMode::Proxy;
 
     let intl_client = if proxy_mode_connected {
-        reqwest::Proxy::all(format!("http://127.0.0.1:{}", settings.proxy_port))
+        let active_port = snapshot.active_proxy_port.unwrap_or(settings.proxy_port);
+        reqwest::Proxy::all(format!("http://127.0.0.1:{active_port}"))
             .ok()
             .and_then(|p| {
                 reqwest::Client::builder()

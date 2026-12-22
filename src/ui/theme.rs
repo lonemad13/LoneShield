@@ -115,8 +115,11 @@ pub fn build_theme(dark: bool) -> Theme {
     Theme {
         background: p.bg,
         foreground: p.text,
-        surface: p.surface,
-        muted: p.surface_elevated,
+        // Keep `surface` slightly lighter than `muted` in Dark mode (and crisp white over lilac
+        // `muted` in Light mode) so active segments in `Segmented` controls remain clearly legible
+        // even when `.disabled(running)` applies dimming!
+        surface: if dark { Color::hex(0x231D3D) } else { p.surface },
+        muted: if dark { Color::hex(0x100C1E) } else { Color::hex(0xE8E2F5) },
         muted_foreground: p.text_secondary,
         border: p.border,
         border_strong: p.border_strong,

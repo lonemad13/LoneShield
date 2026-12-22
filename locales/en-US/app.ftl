@@ -1,6 +1,5 @@
 # LoneShield English (en-US) Fluent localization
 
-app-name = LoneShield
 app-tagline = SMART PROXY MANAGER
 
 # Navigation
@@ -9,7 +8,6 @@ nav-home = Home
 nav-servers = Servers
 nav-add-connection = Add connection
 nav-rules = Rules
-nav-sharing = LAN Sharing
 nav-diagnostics = Diagnostics
 nav-logs = Logs
 nav-settings = Settings
@@ -29,6 +27,8 @@ state-connected = Connected
 state-reconnecting = Failover reconnecting…
 state-stopping = Disconnecting…
 state-error = Connection error
+state-on = On
+state-off = Off
 
 action-connect = Connect
 action-disconnect = Disconnect
@@ -49,6 +49,7 @@ action-back = Back
 action-add = Add
 action-refresh = Refresh
 action-update-now = Update now
+action-reset-defaults = Reset defaults
 action-test = Test
 action-use = Use
 action-clear = Clear
@@ -62,13 +63,9 @@ reconnect-apply-banner = Settings or rules changed. Reconnect to apply changes.
 mode-vpn = VPN
 mode-gaming = Gaming
 mode-proxy = Proxy
-mode-vpn-desc = System-wide TUN tunnel. Iranian sites go direct; all other traffic uses your proxy.
-mode-gaming-desc = System-wide TUN tunnel with chosen games bypassed directly.
-mode-proxy-desc = Local SOCKS5/HTTP proxy on 127.0.0.1 without modifying TUN routes.
 
 routing-smart = Smart (Iran Direct)
 routing-global = Global (All via Proxy)
-routing-smart-desc = Private IPs and Iranian domains/IPs go directly; everything else goes through the server.
 routing-global-desc = All public traffic goes through the selected proxy server.
 
 # Startup checklist / Connect steps
@@ -76,7 +73,6 @@ step-prepare = Prepare & validate config
 step-start-core = Launch sing-box core
 step-wait-api = Establish tunnel & API
 step-ready = Apply protection & verify
-prereq-title = Before you connect
 prereq-no-server = Add at least one proxy server or subscription.
 prereq-no-datasets = Download the Iranian routing datasets for Smart mode.
 prereq-no-singbox = sing-box.exe was not found in the application directory.
@@ -84,11 +80,8 @@ prereq-no-admin = VPN/Gaming mode requires administrator rights (or switch to Pr
 prereq-download-datasets = Download datasets
 
 # Dashboard
-dash-select-server = Choose a server
 dash-auto-fastest = Auto (Fastest via urltest)
 dash-auto-servers = { $count } servers (urltest)
-dash-switching = Switching server…
-dash-no-servers = No servers added yet. Add a subscription or proxy link to get started.
 dash-no-servers-short = No server selected
 dash-orb-hint = Click the orb or press Ctrl+Alt+L
 dash-kill-switch-short = Kill Switch
@@ -102,23 +95,17 @@ dash-lan-on = Active
 dash-lan-setup = Configure
 dash-live-speed = Live throughput
 dash-add-first-server = Add server or subscription
-dash-proxy-endpoint = Local Proxy Address
-dash-system-proxy-on = System Proxy
 dash-stat-latency = Latency
 dash-stat-ip = Public IP
-dash-stat-upload = Upload speed
-dash-stat-download = Download speed
 dash-checking = Checking…
 dash-no-answer = No answer
 dash-routing-split = Routing split
 dash-direct-label = Direct
 dash-proxy-label = Proxy
-dash-failover-title = Automatic failover
 dash-sub-active = Active
 dash-sub-low = Running low
 dash-sub-expired = Expired
 dash-sub-unlimited = Unlimited
-dash-apps-title = Active applications
 dash-tab-apps = Active apps
 dash-tab-stats = Usage & quota
 dash-more-actions = App routing
@@ -133,7 +120,6 @@ dash-games-title = Bypassed games (Gaming mode)
 dash-games-add = Add game
 dash-games-placeholder = e.g. valorant.exe
 dash-games-running = Running applications
-dash-games-empty = No games added yet.
 
 # Servers & Add Connection
 servers-title = Servers & Subscriptions
@@ -168,8 +154,6 @@ servers-import-summary = { $added } imported ({ $skipped } duplicate skipped)
 servers-sub-added = { $name } ({ $count } servers)
 servers-sub-updated = Updated: { $total } servers (+{ $added } / -{ $removed })
 
-subs-section-title = Subscriptions
-subs-empty = No subscriptions added yet.
 subs-col-count = Servers
 subs-rename-placeholder = Subscription name
 subs-remove-title = Remove subscription?
@@ -187,7 +171,7 @@ add-sub-auto-update = Refresh this subscription automatically
 add-submit-sub = Add subscription
 add-submit-links = Import servers
 add-success-title = Added successfully
-add-go-dashboard = Go to Dashboard
+add-go-dashboard = Go to Home
 add-go-servers = View Servers
 
 # Rules, Packs & Route Tester
@@ -203,17 +187,15 @@ pack-iran-apps-name = Iranian Apps & Services
 pack-iran-apps-desc = Direct routing & local DNS for Iranian desktop apps (Eitaa, Bale, Rubika, Shad, Skyroom, exchanges) and major non-.ir sites.
 pack-adblock-name = Ad & Tracker Blocker
 pack-adblock-desc = Blocks major international and Iranian ad/analytics networks.
-pack-ai-name = AI Services (Proxy)
+pack-ai-name = AI Services
 pack-ai-desc = Routes OpenAI, Claude, Gemini, Perplexity, Grok, and Cursor through proxy.
-pack-dev-name = Developer Platforms (Proxy)
+pack-dev-name = Developer Platforms
 pack-dev-desc = Routes GitHub, Docker, npm, crates.io, PyPI, and JetBrains through proxy.
-pack-gaming-name = Gaming Stores (Proxy)
+pack-gaming-name = Gaming Stores
 pack-gaming-desc = Routes Steam, Epic Games, Battle.net, Riot, and EA launchers through proxy.
 rules-tester-card = Route Tester
-rules-tester-desc = Instantly preview whether any domain, IP, or app will go Direct, Proxy, or Block.
 rules-tester-host = Domain or IP (e.g. openai.com, snapp.ir)
-rules-tester-app = App (chrome.exe)
-rules-tester-result = Matched route
+rules-tester-app = app.exe (optional)
 route-reason-gaming = Gaming bypass ({ $app })
 route-reason-private = Private / LAN IP
 route-reason-ipv6 = IPv6 leak blocked (TUN)
@@ -227,7 +209,8 @@ rules-col-on = On
 rules-col-type = Type
 rules-col-match = Match
 rules-col-app = App
-rules-col-action = Action
+rules-col-action = Route
+rules-action-cycle-tip = Click to cycle route (Direct / Proxy / Block)
 rules-add-placeholder = Domain, IP, CIDR, or app.exe
 rules-scope-placeholder = App scope (chrome.exe)
 rules-kind-domain = Domain
@@ -248,11 +231,6 @@ rules-imported-count = Imported { $count } rule(s)
 # LAN Sharing & Tools Hub
 tools-title = Network Tools
 tools-subtitle = Share your tunnel over LAN, diagnose connectivity and DNS leaks, or inspect live logs.
-tools-expand = Open
-tools-collapse = Collapse
-tools-status-off = Off
-tools-status-ready = Ready
-tools-entries-count = { $count } entries
 sharing-title = LAN Sharing
 sharing-subtitle = Share your encrypted LoneShield connection with phones, tablets, and consoles on the same Wi-Fi.
 sharing-enable = Enable LAN proxy sharing
@@ -276,10 +254,10 @@ sharing-qr-title = Scan on mobile (SOCKS5)
 sharing-qr-hint = Scan with v2rayNG, Streisand, or Shadowrocket — or enter the HTTP/SOCKS5 address in Wi-Fi proxy settings.
 sharing-connect-hint = Connect LoneShield so the LAN proxy listener becomes active.
 sharing-fw-open = Firewall open (LocalSubnet)
+qr-payload-too-long = QR code payload is too long
 
 # Quick Diagnostics
 diag-title = Quick Diagnostics
-diag-subtitle = Run 5 fast checks for domestic internet, international reachability, DNS poisoning/leaks, active server, and core health.
 diag-run = Run diagnostics
 diag-running = Running checks…
 diag-empty = Click "Run diagnostics" to inspect your domestic access, international route, DNS integrity, and active proxy server.
@@ -314,8 +292,6 @@ diag-detail-admin-no = Admin: No (Proxy mode only)
 diag-detail-ks-on = Kill Switch: Engaged
 
 # Logs
-logs-title = Connection & System Logs
-logs-subtitle = Inspect live routed connections, core messages, and application events.
 logs-filter-connections = Connections
 logs-filter-system = System
 logs-filter-core = Core
@@ -345,13 +321,12 @@ settings-section-startup = Defaults & Automation
 settings-section-security = Network Security
 settings-section-resilience = Resilience & Anti-DPI
 settings-unsaved = You have unsaved changes.
-settings-section-interface = Appearance & Defaults
+settings-section-interface = Appearance & Window
 settings-theme = Theme
 settings-language = Language
 settings-tunnel-mode = Connection mode
 settings-routing-mode = Routing mode
 
-settings-section-protection = Protection & Startup
 settings-kill-switch = Kill Switch (block non-TUN traffic)
 settings-block-ipv6 = Block IPv6 leaks (TUN mode)
 settings-unlock-network = Unlock network
@@ -370,6 +345,7 @@ settings-direct-dns = Direct DNS (Iran: IP or "auto")
 settings-proxy-dns = Proxy DNS (international)
 settings-proxy-dns-proto = Proxy DNS protocol
 settings-dns-private = Strict private DNS (anti-poisoning)
+settings-dns-private-desc = Prevents sending international domain names to Iranian DNS servers.
 
 settings-section-core = sing-box Core & Network
 settings-singbox-path = Custom sing-box.exe path (optional)
@@ -377,8 +353,6 @@ settings-check-core = Verify
 settings-proxy-port = Local Proxy mode port
 settings-mtu = TUN MTU (1280–9000)
 settings-log-level = Core log level
-settings-expert-toggle = Expert options (MTU, Log, Ping, Datasets)
-settings-expert-title = Expert Core & Dataset Options
 settings-ping-url = Ping test URL (HTTP 204)
 
 settings-geoip-url = GeoIP IR URL (HTTPS)
@@ -429,7 +403,7 @@ splash-checking = Checking for updates…
 splash-update-title = LoneShield { $version } is available
 splash-install-now = Update now
 splash-skip = Continue
-splash-downloading = Downloading and verifying update…
+splash-downloading = Downloading and verifying SHA-256 checksum…
 tray-open = Open LoneShield
 tray-connect = Connect
 tray-disconnect = Disconnect
@@ -439,7 +413,7 @@ tray-more-servers = More servers…
 tray-auto-fastest = Auto (Fastest)
 tray-quit = Quit LoneShield
 
-# v3.1 Titlebar, Command Palette, World Map & Server Sorting
+# Titlebar, Command Palette & Server Sorting
 win-minimize = Minimize
 win-maximize = Maximize
 win-restore = Restore
@@ -453,5 +427,3 @@ cmd-empty = No matching servers or commands.
 servers-sort-default = Default
 servers-sort-ping = Ping ↑
 servers-sort-name = Name
-map-tunnel-active = Encrypted route
-map-tunnel-standby = Route preview

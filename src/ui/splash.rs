@@ -4,7 +4,7 @@
 use crate::ui::locale::is_rtl;
 use crate::ui::theme;
 use crate::win::updater::{DownloadProgress, UpdateInfo};
-use cpui::{t, Align, Bitmap, ColorStop, GradientShape, Rect, Ui};
+use cpui::{t, Align, Bitmap, ColorStop, GradientShape, IconName, Rect, Ui};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -44,24 +44,51 @@ pub fn render_splash(
         ui.request_repaint_after(Duration::from_millis(80));
     }
 
+    let mut do_close = false;
     ui.column()
         .fill()
         .bg_gradient(theme::hero_gradient(false))
-        .items_center()
-        .justify_center()
-        .p(32)
-        .drag_window()
+        .items_stretch()
         .children(|ui| {
-            ui.column()
-                .w(430)
-                .p(32)
-                .gap(16)
-                .bg(pal.surface)
-                .border(1, pal.border_strong)
-                .rounded_lg()
-                .shadow_lg()
+            // Minimal frameless top drag bar with accessible Close button so users are never trapped.
+            ui.row()
+                .w_fill()
+                .h(38)
+                .px(12)
                 .items_center()
+                .justify_end()
+                .drag_window()
                 .children(|ui| {
+                    let close_lbl = t!("win-close").to_string();
+                    if ui
+                        .button(&close_lbl)
+                        .icon(IconName::Close)
+                        .icon_only()
+                        .ghost()
+                        .small()
+                        .tooltip(&close_lbl)
+                        .clicked()
+                    {
+                        do_close = true;
+                    }
+                });
+
+            ui.column()
+                .fill()
+                .items_center()
+                .justify_center()
+                .p(28)
+                .children(|ui| {
+                    ui.column()
+                        .w(430)
+                        .p(32)
+                        .gap(16)
+                        .bg(pal.surface)
+                        .border(1, pal.border_strong)
+                        .rounded_lg()
+                        .shadow_lg()
+                        .items_center()
+                        .children(|ui| {
                     // Ambient radial violet emblem halo
                     ui.row()
                         .w(96)
@@ -107,6 +134,9 @@ pub fn render_splash(
                                 ui.spinner();
                                 ui.text(t!("splash-checking")).muted();
                             });
+                            if ui.button(t!("splash-skip")).ghost().small().clicked() {
+                                action = SplashAction::Skip;
+                            }
                         }
                         SplashState::Offer(info) => {
                             ui.heading(t!("splash-update-title", version = info.latest.as_str()))
@@ -152,11 +182,19 @@ pub fn render_splash(
                             ui.text(format!("v{}", info.latest)).text_sm().muted();
                             ui.progress(progress.fraction().map(f64::from)).w_fill();
                             ui.request_repaint_after(Duration::from_millis(120));
+                            if ui.button(t!("action-cancel")).ghost().small().clicked() {
+                                action = SplashAction::Skip;
+                            }
                         }
                         SplashState::Hidden => {}
                     }
+                        });
                 });
         });
+
+    if do_close {
+        ui.request_close();
+    }
 
     action
 }

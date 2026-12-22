@@ -114,9 +114,9 @@ impl DpapiStore {
         }
     }
 
-    pub fn load(&self) -> (PersistedState, Option<String>) {
+    pub fn load(&self) -> (PersistedState, Option<String>, bool) {
         if !self.path.exists() {
-            return (PersistedState::default(), None);
+            return (PersistedState::default(), None, false);
         }
         // Distinguish transient file read / permission errors from actual corrupt data
         // so we never quarantine a healthy state file held momentarily by AV/sync tools.
@@ -128,6 +128,7 @@ impl DpapiStore {
                     Some(format!(
                         "Could not read saved state ({e}). Your state file was left untouched."
                     )),
+                    false,
                 );
             }
         };
@@ -139,15 +140,15 @@ impl DpapiStore {
 
         match res {
             Ok(mut state) => {
-                state.settings.migrate_legacy_defaults();
+                let migrated = state.settings.migrate_legacy_defaults();
                 if state.version > STATE_SCHEMA_VERSION {
                     let warn = format!(
                         "Saved state was created by a newer LoneShield schema (v{} > v{}). Some newer fields may be ignored.",
                         state.version, STATE_SCHEMA_VERSION
                     );
-                    (state, Some(warn))
+                    (state, Some(warn), migrated)
                 } else {
-                    (state, None)
+                    (state, None, migrated)
                 }
             }
             Err(reason) => {
@@ -163,7 +164,7 @@ impl DpapiStore {
                 } else {
                     format!("Saved state could not be loaded ({reason}).")
                 };
-                (PersistedState::default(), Some(warning))
+                (PersistedState::default(), Some(warning), false)
             }
         }
     }
@@ -277,7 +278,7 @@ mod tests {
         state.settings.proxy_port = 10999;
         store.save(&state).unwrap();
 
-        let (loaded, warn) = store.load();
+        let (loaded, warn, _) = store.load();
         assert!(warn.is_none());
         assert_eq!(loaded, state);
     }

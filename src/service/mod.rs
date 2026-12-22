@@ -21,8 +21,9 @@ use crate::parser::subscription::{
 use crate::service::logbook::{LogEntry, LogKind, Logbook};
 use crate::state::{
     backup, generate_lan_password, new_id, now_ms, AppPaths, AppSettings, DayTraffic, DpapiStore,
-    PersistedState, PingMode, RoutingRule, RuleAction, RuleKind, ServerNode, Subscription,
-    TunnelMode, AUTO_DNS, DEFAULT_PING_URL, FALLBACK_DIRECT_DNS,
+    PersistedState, PingMode, RoutingMode, RoutingRule, RuleAction, RuleKind, ServerNode,
+    Subscription, TunnelMode, AUTO_DNS, DEFAULT_GEOIP_URL, DEFAULT_GEOSITE_URL, DEFAULT_PING_URL,
+    FALLBACK_DIRECT_DNS,
 };
 use crate::win::{
     autostart, firewall, is_elevated, proxy, resolve_physical_dns, resolve_physical_interface,
@@ -32,7 +33,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
+use zeroize::Zeroizing;
 
 enum SideEffect {
     SetAutostart(bool),
@@ -75,6 +77,7 @@ pub struct AppController {
     dirty_traffic: AtomicBool,
     failover_in_progress: AtomicBool,
     side_effect_tx: Mutex<Option<mpsc::UnboundedSender<SideEffect>>>,
+    dataset_wake: Arc<Notify>,
     pending_errors: Mutex<Vec<String>>,
 }
 
@@ -91,8 +94,9 @@ impl AppController {
 
     fn initialize_with_paths(paths: AppPaths) -> Result<(Arc<Self>, Option<String>), String> {
         let store = DpapiStore::new(paths.state_file());
-        let (persisted, load_warning) = store.load();
-        if paths.state_file().exists() && load_warning.is_none() {
+        let (persisted, load_warning, migrated) = store.load();
+        // Only re-encrypt and save on startup when a real schema/default migration occurred!
+        if migrated && paths.state_file().exists() && load_warning.is_none() {
             let _ = store.save(&persisted);
         }
         let http = reqwest::Client::builder()
@@ -119,6 +123,7 @@ impl AppController {
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
             side_effect_tx: Mutex::new(None),
+            dataset_wake: Arc::new(Notify::new()),
             pending_errors: Mutex::new(Vec::new()),
         });
         Ok((ctrl, load_warning))
@@ -152,6 +157,7 @@ impl AppController {
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
             side_effect_tx: Mutex::new(None),
+            dataset_wake: Arc::new(Notify::new()),
             pending_errors: Mutex::new(Vec::new()),
         })
     }
@@ -182,26 +188,43 @@ impl AppController {
         std::mem::take(&mut *g)
     }
 
-    /// Returns a proxy-configured HTTP client when connected in `TunnelMode::Proxy`
-    /// (since `reqwest` has `default-features = false` and does not read WinINET proxy),
-    /// otherwise returns the shared direct client.
+    /// Returns an HTTP client respecting the active tunnel mode.
+    /// Uses `active_proxy_port` (not mutable `settings.proxy_port`) when Proxy mode is connected,
+    /// and returns a fresh no-keepalive client when `fresh_pool` is true (critical across TUN
+    /// connect/disconnect transitions so stale physical-NIC sockets are never reused).
     pub fn http_client(&self) -> reqwest::Client {
+        self.build_http_client(false)
+    }
+
+    fn build_http_client(&self, fresh_pool: bool) -> reqwest::Client {
         let snap = self.supervisor.snapshot();
+        let ua = format!("LoneShield/{}", env!("CARGO_PKG_VERSION"));
         if snap.state == ConnectionState::Connected && snap.tunnel_mode == TunnelMode::Proxy {
-            let port = self
-                .data
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .settings
-                .proxy_port;
+            let port = snap.active_proxy_port.unwrap_or_else(|| {
+                self.data
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .settings
+                    .proxy_port
+            });
             if let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")) {
-                if let Ok(c) = reqwest::Client::builder()
-                    .proxy(proxy)
-                    .user_agent(format!("LoneShield/{}", env!("CARGO_PKG_VERSION")))
-                    .build()
-                {
+                let mut builder = reqwest::Client::builder().proxy(proxy).user_agent(&ua);
+                if fresh_pool {
+                    builder = builder.pool_max_idle_per_host(0);
+                }
+                if let Ok(c) = builder.build() {
                     return c;
                 }
+            }
+        }
+        if fresh_pool {
+            if let Ok(c) = reqwest::Client::builder()
+                .no_proxy()
+                .pool_max_idle_per_host(0)
+                .user_agent(&ua)
+                .build()
+            {
+                return c;
             }
         }
         self.http.clone()
@@ -214,14 +237,29 @@ impl AppController {
             .find_singbox(&persisted.settings.singbox_path)
             .is_some();
         let tunnel = self.supervisor.snapshot();
+        let datasets = self.datasets.status();
+        let active_server = persisted
+            .active_server_id
+            .as_ref()
+            .and_then(|id| persisted.servers.iter().find(|s| &s.id == id));
+        let ds_sig = datasets
+            .active_meta
+            .as_ref()
+            .map(|m| format!("{}:{}", m.sha256_geoip, m.sha256_geosite));
         let config_diverged = tunnel.state == ConnectionState::Connected
             && tunnel.config_fingerprint.as_deref().is_some_and(|fp| {
-                fp != compute_config_fingerprint(&persisted.settings, &persisted.rules)
+                fp != compute_config_fingerprint(
+                    &persisted.settings,
+                    &persisted.rules,
+                    active_server,
+                    &persisted.servers,
+                    ds_sig.as_deref(),
+                )
             });
         AppSnapshot {
             persisted,
             tunnel,
-            datasets: self.datasets.status(),
+            datasets,
             singbox_found,
             elevated: self.elevated,
             kill_switch_file_present: firewall::is_active(&self.paths.killswitch_file()),
@@ -297,6 +335,10 @@ impl AppController {
                         enable,
                         singbox_path,
                     } => {
+                        // Serialize strictly with connect()/disconnect()/unlock_network() so a
+                        // live toggle can NEVER re-lock Windows Firewall after the user disconnects!
+                        let _fw = c0.supervisor.firewall_lock.lock().await;
+                        let start_gen = c0.supervisor.generation();
                         let tun_snap = c0.supervisor.snapshot();
                         if tun_snap.state != ConnectionState::Connected
                             || !tun_snap.tunnel_mode.uses_tun()
@@ -330,8 +372,19 @@ impl AppController {
                         };
                         match res {
                             Ok(()) => {
-                                c0.supervisor
-                                    .update_snapshot(|s| s.kill_switch_engaged = enable);
+                                // Re-check generation inside firewall_lock: if disconnect raced
+                                // during enable, immediately undo the firewall block!
+                                if enable && c0.supervisor.generation() != start_gen {
+                                    let ks_undo = c0.paths.killswitch_file();
+                                    let _ = tokio::task::spawn_blocking(move || {
+                                        firewall::disable_kill_switch(&ks_undo)
+                                    })
+                                    .await;
+                                    continue;
+                                }
+                                c0.supervisor.update_snapshot_if_gen(start_gen, |s| {
+                                    s.kill_switch_engaged = enable;
+                                });
                                 c0.wake_ui();
                             }
                             Err(e) => {
@@ -366,18 +419,22 @@ impl AppController {
             c1.wake_ui();
         });
 
-        // 2. Daily Iranian dataset auto-updater (only while disconnected to avoid file lock contention)
+        // 2. Daily Iranian dataset auto-updater (runs when disconnected OR in Global mode where
+        //    `.srs` files aren't locked by sing-box; also wakes immediately when dataset URLs change).
         let c2 = Arc::clone(self);
         tokio::spawn(async move {
-            let mut ticker = tokio::time::interval(Duration::from_secs(3600));
+            let mut ticker = tokio::time::interval(Duration::from_secs(300));
             ticker.tick().await;
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            tokio::time::sleep(Duration::from_secs(12)).await;
             loop {
                 let (auto_ds, settings) = {
                     let g = c2.data.lock().unwrap_or_else(|e| e.into_inner());
                     (g.settings.auto_update_datasets, g.settings.clone())
                 };
-                if auto_ds && !c2.supervisor.snapshot().state.is_active() {
+                let tun = c2.supervisor.snapshot();
+                let srs_locked =
+                    tun.state.is_active() && tun.routing_mode == RoutingMode::Smart;
+                if auto_ds && !srs_locked {
                     let active_meta = c2.datasets.status().active_meta;
                     let last = active_meta.as_ref().map(|m| m.updated_at).unwrap_or(0);
                     let source_changed = active_meta.as_ref().is_some_and(|m| {
@@ -386,7 +443,7 @@ impl AppController {
                     });
                     let day_ms = 24 * 60 * 60 * 1000u64;
                     if source_changed || now_ms().saturating_sub(last) >= day_ms {
-                        let client = c2.http_client();
+                        let client = c2.build_http_client(true);
                         match c2.datasets.update(&client, &settings).await {
                             Ok(_) => {
                                 c2.logbook
@@ -400,7 +457,10 @@ impl AppController {
                         }
                     }
                 }
-                ticker.tick().await;
+                tokio::select! {
+                    _ = ticker.tick() => {}
+                    _ = c2.dataset_wake.notified() => {}
+                }
             }
         });
 
@@ -493,11 +553,16 @@ impl AppController {
                 others.len()
             ),
         );
-        self.supervisor.update_snapshot(|s| {
+        // Atomically guard the transition to `Reconnecting` with `start_gen` so a concurrent
+        // manual switch/reconnect can never get stuck in `Reconnecting`.
+        let entered = self.supervisor.update_snapshot_if_gen(start_gen, |s| {
             if s.state == ConnectionState::Connected {
                 s.state = ConnectionState::Reconnecting;
             }
         });
+        if !entered || self.supervisor.snapshot().state != ConnectionState::Reconnecting {
+            return;
+        }
         self.wake_ui();
 
         let best = self.find_fastest_from(others).await;
@@ -519,8 +584,17 @@ impl AppController {
 
         if let Some((best_id, ms)) = best {
             if Some(best_id.as_str()) != current_id.as_deref() && still_allowed(&best_id) {
+                // Re-check generation right before mutating active_server_id & reconnecting!
+                if self.supervisor.generation() != start_gen
+                    || self.supervisor.snapshot().state != ConnectionState::Reconnecting
+                {
+                    return;
+                }
                 {
                     let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                    if self.supervisor.generation() != start_gen {
+                        return;
+                    }
                     g.active_server_id = Some(best_id.clone());
                 }
                 let _ = self.save();
@@ -528,11 +602,14 @@ impl AppController {
                     "info",
                     format!("Auto-failover switching to reachable server ({ms} ms)"),
                 );
+                if self.supervisor.generation() != start_gen {
+                    return;
+                }
                 if let Err(e) = self.connect().await {
                     self.logbook
                         .push_system("error", format!("Auto-failover connect failed: {e}"));
                     // Ensure UI never stays stuck in `Reconnecting` if connect() rejected early.
-                    self.supervisor.update_snapshot(|s| {
+                    self.supervisor.update_snapshot_if_gen(start_gen, |s| {
                         if s.state == ConnectionState::Reconnecting {
                             s.state = ConnectionState::Connected;
                             s.consecutive_probe_failures = 0;
@@ -544,7 +621,7 @@ impl AppController {
             }
         }
 
-        self.supervisor.update_snapshot(|s| {
+        self.supervisor.update_snapshot_if_gen(start_gen, |s| {
             if s.state == ConnectionState::Reconnecting {
                 s.state = ConnectionState::Connected;
                 s.consecutive_probe_failures = 0;
@@ -658,12 +735,23 @@ impl AppController {
             .await;
         if self.cleanup_removed_servers() {
             let _ = self.save();
+        } else {
+            self.flush_traffic();
         }
+        self.dataset_wake.notify_one();
         self.wake_ui();
         res
     }
 
+    /// Flushes any unsaved daily traffic deltas to encrypted disk storage immediately.
+    pub fn flush_traffic(&self) {
+        if self.dirty_traffic.swap(false, Ordering::AcqRel) {
+            let _ = self.save();
+        }
+    }
+
     pub async fn unlock_network(self: &Arc<Self>) -> Result<(), String> {
+        let _fw = self.supervisor.firewall_lock.lock().await;
         let ks = self.paths.killswitch_file();
         let sp = self.paths.sysproxy_file();
         let lan = self.paths.lan_firewall_file();
@@ -913,15 +1001,33 @@ impl AppController {
     }
 
     pub fn remove_subscription(&self, sub_id: &str) -> Result<(), String> {
-        {
+        let removed_ids: Vec<String> = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let ids: Vec<String> = g
+                .servers
+                .iter()
+                .filter(|s| s.subscription_id.as_deref() == Some(sub_id))
+                .map(|s| s.id.clone())
+                .collect();
+            let id_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
             g.subscriptions.retain(|s| s.id != sub_id);
             g.servers
                 .retain(|s| s.subscription_id.as_deref() != Some(sub_id));
+            g.removed_server_ids
+                .retain(|rid| !id_set.contains(rid.as_str()));
             if let Some(active) = &g.active_server_id {
                 if !g.servers.iter().any(|s| &s.id == active) {
                     g.active_server_id = g.servers.first().map(|s| s.id.clone());
                 }
+            }
+            ids
+        };
+        if !removed_ids.is_empty() {
+            let mut lat = self.latencies.lock().unwrap_or_else(|e| e.into_inner());
+            let mut spd = self.speeds.lock().unwrap_or_else(|e| e.into_inner());
+            for id in &removed_ids {
+                lat.remove(id);
+                spd.remove(id);
             }
         }
         self.save()?;
@@ -1351,6 +1457,12 @@ impl AppController {
             }
         }
 
+        if prev.geoip_url.trim() != next.geoip_url.trim()
+            || prev.geosite_url.trim() != next.geosite_url.trim()
+        {
+            self.dataset_wake.notify_one();
+        }
+
         self.wake_ui();
         Ok(next)
     }
@@ -1405,8 +1517,9 @@ impl AppController {
 
     /// Fetches the current public exit IP and optional 2-letter ISO country code
     /// (`api.country.is` Cloudflare edge with seamless fallback to `api.ipify.org`).
+    /// Always uses a fresh non-pooled HTTP client so TUN transitions never reuse stale sockets.
     pub async fn fetch_public_ip(&self) -> Result<(String, Option<String>), String> {
-        let client = self.http_client();
+        let client = self.build_http_client(true);
         if let Ok(resp) = client
             .get("https://api.country.is/")
             .timeout(Duration::from_secs(4))
@@ -1438,6 +1551,9 @@ impl AppController {
             .send()
             .await
             .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("IP lookup returned HTTP {}", resp.status()));
+        }
         let text = resp.text().await.map_err(|e| e.to_string())?;
         let trimmed = text.trim().to_string();
         if trimmed.parse::<std::net::IpAddr>().is_ok() {
@@ -1448,7 +1564,7 @@ impl AppController {
     }
 
     pub async fn check_update(&self) -> Result<updater::UpdateInfo, String> {
-        let client = self.http_client();
+        let client = self.build_http_client(true);
         updater::check_latest_release(&client).await
     }
 
@@ -1461,7 +1577,7 @@ impl AppController {
             .installer_url
             .ok_or_else(|| "No Windows x64 installer asset found in this release".to_string())?;
         let client = self.http_client();
-        let installer = updater::download_and_verify_installer(
+        let (installer, expected_sha) = updater::download_and_verify_installer(
             &client,
             &url,
             info.sha256_url.as_deref(),
@@ -1473,7 +1589,7 @@ impl AppController {
         } else if self.paths.killswitch_file().exists() {
             self.unlock_network().await?;
         }
-        updater::launch_installer(&installer)?;
+        updater::launch_installer(&installer, &expected_sha)?;
         Ok(())
     }
 
@@ -1499,6 +1615,7 @@ impl AppController {
         path: std::path::PathBuf,
         password: String,
     ) -> Result<(), String> {
+        let password = Zeroizing::new(password);
         let state = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
         tokio::task::spawn_blocking(move || backup::write_backup_file(&path, &state, &password))
             .await
@@ -1513,6 +1630,7 @@ impl AppController {
         path: std::path::PathBuf,
         password: String,
     ) -> Result<usize, String> {
+        let password = Zeroizing::new(password);
         let mut restored =
             tokio::task::spawn_blocking(move || backup::read_backup_file(&path, &password))
                 .await
@@ -1538,13 +1656,20 @@ impl AppController {
             self.disconnect().await?;
         }
 
-        let prev_autostart = {
+        // Persist first, rolling back in-memory state if DPAPI save fails.
+        let prev_state = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
-            let prev_auto = g.settings.autostart;
+            let prev = g.clone();
             *g = restored;
-            prev_auto
+            prev
         };
-        if prev_autostart {
+        if let Err(e) = self.save() {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            *g = prev_state;
+            return Err(e);
+        }
+
+        if prev_state.settings.autostart {
             if let Some(tx) = self
                 .side_effect_tx
                 .lock()
@@ -1563,7 +1688,6 @@ impl AppController {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        self.save()?;
         self.logbook.push_system(
             "info",
             format!("Restored encrypted backup ({server_count} servers)"),
@@ -1599,6 +1723,10 @@ impl AppController {
         self.logbook.snapshot(kind, route)
     }
 
+    pub fn log_count(&self) -> usize {
+        self.logbook.len()
+    }
+
     pub fn clear_logs(&self) {
         self.logbook.clear();
         self.wake_ui();
@@ -1623,5 +1751,25 @@ fn clamp_settings(s: &mut AppSettings) {
         s.ping_test_url = DEFAULT_PING_URL.to_string();
     } else if trimmed_ping.len() != s.ping_test_url.len() {
         s.ping_test_url = trimmed_ping.to_string();
+    }
+    if s.geoip_url.trim().is_empty() {
+        s.geoip_url = DEFAULT_GEOIP_URL.to_string();
+    } else {
+        s.geoip_url = s.geoip_url.trim().to_string();
+    }
+    if s.geosite_url.trim().is_empty() {
+        s.geosite_url = DEFAULT_GEOSITE_URL.to_string();
+    } else {
+        s.geosite_url = s.geosite_url.trim().to_string();
+    }
+    if s.direct_dns.trim().is_empty() {
+        s.direct_dns = AUTO_DNS.to_string();
+    } else {
+        s.direct_dns = s.direct_dns.trim().to_string();
+    }
+    if s.proxy_dns.trim().is_empty() {
+        s.proxy_dns = "1.1.1.1".to_string();
+    } else {
+        s.proxy_dns = s.proxy_dns.trim().to_string();
     }
 }

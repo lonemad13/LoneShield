@@ -7,11 +7,11 @@ use crate::state::packs::{evaluate_route, RouteMatchReason, BUILTIN_PACKS};
 use crate::state::{new_id, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority};
 use crate::ui::components::{
     action_color, action_label, card, card_fill, card_header, hairline, inset, page_banner, pill,
-    reconnect_banner, rtl_dialog_actions, static_page, v_hairline,
+    reconnect_banner, rtl_dialog_actions, static_page, status_dot, v_hairline,
 };
-use crate::ui::locale::is_rtl;
+use crate::ui::locale::{is_rtl, rtl_right_align};
 use crate::ui::{theme, LoneShieldApp};
-use cpui::{t, Align, IconName, TableColumn, Ui};
+use cpui::{t, IconName, TableColumn, Ui};
 
 pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
     let pal = theme::palette();
@@ -29,11 +29,14 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                 } else {
                     pill(ui, t!("rules-datasets-missing").to_string(), pal.warning);
                 }
+                let ds_locked = running
+                    && snap.persisted.settings.routing_mode == RoutingMode::Smart;
                 if ui
                     .button(t!("action-update-now"))
                     .icon(IconName::Download)
                     .outline()
                     .small()
+                    .disabled(ds_locked)
                     .loading(app.is_busy("datasets"))
                     .clicked()
                 {
@@ -101,12 +104,12 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                 t!("rules-priority-before").to_string(),
                             ),
                         ];
-                        ui.row().items_center().gap(10).children(|ui| {
+                        ui.row().items_center().gap(8).children(|ui| {
                             if rtl {
                                 if ui
                                     .select(&mut priority, &opts)
                                     .disabled(running)
-                                    .w(260)
+                                    .w(215)
                                     .changed()
                                 {
                                     app.update_settings(|s| s.rule_priority = priority);
@@ -117,7 +120,7 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                 if ui
                                     .select(&mut priority, &opts)
                                     .disabled(running)
-                                    .w(260)
+                                    .w(215)
                                     .changed()
                                 {
                                     app.update_settings(|s| s.rule_priority = priority);
@@ -125,9 +128,10 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                             }
                         });
                     } else {
-                        let txt = ui.text(t!("routing-global-desc")).text_sm().muted();
+                        let gdesc = t!("routing-global-desc").to_string();
+                        let txt = ui.text(&gdesc).text_sm().muted();
                         if rtl {
-                            txt.text_align(Align::Start);
+                            txt.text_align(rtl_right_align(&gdesc));
                         }
                     }
                 };
@@ -154,10 +158,10 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
             .gap(14)
             .items_stretch()
             .children(|ui| {
-                // Column A (390px): Built-in Rule Packs + Always-Visible Live Route Tester
+                // Column A (348px): Built-in Rule Packs + Always-Visible Live Route Tester
                 let draw_packs_and_tester = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                     ui.column()
-                        .w(390)
+                        .w(348)
                         .h_fill()
                         .gap(12)
                         .items_stretch()
@@ -175,7 +179,7 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                 ui.scroll().fill().children(|ui| {
                                     ui.column()
                                         .w_fill()
-                                        .gap(7)
+                                        .gap(5)
                                         .items_stretch()
                                         .children(|ui| {
                                             for (idx, pack) in BUILTIN_PACKS.iter().enumerate() {
@@ -276,9 +280,9 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                                                     draw_sw(ui);
                                                                 }
                                                             });
-                                                        let d = ui.text(&desc).text_size(11.5).muted();
+                                                        let d = ui.text(&desc).text_size(11).muted();
                                                         if rtl {
-                                                            d.text_align(Align::End);
+                                                            d.text_align(rtl_right_align(&desc));
                                                         }
                                                     });
                                             }
@@ -290,12 +294,21 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                             card(ui, |ui| {
                                 card_header(ui, t!("rules-tester-card").to_string(), None, |_| {});
                                 ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                    ui.text_input(&mut app.route_test_host)
-                                        .placeholder(t!("rules-tester-host"))
-                                        .w_fill();
-                                    ui.text_input(&mut app.route_test_app)
-                                        .placeholder(t!("rules-tester-app"))
-                                        .w(144);
+                                    if rtl {
+                                        ui.text_input(&mut app.route_test_app)
+                                            .placeholder(t!("rules-tester-app"))
+                                            .w(134);
+                                        ui.text_input(&mut app.route_test_host)
+                                            .placeholder(t!("rules-tester-host"))
+                                            .w_fill();
+                                    } else {
+                                        ui.text_input(&mut app.route_test_host)
+                                            .placeholder(t!("rules-tester-host"))
+                                            .w_fill();
+                                        ui.text_input(&mut app.route_test_app)
+                                            .placeholder(t!("rules-tester-app"))
+                                            .w(134);
+                                    }
                                 });
                                 if !app.route_test_host.trim().is_empty()
                                     || !app.route_test_app.trim().is_empty()
@@ -336,9 +349,10 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                                         .text(&reason_text)
                                                         .text_sm()
                                                         .muted()
-                                                        .truncate();
+                                                        .truncate()
+                                                        .tooltip(&reason_text);
                                                     if rtl {
-                                                        t.text_align(Align::End);
+                                                        t.text_align(rtl_right_align(&reason_text));
                                                     }
                                                 };
                                                 if rtl {
@@ -400,35 +414,65 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                             (RuleAction::Block, t!("rules-action-block").to_string()),
                         ];
 
-                        // Sleek 2-row inline add strip so inputs never cramp at 940px–1160px
+                        // Sleek 2-row inline add strip so inputs never cramp at 1040px–1160px
                         ui.column().w_fill().gap(8).items_stretch().children(|ui| {
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                ui.select(&mut app.new_rule_kind, &kind_opts).w(146);
-                                if ui
-                                    .text_input(&mut app.new_rule_value)
-                                    .placeholder(t!("rules-add-placeholder"))
-                                    .w_fill()
-                                    .changed()
-                                {
-                                    app.rule_error = None;
+                                let mut draw_kind = |ui: &mut Ui<'_>| {
+                                    ui.select(&mut app.new_rule_kind, &kind_opts).w(134);
+                                };
+                                let mut draw_val = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .text_input(&mut app.new_rule_value)
+                                        .placeholder(t!("rules-add-placeholder"))
+                                        .w_fill()
+                                        .changed()
+                                    {
+                                        app.rule_error = None;
+                                    }
+                                };
+                                if rtl {
+                                    draw_val(ui);
+                                    draw_kind(ui);
+                                } else {
+                                    draw_kind(ui);
+                                    draw_val(ui);
                                 }
                             });
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                if app.new_rule_kind != RuleKind::ProcessName {
-                                    ui.text_input(&mut app.new_rule_scope)
-                                        .placeholder(t!("rules-scope-placeholder"))
-                                        .w_fill();
+                                let mut do_add = false;
+                                let mut draw_scope = |ui: &mut Ui<'_>| {
+                                    if app.new_rule_kind != RuleKind::ProcessName {
+                                        ui.text_input(&mut app.new_rule_scope)
+                                            .placeholder(t!("rules-scope-placeholder"))
+                                            .w_fill();
+                                    } else {
+                                        ui.column().w_fill().children(|_| {});
+                                    }
+                                };
+                                let mut draw_action = |ui: &mut Ui<'_>| {
+                                    ui.select(&mut app.new_rule_action, &action_opts).w(96);
+                                };
+                                let mut draw_btn = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .button(t!("action-add"))
+                                        .icon(IconName::Plus)
+                                        .primary()
+                                        .small()
+                                        .clicked()
+                                    {
+                                        do_add = true;
+                                    }
+                                };
+                                if rtl {
+                                    draw_btn(ui);
+                                    draw_action(ui);
+                                    draw_scope(ui);
                                 } else {
-                                    ui.column().w_fill().children(|_| {});
+                                    draw_scope(ui);
+                                    draw_action(ui);
+                                    draw_btn(ui);
                                 }
-                                ui.select(&mut app.new_rule_action, &action_opts).w(104);
-                                if ui
-                                    .button(t!("action-add"))
-                                    .icon(IconName::Plus)
-                                    .primary()
-                                    .small()
-                                    .clicked()
-                                {
+                                if do_add {
                                     let candidate = RoutingRule {
                                         id: new_id(),
                                         kind: app.new_rule_kind,
@@ -460,7 +504,10 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                         });
 
                         if let Some(err) = &app.rule_error {
-                            ui.text(err).text_sm().text_color(pal.danger);
+                            let t = ui.text(err).text_sm().text_color(pal.danger);
+                            if rtl {
+                                t.text_align(rtl_right_align(err));
+                            }
                         }
 
                         hairline(ui);
@@ -483,23 +530,28 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                 let c_app = t!("rules-col-app").to_string();
                                 let c_action = t!("rules-col-action").to_string();
                                 let c_ops = t!("servers-col-actions").to_string();
-                                let cols = [
-                                    TableColumn::new(&c_on).w(40),
-                                    TableColumn::new(&c_type).w(96),
-                                    TableColumn::new(&c_match).w_fill(),
-                                    TableColumn::new(&c_app).w(94),
-                                    TableColumn::new(&c_action).w(94),
-                                    TableColumn::new(&c_ops).w(48),
-                                ];
+                                let cols = if rtl {
+                                    [
+                                        TableColumn::new(&c_ops).w(38),
+                                        TableColumn::new(&c_action).w(74),
+                                        TableColumn::new(&c_app).w(74),
+                                        TableColumn::new(&c_match).w_fill(),
+                                        TableColumn::new(&c_type).w(78),
+                                        TableColumn::new(&c_on).w(36),
+                                    ]
+                                } else {
+                                    [
+                                        TableColumn::new(&c_on).w(36),
+                                        TableColumn::new(&c_type).w(78),
+                                        TableColumn::new(&c_match).w_fill(),
+                                        TableColumn::new(&c_app).w(74),
+                                        TableColumn::new(&c_action).w(74),
+                                        TableColumn::new(&c_ops).w(38),
+                                    ]
+                                };
                                 ui.table(&cols, rules.len()).show(|row, idx| {
                                     let r = &rules[idx];
-                                    row.cell(|ui| {
-                                        let mut en = r.enabled;
-                                        if ui.checkbox(&mut en, "").changed() {
-                                            toggle_idx = Some(idx);
-                                        }
-                                    });
-                                    row.text(match r.kind {
+                                    let kind_lbl = match r.kind {
                                         RuleKind::Domain => t!("rules-kind-domain").to_string(),
                                         RuleKind::DomainSuffix => {
                                             t!("rules-kind-suffix").to_string()
@@ -509,20 +561,34 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                         RuleKind::ProcessName => {
                                             t!("rules-kind-process").to_string()
                                         }
-                                    });
-                                    row.text(&r.value);
-                                    row.text(r.program.as_deref().unwrap_or("—"));
-                                    row.cell(|ui| {
-                                        if ui
-                                            .button(action_label(r.action))
-                                            .small()
-                                            .ghost()
-                                            .clicked()
-                                        {
-                                            cycle_idx = Some(idx);
+                                    };
+                                    let act_col = action_color(r.action);
+                                    let mut draw_on = |ui: &mut Ui<'_>| {
+                                        let mut en = r.enabled;
+                                        if ui.checkbox(&mut en, "").changed() {
+                                            toggle_idx = Some(idx);
                                         }
-                                    });
-                                    row.cell(|ui| {
+                                    };
+                                    let mut draw_act = |ui: &mut Ui<'_>| {
+                                        ui.row().items_center().gap(4).children(|ui| {
+                                            if !rtl {
+                                                status_dot(ui, act_col);
+                                            }
+                                            if ui
+                                                .button(action_label(r.action))
+                                                .small()
+                                                .ghost()
+                                                .tooltip(t!("rules-action-cycle-tip"))
+                                                .clicked()
+                                            {
+                                                cycle_idx = Some(idx);
+                                            }
+                                            if rtl {
+                                                status_dot(ui, act_col);
+                                            }
+                                        });
+                                    };
+                                    let mut draw_del = |ui: &mut Ui<'_>| {
                                         if ui
                                             .button(t!("action-delete"))
                                             .icon(IconName::Trash)
@@ -534,7 +600,22 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                         {
                                             remove_idx = Some(idx);
                                         }
-                                    });
+                                    };
+                                    if rtl {
+                                        row.cell(|ui| draw_del(ui));
+                                        row.cell(|ui| draw_act(ui));
+                                        row.text(r.program.as_deref().unwrap_or("—"));
+                                        row.text(&r.value);
+                                        row.text(kind_lbl);
+                                        row.cell(|ui| draw_on(ui));
+                                    } else {
+                                        row.cell(|ui| draw_on(ui));
+                                        row.text(kind_lbl);
+                                        row.text(&r.value);
+                                        row.text(r.program.as_deref().unwrap_or("—"));
+                                        row.cell(|ui| draw_act(ui));
+                                        row.cell(|ui| draw_del(ui));
+                                    }
                                 });
                             });
                         }

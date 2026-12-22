@@ -476,8 +476,11 @@ impl Subscription {
     }
 
     pub fn is_expired(&self) -> bool {
-        self.expire
-            .is_some_and(|exp| exp > 0 && exp <= now_secs())
+        self.expire.is_some_and(|exp| {
+            // Normalize 13-digit millisecond Unix timestamps sent by some panels to seconds.
+            let exp_secs = if exp >= 10_000_000_000 { exp / 1000 } else { exp };
+            exp_secs > 0 && exp_secs <= now_secs()
+        })
     }
 
     pub fn is_low_data(&self) -> bool {
@@ -1013,5 +1016,24 @@ mod tests {
         assert!(!custom.migrate_legacy_defaults());
         assert_eq!(custom.geoip_url, "https://example.com/my-geoip.srs");
         assert_eq!(custom.geosite_url, "https://example.com/my-geosite.srs");
+    }
+
+    #[test]
+    fn subscription_expire_handles_seconds_and_13_digit_milliseconds() {
+        let past_sec = Subscription {
+            expire: Some(1_600_000_000),
+            ..Default::default()
+        };
+        assert!(past_sec.is_expired());
+        let past_ms = Subscription {
+            expire: Some(1_600_000_000_000),
+            ..Default::default()
+        };
+        assert!(past_ms.is_expired());
+        let future_ms = Subscription {
+            expire: Some(4_102_444_800_000), // year 2100 in ms
+            ..Default::default()
+        };
+        assert!(!future_ms.is_expired());
     }
 }

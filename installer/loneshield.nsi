@@ -1,11 +1,11 @@
 ; LoneShield Windows Installer (NSIS Modern UI 2)
-; Usage: makensis /DVERSION=3.2.0 /DVI_VERSION=3.2.0 installer\loneshield.nsi
+; Usage: makensis /DVERSION=3.3.0 /DVI_VERSION=3.3.0 installer\loneshield.nsi
 
 Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "3.2.0"
+  !define VERSION "3.3.0"
 !endif
 !ifndef VI_VERSION
   !define VI_VERSION "${VERSION}"
@@ -66,12 +66,17 @@ Function un.onInit
 FunctionEnd
 
 Section "Main" SecMain
-  ; Gracefully clean up any active tunnel / firewall / WinINET proxy state before replacing binaries.
-  IfFileExists "$INSTDIR\loneshield.exe" 0 +2
-    nsExec::ExecToLog '"$INSTDIR\loneshield.exe" --cleanup-network'
+  ; Stop running LoneShield first so it cannot recreate session/firewall markers during cleanup.
   nsExec::Exec 'taskkill /IM loneshield.exe /F'
+  Pop $0
+  Sleep 400
+  ; Clean up any active tunnel / firewall / WinINET proxy state before replacing binaries.
+  IfFileExists "$INSTDIR\loneshield.exe" 0 +3
+    nsExec::ExecToLog '"$INSTDIR\loneshield.exe" --cleanup-network'
+    Pop $0
   ; Only kill sing-box running from our own install directory (never touch unrelated sing-box instances).
-  nsExec::Exec 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name=''sing-box.exe''\" | Where-Object { $_.ExecutablePath -like ''$INSTDIR\bin\*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"'
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$dir = '$INSTDIR\bin\'; Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"`
+  Pop $0
   Sleep 800
 
   SetOutPath "$INSTDIR"
@@ -102,12 +107,17 @@ Section "Main" SecMain
 SectionEnd
 
 Section "Uninstall"
-  ; CRITICAL: Always restore Kill Switch firewall defaults, LAN rules, TUN routes, and WinINET proxy before removing binaries!
-  IfFileExists "$INSTDIR\loneshield.exe" 0 +2
-    nsExec::ExecToLog '"$INSTDIR\loneshield.exe" --cleanup-network'
+  ; CRITICAL: Stop running UI first, then restore Kill Switch firewall defaults, LAN rules, TUN routes, and WinINET proxy!
   nsExec::Exec 'taskkill /IM loneshield.exe /F'
-  nsExec::Exec 'powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name=''sing-box.exe''\" | Where-Object { $_.ExecutablePath -like ''$INSTDIR\bin\*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; Get-NetFirewallRule -DisplayName ''LoneShield-*'' -ErrorAction SilentlyContinue | Remove-NetFirewallRule; if (Get-NetFirewallProfile | Where-Object { $_.DefaultOutboundAction -eq ''Block'' }) { $ks = Join-Path $env:APPDATA ''LoneShield\runtime\killswitch.json''; if (Test-Path $ks) { Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow; Remove-Item -Force $ks -ErrorAction SilentlyContinue } }"'
+  Pop $0
+  Sleep 400
+  IfFileExists "$INSTDIR\loneshield.exe" 0 +3
+    nsExec::ExecToLog '"$INSTDIR\loneshield.exe" --cleanup-network'
+    Pop $0
+  nsExec::Exec `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$dir = '$INSTDIR\bin\'; Get-CimInstance Win32_Process -Filter \"Name='sing-box.exe'\" | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($dir, [System.StringComparison]::OrdinalIgnoreCase) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; $ksRules = Get-NetFirewallRule -DisplayName 'LoneShield-KillSwitch*' -ErrorAction SilentlyContinue; $ksFile = Join-Path $env:APPDATA 'LoneShield\runtime\killswitch.json'; if ($ksRules -or (Test-Path $ksFile)) { Set-NetFirewallProfile -Profile Domain,Private,Public -DefaultOutboundAction Allow -ErrorAction SilentlyContinue; Remove-Item -Force $ksFile -ErrorAction SilentlyContinue }; Get-NetFirewallRule -DisplayName 'LoneShield-*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue"`
+  Pop $0
   nsExec::Exec 'schtasks /Delete /TN LoneShield-Autostart /F'
+  Pop $0
   Sleep 800
 
   Delete "$INSTDIR\loneshield.exe"

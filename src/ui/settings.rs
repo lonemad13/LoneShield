@@ -5,14 +5,17 @@
 
 use crate::service::AppSnapshot;
 use crate::state::backup::BACKUP_EXT;
-use crate::state::{DnsProtocol, Language, RefreshInterval, RoutingMode, TunnelMode};
+use crate::state::{
+    DnsProtocol, Language, RefreshInterval, RoutingMode, TunnelMode, AUTO_DNS, DEFAULT_GEOIP_URL,
+    DEFAULT_GEOSITE_URL, DEFAULT_PING_URL,
+};
 use crate::ui::components::{
     card_fill, card_header, hairline, page_banner, pill, reconnect_banner, rtl_dialog_actions,
     rtl_field, setting_row, static_page, tab_bar,
 };
-use crate::ui::locale::is_rtl;
+use crate::ui::locale::{is_rtl, rtl_right_align};
 use crate::ui::{theme, HotkeyState, LoneShieldApp, SettingsTab};
-use cpui::{t, Align, FileDialog, IconName, Ui};
+use cpui::{t, FileDialog, IconName, Ui};
 use zeroize::Zeroize;
 
 pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
@@ -65,12 +68,22 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
             t!("settings-subtitle").to_string(),
             |ui| {
                 if draft_dirty {
-                    pill(ui, t!("settings-unsaved").to_string(), pal.warning);
-                    if ui.button(t!("action-discard")).outline().small().clicked() {
-                        discard_draft_now = true;
-                    }
-                    if ui.button(t!("action-save")).primary().small().clicked() {
-                        save_draft_now = true;
+                    if rtl {
+                        if ui.button(t!("action-save")).primary().small().clicked() {
+                            save_draft_now = true;
+                        }
+                        if ui.button(t!("action-discard")).outline().small().clicked() {
+                            discard_draft_now = true;
+                        }
+                        pill(ui, t!("settings-unsaved").to_string(), pal.warning);
+                    } else {
+                        pill(ui, t!("settings-unsaved").to_string(), pal.warning);
+                        if ui.button(t!("action-discard")).outline().small().clicked() {
+                            discard_draft_now = true;
+                        }
+                        if ui.button(t!("action-save")).primary().small().clicked() {
+                            save_draft_now = true;
+                        }
                     }
                 }
             },
@@ -131,8 +144,13 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                             let mut dark = snap.persisted.settings.dark_mode;
                             setting_row(ui, t!("settings-theme").to_string(), None, |ui| {
                                 if ui.segmented(&mut dark).small().children(|g| {
-                                    g.item(true, t!("theme-dark"));
-                                    g.item(false, t!("theme-light"));
+                                    if rtl {
+                                        g.item(false, t!("theme-light"));
+                                        g.item(true, t!("theme-dark"));
+                                    } else {
+                                        g.item(true, t!("theme-dark"));
+                                        g.item(false, t!("theme-light"));
+                                    }
                                 }) {
                                     app.request_dark_mode(dark);
                                 }
@@ -356,12 +374,14 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                             hairline(ui);
 
                             if let Some(d) = &mut app.settings_draft {
+                                let fo_enabled = snap.persisted.settings.auto_failover;
                                 setting_row(
                                     ui,
                                     t!("settings-failover-threshold").to_string(),
                                     None,
                                     |ui| {
-                                        ui.number_input(&mut d.failover_threshold, 1..=20);
+                                        ui.number_input(&mut d.failover_threshold, 1..=20)
+                                            .disabled(!fo_enabled);
                                     },
                                 );
                                 hairline(ui);
@@ -391,139 +411,216 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                             card_header(ui, t!("settings-section-dns").to_string(), None, |_| {});
                             hairline(ui);
 
-                            if let Some(d) = &mut app.settings_draft {
-                                rtl_field(ui, t!("settings-direct-dns"), |ui| {
-                                    ui.text_input(&mut d.direct_dns).w_fill();
-                                });
-                                rtl_field(ui, t!("settings-proxy-dns"), |ui| {
-                                    ui.text_input(&mut d.proxy_dns).w_fill();
-                                });
-                            }
-                            hairline(ui);
+                            ui.scroll().fill().children(|ui| {
+                                ui.column()
+                                    .w_fill()
+                                    .gap(11)
+                                    .items_stretch()
+                                    .children(|ui| {
+                                        if let Some(d) = &mut app.settings_draft {
+                                            rtl_field(ui, t!("settings-direct-dns"), |ui| {
+                                                ui.text_input(&mut d.direct_dns).w_fill();
+                                            });
+                                            rtl_field(ui, t!("settings-proxy-dns"), |ui| {
+                                                ui.text_input(&mut d.proxy_dns).w_fill();
+                                            });
+                                        }
+                                        hairline(ui);
 
-                            let mut proto = snap.persisted.settings.proxy_dns_protocol;
-                            let proto_opts = [
-                                (DnsProtocol::Tls, "DNS-over-TLS (DoT)".to_string()),
-                                (DnsProtocol::Https, "DNS-over-HTTPS (DoH)".to_string()),
-                                (DnsProtocol::Udp, "UDP".to_string()),
-                            ];
-                            setting_row(
-                                ui,
-                                t!("settings-proxy-dns-proto").to_string(),
-                                None,
-                                |ui| {
-                                    if ui
-                                        .select(&mut proto, &proto_opts)
-                                        .disabled(running)
-                                        .changed()
-                                    {
-                                        app.update_settings(|s| s.proxy_dns_protocol = proto);
-                                    }
-                                },
-                            );
-                            hairline(ui);
+                                        let mut proto = snap.persisted.settings.proxy_dns_protocol;
+                                        let proto_opts = [
+                                            (DnsProtocol::Tls, "DNS-over-TLS (DoT)".to_string()),
+                                            (DnsProtocol::Https, "DNS-over-HTTPS (DoH)".to_string()),
+                                            (DnsProtocol::Udp, "UDP".to_string()),
+                                        ];
+                                        setting_row(
+                                            ui,
+                                            t!("settings-proxy-dns-proto").to_string(),
+                                            None,
+                                            |ui| {
+                                                if ui
+                                                    .select(&mut proto, &proto_opts)
+                                                    .disabled(running)
+                                                    .changed()
+                                                {
+                                                    app.update_settings(|s| {
+                                                        s.proxy_dns_protocol = proto
+                                                    });
+                                                }
+                                            },
+                                        );
+                                        hairline(ui);
 
-                            let mut priv_dns = snap.persisted.settings.dns_private;
-                            setting_row(ui, t!("settings-dns-private").to_string(), None, |ui| {
-                                if ui.switch(&mut priv_dns, "").disabled(running).changed() {
-                                    app.update_settings(|s| s.dns_private = priv_dns);
-                                }
+                                        let mut priv_dns = snap.persisted.settings.dns_private;
+                                        setting_row(
+                                            ui,
+                                            t!("settings-dns-private").to_string(),
+                                            Some(t!("settings-dns-private-desc").to_string()),
+                                            |ui| {
+                                                if ui
+                                                    .switch(&mut priv_dns, "")
+                                                    .disabled(running)
+                                                    .changed()
+                                                {
+                                                    app.update_settings(|s| {
+                                                        s.dns_private = priv_dns
+                                                    });
+                                                }
+                                            },
+                                        );
+                                        hairline(ui);
+
+                                        if let Some(d) = &mut app.settings_draft {
+                                            rtl_field(ui, t!("settings-ping-url"), |ui| {
+                                                ui.text_input(&mut d.ping_test_url).w_fill();
+                                            });
+                                        }
+                                    });
                             });
-                            hairline(ui);
-
-                            if let Some(d) = &mut app.settings_draft {
-                                rtl_field(ui, t!("settings-ping-url"), |ui| {
-                                    ui.text_input(&mut d.ping_test_url).w_fill();
-                                });
-                            }
                         });
                     };
 
                     let mut draw_core = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                         card_fill(ui, |ui| {
-                            card_header(ui, t!("settings-section-core").to_string(), None, |_| {});
+                            let mut reset_net_defaults = false;
+                            card_header(
+                                ui,
+                                t!("settings-section-core").to_string(),
+                                None,
+                                |ui| {
+                                    if ui
+                                        .button(t!("action-reset-defaults"))
+                                        .icon(IconName::RotateCcw)
+                                        .ghost()
+                                        .small()
+                                        .clicked()
+                                    {
+                                        reset_net_defaults = true;
+                                    }
+                                },
+                            );
                             hairline(ui);
+
+                            if reset_net_defaults {
+                                if let Some(d) = &mut app.settings_draft {
+                                    d.direct_dns = AUTO_DNS.to_string();
+                                    d.proxy_dns = "1.1.1.1".to_string();
+                                    d.ping_test_url = DEFAULT_PING_URL.to_string();
+                                    d.geoip_url = DEFAULT_GEOIP_URL.to_string();
+                                    d.geosite_url = DEFAULT_GEOSITE_URL.to_string();
+                                }
+                            }
 
                             let checking_core = app.is_busy("check-core");
                             let sb_ver = app.singbox_version_text.clone();
-                            if let Some(d) = &mut app.settings_draft {
-                                ui.row().w_fill().items_end().gap(8).children(|ui| {
-                                    let mut clicked_check = false;
-                                    if rtl {
-                                        if ui
-                                            .button(t!("settings-check-core"))
-                                            .outline()
-                                            .small()
-                                            .loading(checking_core)
-                                            .clicked()
-                                        {
-                                            clicked_check = true;
-                                        }
-                                        ui.column().w_fill().children(|ui| {
-                                            rtl_field(ui, t!("settings-singbox-path"), |ui| {
-                                                ui.text_input(&mut d.singbox_path).w_fill();
+                            ui.scroll().fill().children(|ui| {
+                                ui.column()
+                                    .w_fill()
+                                    .gap(11)
+                                    .items_stretch()
+                                    .children(|ui| {
+                                        if let Some(d) = &mut app.settings_draft {
+                                            ui.row().w_fill().items_end().gap(8).children(|ui| {
+                                                let mut clicked_check = false;
+                                                if rtl {
+                                                    if ui
+                                                        .button(t!("settings-check-core"))
+                                                        .outline()
+                                                        .small()
+                                                        .loading(checking_core)
+                                                        .clicked()
+                                                    {
+                                                        clicked_check = true;
+                                                    }
+                                                    ui.column().w_fill().children(|ui| {
+                                                        rtl_field(
+                                                            ui,
+                                                            t!("settings-singbox-path"),
+                                                            |ui| {
+                                                                ui.text_input(&mut d.singbox_path)
+                                                                    .w_fill();
+                                                            },
+                                                        );
+                                                    });
+                                                } else {
+                                                    ui.column().w_fill().children(|ui| {
+                                                        rtl_field(
+                                                            ui,
+                                                            t!("settings-singbox-path"),
+                                                            |ui| {
+                                                                ui.text_input(&mut d.singbox_path)
+                                                                    .w_fill();
+                                                            },
+                                                        );
+                                                    });
+                                                    if ui
+                                                        .button(t!("settings-check-core"))
+                                                        .outline()
+                                                        .small()
+                                                        .loading(checking_core)
+                                                        .clicked()
+                                                    {
+                                                        clicked_check = true;
+                                                    }
+                                                }
+                                                if clicked_check {
+                                                    check_core_path = Some(d.singbox_path.clone());
+                                                }
                                             });
-                                        });
-                                    } else {
-                                        ui.column().w_fill().children(|ui| {
-                                            rtl_field(ui, t!("settings-singbox-path"), |ui| {
-                                                ui.text_input(&mut d.singbox_path).w_fill();
+                                            if let Some(ver) = &sb_ver {
+                                                let vt = ui
+                                                    .text(ver)
+                                                    .text_sm()
+                                                    .text_color(pal.success)
+                                                    .truncate();
+                                                if rtl {
+                                                    vt.text_align(rtl_right_align(ver));
+                                                }
+                                            }
+
+                                            setting_row(
+                                                ui,
+                                                t!("settings-proxy-port").to_string(),
+                                                None,
+                                                |ui| {
+                                                    ui.number_input(&mut d.proxy_port, 1024..=65535);
+                                                },
+                                            );
+                                            hairline(ui);
+                                            setting_row(
+                                                ui,
+                                                t!("settings-mtu").to_string(),
+                                                None,
+                                                |ui| {
+                                                    ui.number_input(&mut d.mtu, 1280..=9000);
+                                                },
+                                            );
+                                            hairline(ui);
+
+                                            let levels = [
+                                                ("error".to_string(), "error".to_string()),
+                                                ("warn".to_string(), "warn".to_string()),
+                                                ("info".to_string(), "info".to_string()),
+                                                ("debug".to_string(), "debug".to_string()),
+                                            ];
+                                            setting_row(
+                                                ui,
+                                                t!("settings-log-level").to_string(),
+                                                None,
+                                                |ui| {
+                                                    ui.select(&mut d.log_level, &levels);
+                                                },
+                                            );
+                                            hairline(ui);
+                                            rtl_field(ui, t!("settings-geoip-url"), |ui| {
+                                                ui.text_input(&mut d.geoip_url).w_fill();
                                             });
-                                        });
-                                        if ui
-                                            .button(t!("settings-check-core"))
-                                            .outline()
-                                            .small()
-                                            .loading(checking_core)
-                                            .clicked()
-                                        {
-                                            clicked_check = true;
+                                            rtl_field(ui, t!("settings-geosite-url"), |ui| {
+                                                ui.text_input(&mut d.geosite_url).w_fill();
+                                            });
                                         }
-                                    }
-                                    if clicked_check {
-                                        check_core_path = Some(d.singbox_path.clone());
-                                    }
-                                });
-                                if let Some(ver) = &sb_ver {
-                                    ui.text(ver).text_sm().text_color(pal.success).truncate();
-                                }
-
-                                setting_row(
-                                    ui,
-                                    t!("settings-proxy-port").to_string(),
-                                    None,
-                                    |ui| {
-                                        ui.number_input(&mut d.proxy_port, 1024..=65535);
-                                    },
-                                );
-                                hairline(ui);
-                                setting_row(ui, t!("settings-mtu").to_string(), None, |ui| {
-                                    ui.number_input(&mut d.mtu, 1280..=9000);
-                                });
-                                hairline(ui);
-
-                                let levels = [
-                                    ("error".to_string(), "error".to_string()),
-                                    ("warn".to_string(), "warn".to_string()),
-                                    ("info".to_string(), "info".to_string()),
-                                    ("debug".to_string(), "debug".to_string()),
-                                ];
-                                setting_row(
-                                    ui,
-                                    t!("settings-log-level").to_string(),
-                                    None,
-                                    |ui| {
-                                        ui.select(&mut d.log_level, &levels);
-                                    },
-                                );
-                                hairline(ui);
-                                rtl_field(ui, t!("settings-geoip-url"), |ui| {
-                                    ui.text_input(&mut d.geoip_url).w_fill();
-                                });
-                                rtl_field(ui, t!("settings-geosite-url"), |ui| {
-                                    ui.text_input(&mut d.geosite_url).w_fill();
-                                });
-                            }
+                                    });
+                            });
                         });
                     };
 
@@ -547,40 +644,52 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                             );
                             hairline(ui);
 
+                            let bdesc = t!("settings-backup-desc").to_string();
                             if rtl {
-                                ui.text(t!("settings-backup-desc"))
+                                ui.text(&bdesc)
                                     .text_sm()
                                     .muted()
-                                    .text_align(Align::End);
+                                    .text_align(rtl_right_align(&bdesc));
                             } else {
-                                ui.text(t!("settings-backup-desc")).text_sm().muted();
+                                ui.text(&bdesc).text_sm().muted();
                             }
 
                             ui.row().w_fill().gap(10).items_center().children(|ui| {
-                                if ui
-                                    .button(t!("settings-backup-export"))
-                                    .icon(IconName::Download)
-                                    .primary()
-                                    .w_fill()
-                                    .loading(app.is_busy("backup-export"))
-                                    .clicked()
-                                {
-                                    let dialog = FileDialog::save_file()
-                                        .file_name("loneshield-backup.lsbackup")
-                                        .filter("LoneShield Backup", &[BACKUP_EXT]);
-                                    ui.show_file_dialog("backup-export-file", dialog);
-                                }
-                                if ui
-                                    .button(t!("settings-backup-restore"))
-                                    .icon(IconName::Upload)
-                                    .outline()
-                                    .w_fill()
-                                    .loading(app.is_busy("backup-restore"))
-                                    .clicked()
-                                {
-                                    let dialog = FileDialog::open_file()
-                                        .filter("LoneShield Backup", &[BACKUP_EXT]);
-                                    ui.show_file_dialog("backup-restore-file", dialog);
+                                let draw_exp = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .button(t!("settings-backup-export"))
+                                        .icon(IconName::Download)
+                                        .primary()
+                                        .w_fill()
+                                        .loading(app.is_busy("backup-export"))
+                                        .clicked()
+                                    {
+                                        let dialog = FileDialog::save_file()
+                                            .file_name("loneshield-backup.lsbackup")
+                                            .filter("LoneShield Backup", &[BACKUP_EXT]);
+                                        ui.show_file_dialog("backup-export-file", dialog);
+                                    }
+                                };
+                                let draw_res = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .button(t!("settings-backup-restore"))
+                                        .icon(IconName::Upload)
+                                        .outline()
+                                        .w_fill()
+                                        .loading(app.is_busy("backup-restore"))
+                                        .clicked()
+                                    {
+                                        let dialog = FileDialog::open_file()
+                                            .filter("LoneShield Backup", &[BACKUP_EXT]);
+                                        ui.show_file_dialog("backup-restore-file", dialog);
+                                    }
+                                };
+                                if rtl {
+                                    draw_res(ui);
+                                    draw_exp(ui);
+                                } else {
+                                    draw_exp(ui);
+                                    draw_res(ui);
                                 }
                             });
                         });
@@ -634,49 +743,67 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                                         .justify_between()
                                         .gap(8)
                                         .children(|ui| {
-                                            pill(
-                                                ui,
-                                                t!(
-                                                    "settings-update-available",
-                                                    version = info.latest.as_str()
-                                                )
-                                                .to_string(),
-                                                pal.success,
-                                            );
-                                            if info.installer_url.is_some()
-                                                && ui
-                                                    .button(t!("action-update-now"))
-                                                    .primary()
-                                                    .small()
-                                                    .clicked()
-                                            {
+                                            let mut trigger_upd = false;
+                                            let draw_pill = |ui: &mut Ui<'_>| {
+                                                pill(
+                                                    ui,
+                                                    t!(
+                                                        "settings-update-available",
+                                                        version = info.latest.as_str()
+                                                    )
+                                                    .to_string(),
+                                                    pal.success,
+                                                );
+                                            };
+                                            let mut draw_btn = |ui: &mut Ui<'_>| {
+                                                if info.installer_url.is_some()
+                                                    && ui
+                                                        .button(t!("action-update-now"))
+                                                        .primary()
+                                                        .small()
+                                                        .clicked()
+                                                {
+                                                    trigger_upd = true;
+                                                }
+                                            };
+                                            if rtl {
+                                                draw_btn(ui);
+                                                draw_pill(ui);
+                                            } else {
+                                                draw_pill(ui);
+                                                draw_btn(ui);
+                                            }
+                                            if trigger_upd {
                                                 app.trigger_install_update(info);
                                             }
                                         });
                                 } else {
+                                    let up_str = t!("settings-up-to-date").to_string();
                                     let up_txt = ui
-                                        .text(t!("settings-up-to-date"))
+                                        .text(&up_str)
                                         .text_sm()
                                         .text_color(pal.success);
                                     if rtl {
-                                        up_txt.text_align(Align::End);
+                                        up_txt.text_align(rtl_right_align(&up_str));
                                     }
                                 }
                             }
 
                             hairline(ui);
                             if snap.elevated {
-                                let txt = ui.text(t!("settings-elevation-ok")).text_sm().muted();
+                                let elev = t!("settings-elevation-ok").to_string();
+                                let txt = ui.text(&elev).text_sm().muted();
                                 if rtl {
-                                    txt.text_align(Align::End);
+                                    txt.text_align(rtl_right_align(&elev));
                                 }
                             } else {
+                                let elev = t!("settings-elevation-warn").to_string();
                                 let txt = ui
-                                    .text(t!("settings-elevation-warn"))
+                                    .text(&elev)
                                     .text_sm()
                                     .text_color(pal.warning);
                                 if rtl {
-                                    txt.text_align(Align::End);
+                                    txt.text_align(rtl_right_align(&elev));
                                 }
                             }
                         });
@@ -708,9 +835,11 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                 let mismatch =
                     !app.backup_pw_confirm.is_empty() && app.backup_pw != app.backup_pw_confirm;
                 if mismatch {
-                    ui.text(t!("settings-backup-pw-mismatch"))
-                        .text_sm()
-                        .text_color(pal.danger);
+                    let mm = t!("settings-backup-pw-mismatch").to_string();
+                    let t = ui.text(&mm).text_sm().text_color(pal.danger);
+                    if rtl {
+                        t.text_align(rtl_right_align(&mm));
+                    }
                 }
                 let valid =
                     app.backup_pw.chars().count() >= 6 && app.backup_pw == app.backup_pw_confirm;
@@ -798,20 +927,55 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
 
     if save_draft_now {
         if let Some(draft) = app.settings_draft.clone() {
-            app.update_settings(|s| {
-                s.direct_dns = draft.direct_dns;
-                s.proxy_dns = draft.proxy_dns;
-                s.singbox_path = draft.singbox_path;
-                s.proxy_port = draft.proxy_port;
-                s.mtu = draft.mtu;
-                s.ping_test_url = draft.ping_test_url;
-                s.geoip_url = draft.geoip_url;
-                s.geosite_url = draft.geosite_url;
-                s.log_level = draft.log_level;
-                s.failover_threshold = draft.failover_threshold;
-            });
-            app.settings_draft = None;
-            ui.toast(t!("action-saved"));
+            if let Err(err) = validate_network_draft(&draft) {
+                ui.toast(err);
+            } else {
+                app.update_settings(|s| {
+                    s.direct_dns = draft.direct_dns;
+                    s.proxy_dns = draft.proxy_dns;
+                    s.singbox_path = draft.singbox_path;
+                    s.proxy_port = draft.proxy_port;
+                    s.mtu = draft.mtu;
+                    s.ping_test_url = draft.ping_test_url;
+                    s.geoip_url = draft.geoip_url;
+                    s.geosite_url = draft.geosite_url;
+                    s.log_level = draft.log_level;
+                    s.failover_threshold = draft.failover_threshold;
+                });
+                app.settings_draft = None;
+                ui.toast(t!("action-saved"));
+            }
         }
     }
+}
+
+fn validate_network_draft(d: &crate::state::AppSettings) -> Result<(), String> {
+    let ping = d.ping_test_url.trim();
+    if !ping.is_empty() && !(ping.starts_with("https://") || ping.starts_with("http://")) {
+        return Err("Ping test URL must start with http:// or https://".into());
+    }
+    let geoip = d.geoip_url.trim();
+    if !geoip.is_empty() && !geoip.starts_with("https://") {
+        return Err("GeoIP URL must use https://".into());
+    }
+    let geosite = d.geosite_url.trim();
+    if !geosite.is_empty() && !geosite.starts_with("https://") {
+        return Err("GeoSite URL must use https://".into());
+    }
+    let ddns = d.direct_dns.trim();
+    if !ddns.is_empty()
+        && !ddns.eq_ignore_ascii_case("auto")
+        && !ddns.eq_ignore_ascii_case("local")
+        && ddns.parse::<std::net::IpAddr>().is_err()
+        && !(ddns.starts_with("https://")
+            || ddns.starts_with("tls://")
+            || ddns.starts_with("udp://"))
+    {
+        return Err("Direct DNS must be \"auto\", an IP address, or a DNS URL".into());
+    }
+    let pdns = d.proxy_dns.trim();
+    if !pdns.is_empty() && pdns.chars().any(char::is_whitespace) {
+        return Err("Proxy DNS cannot contain spaces".into());
+    }
+    Ok(())
 }

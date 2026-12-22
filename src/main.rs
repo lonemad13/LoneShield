@@ -58,8 +58,9 @@ fn main() {
                 return;
             }
             Err(e) => {
-                eprintln!("LoneShield: single-instance check skipped ({e})");
-                None
+                // Fail safely instead of racing two instances on %APPDATA%\LoneShield state/runtime files.
+                eprintln!("LoneShield: single-instance lock unavailable ({e}); exiting to protect state.");
+                return;
             }
         }
     };
@@ -114,8 +115,35 @@ fn main() {
         ctrl.start_background_tasks();
     }
 
+    // Install Windows shutdown/logoff listener (`WM_ENDSESSION`) so rebooting while connected
+    // cleanly restores Kill Switch firewall defaults, WinINET proxy, and sing-box routes.
+    let shutdown_paths = ctrl.paths.clone();
+    win::spawn_shutdown_listener(move || {
+        if let Ok(mini_rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            mini_rt.block_on(core::cleanup_network_standalone(&shutdown_paths));
+        }
+    });
+
+    let exit_ctrl = std::sync::Arc::clone(&ctrl);
     let app = ui::LoneShieldApp::new(ctrl, rt, instance, start_hidden, warning);
     if let Err(e) = cpui::run_in_background(ui::shared_options(initial_dark), app) {
         eprintln!("LoneShield: fatal UI error: {e:?}");
+    }
+
+    // Safety-net cleanup if UI event loop exits without going through `pending_quit`.
+    if exit_ctrl.supervisor.snapshot().state.is_active()
+        || exit_ctrl.paths.killswitch_file().exists()
+        || exit_ctrl.paths.sysproxy_file().exists()
+        || exit_ctrl.paths.lan_firewall_file().exists()
+    {
+        if let Ok(mini_rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            mini_rt.block_on(core::cleanup_network_standalone(&exit_ctrl.paths));
+        }
     }
 }

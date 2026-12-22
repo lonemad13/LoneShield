@@ -8,7 +8,7 @@ pub mod updater;
 
 use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
@@ -34,6 +34,23 @@ pub fn plain_path(p: &Path) -> String {
     s.strip_prefix(r"\\?\").unwrap_or(&s).to_string()
 }
 
+/// Returns the full absolute path to `%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`
+/// so elevated processes never rely on relative PATH lookup.
+pub fn powershell_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(root)
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe")
+}
+
+/// Returns the full absolute path to `%SystemRoot%\System32\taskkill.exe`.
+pub fn taskkill_exe() -> PathBuf {
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+    PathBuf::from(root).join("System32").join("taskkill.exe")
+}
+
 /// Runs a PowerShell snippet silently with `NoProfile` and forced UTF-8 output encoding.
 pub fn run_ps(script: &str) -> Result<String, String> {
     let wrapped = format!(
@@ -41,7 +58,7 @@ pub fn run_ps(script: &str) -> Result<String, String> {
          $OutputEncoding = [Console]::OutputEncoding; \
          {script}"
     );
-    let out = hidden_command("powershell")
+    let out = hidden_command(powershell_exe())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -98,7 +115,7 @@ pub fn is_singbox_pid(pid: u32) -> bool {
 }
 
 pub fn kill_pid(pid: u32) {
-    let _ = hidden_command("taskkill")
+    let _ = hidden_command(taskkill_exe())
         .args(["/PID", &pid.to_string(), "/F", "/T"])
         .output();
 }
@@ -113,18 +130,21 @@ pub fn remove_tun_routes(adapter_name: &str) {
     let _ = run_ps(&script);
 }
 
-/// Returns the active physical default-route interface alias (excluding the TUN adapter),
-/// properly sorting by combined Windows effective metric (`RouteMetric + InterfaceMetric`)
-/// and supporting PPPoE / Cellular on-link routes (`NextHop = 0.0.0.0`).
+/// Returns the active physical/PPPoE default-route interface alias (excluding the TUN adapter
+/// and virtual switches like WSL/Hyper-V/Docker), properly sorting by combined Windows effective
+/// metric (`RouteMetric + InterfaceMetric`). Uses `Get-NetIPInterface` so Windows PPPoE/RAS
+/// dial-up adapters (which are omitted from `Get-NetAdapter`) are detected reliably.
 pub fn resolve_physical_interface(tun_name: &str) -> Option<String> {
     let script = format!(
-        "$up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {{ $_.Status -eq 'Up' -and $_.Name -ne {tun} }} | ForEach-Object {{ $_.ifIndex }}); \
-         if ($up.Count -eq 0) {{ exit 0 }}; \
-         $r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
-           Where-Object {{ $up -contains $_.InterfaceIndex }} | \
+        "$ifaces = @(Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected -ErrorAction SilentlyContinue | \
+           Where-Object {{ $_.InterfaceAlias -ne {tun} -and $_.InterfaceAlias -notmatch '^(Loopback|vEthernet|WSL|Docker|Tailscale|ZeroTier|Wintun)' }}); \
+         if ($ifaces.Count -eq 0) {{ exit 0 }}; \
+         $ids = @($ifaces | ForEach-Object {{ $_.ifIndex }}); \
+         $r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | \
+           Where-Object {{ $ids -contains $_.InterfaceIndex }} | \
            Sort-Object -Property @{{ Expression = {{ $_.RouteMetric + $_.InterfaceMetric }} }} | \
            Select-Object -First 1; \
-         if ($r) {{ (Get-NetAdapter -InterfaceIndex $r.InterfaceIndex -ErrorAction SilentlyContinue).Name }}",
+         if ($r) {{ ($ifaces | Where-Object {{ $_.ifIndex -eq $r.InterfaceIndex }} | Select-Object -First 1).InterfaceAlias }}",
         tun = ps_quote(tun_name),
     );
     run_ps(&script)
@@ -133,14 +153,16 @@ pub fn resolve_physical_interface(tun_name: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Queries the active physical default-route interfaces' IPv4 DNS servers (ignoring the TUN adapter).
-/// Iterates sorted `Up` physical interfaces (including PPPoE/Cellular) until a valid IPv4 DNS is found.
+/// Queries the active physical/PPPoE default-route interfaces' IPv4 DNS servers (ignoring TUN
+/// and virtual adapters). Works on Ethernet, Wi-Fi, Cellular, and Windows PPPoE/RAS links.
 pub fn resolve_physical_dns(tun_name: &str) -> Option<String> {
     let script = format!(
-        "$up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {{ $_.Status -eq 'Up' -and $_.Name -ne {tun} }} | ForEach-Object {{ $_.ifIndex }}); \
-         if ($up.Count -eq 0) {{ exit 0 }}; \
-         $routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
-           Where-Object {{ $up -contains $_.InterfaceIndex }} | \
+        "$ifaces = @(Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected -ErrorAction SilentlyContinue | \
+           Where-Object {{ $_.InterfaceAlias -ne {tun} -and $_.InterfaceAlias -notmatch '^(Loopback|vEthernet|WSL|Docker|Tailscale|ZeroTier|Wintun)' }}); \
+         if ($ifaces.Count -eq 0) {{ exit 0 }}; \
+         $ids = @($ifaces | ForEach-Object {{ $_.ifIndex }}); \
+         $routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | \
+           Where-Object {{ $ids -contains $_.InterfaceIndex }} | \
            Sort-Object -Property @{{ Expression = {{ $_.RouteMetric + $_.InterfaceMetric }} }}; \
          foreach ($r in $routes) {{ \
            (Get-DnsClientServerAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses \
@@ -175,12 +197,14 @@ pub fn local_lan_ipv4(tun_name: &str) -> Option<String> {
         }
     }
 
-    // Query active Up physical default-route interfaces sorted by effective metric (never virtual NICs).
+    // Query connected IPv4 interfaces (including PPPoE) sorted by effective metric, excluding virtual NICs.
     let script = format!(
-        "$up = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {{ $_.Status -eq 'Up' -and $_.Name -ne {tun} }} | ForEach-Object {{ $_.ifIndex }}); \
-         if ($up.Count -eq 0) {{ exit 0 }}; \
-         $routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | \
-           Where-Object {{ $up -contains $_.InterfaceIndex }} | \
+        "$ifaces = @(Get-NetIPInterface -AddressFamily IPv4 -ConnectionState Connected -ErrorAction SilentlyContinue | \
+           Where-Object {{ $_.InterfaceAlias -ne {tun} -and $_.InterfaceAlias -notmatch '^(Loopback|vEthernet|WSL|Docker|Tailscale|ZeroTier|Wintun)' }}); \
+         if ($ifaces.Count -eq 0) {{ exit 0 }}; \
+         $ids = @($ifaces | ForEach-Object {{ $_.ifIndex }}); \
+         $routes = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -AddressFamily IPv4 -ErrorAction SilentlyContinue | \
+           Where-Object {{ $ids -contains $_.InterfaceIndex }} | \
            Sort-Object -Property @{{ Expression = {{ $_.RouteMetric + $_.InterfaceMetric }} }}; \
          foreach ($r in $routes) {{ \
            Get-NetIPAddress -InterfaceIndex $r.InterfaceIndex -AddressFamily IPv4 -AddressState Preferred -ErrorAction SilentlyContinue | \
@@ -202,4 +226,83 @@ pub fn local_lan_ipv4(tun_name: &str) -> Option<String> {
         }
     }
     fallback
+}
+
+/// Spawns a lightweight hidden top-level Win32 message window thread that listens for
+/// `WM_QUERYENDSESSION` / `WM_ENDSESSION` so Windows shutdown or logoff cleanly disengages
+/// the Kill Switch, restores WinINET proxy settings, and stops `sing-box` before OS exit.
+pub fn spawn_shutdown_listener(on_shutdown: impl Fn() + Send + Sync + 'static) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
+        TranslateMessage, MSG, WINDOW_EX_STYLE, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
+        WS_OVERLAPPED,
+    };
+
+    static CALLBACK: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();
+    static FIRED: AtomicBool = AtomicBool::new(false);
+
+    if CALLBACK.set(Box::new(on_shutdown)).is_err() {
+        return;
+    }
+
+    unsafe extern "system" fn wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        match msg {
+            WM_QUERYENDSESSION => LRESULT(1),
+            WM_ENDSESSION => {
+                if wparam.0 != 0 && !FIRED.swap(true, Ordering::SeqCst) {
+                    if let Some(cb) = CALLBACK.get() {
+                        cb();
+                    }
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("ls-shutdown-watch".into())
+        .spawn(|| unsafe {
+            let hinst = GetModuleHandleW(None).unwrap_or_default();
+            let class_name: Vec<u16> = "LoneShieldShutdownWatch\0".encode_utf16().collect();
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                hInstance: hinst.into(),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                PCWSTR(class_name.as_ptr()),
+                PCWSTR(class_name.as_ptr()),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                hinst,
+                None,
+            );
+            if hwnd.is_err() {
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        });
 }

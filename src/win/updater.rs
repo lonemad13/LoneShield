@@ -1,6 +1,6 @@
 //! GitHub Releases update checker and SHA-256 verified installer launcher.
 
-use crate::win::{hidden_command, plain_path};
+use crate::win::{hidden_command, plain_path, powershell_exe};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -62,12 +62,20 @@ struct GhAsset {
     browser_download_url: String,
 }
 
-/// SemVer comparison: stable releases (`1.0.0`) sort higher than prereleases (`1.0.0-beta.1`).
+/// SemVer 2.0 comparison: strips `+build` metadata, sorts stable higher than prereleases,
+/// and compares numeric prerelease identifiers numerically (`beta.10 > beta.2`).
 pub fn is_newer_version(latest: &str, current: &str) -> bool {
-    fn parse(v: &str) -> ((u64, u64, u64), bool, String) {
-        let stripped = v.trim().trim_start_matches(['v', 'V']);
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    enum PrePart {
+        Num(u64),
+        Alpha(String),
+    }
+
+    fn parse(v: &str) -> ((u64, u64, u64), bool, Vec<PrePart>) {
+        let no_build = v.trim().split('+').next().unwrap_or("").trim();
+        let stripped = no_build.trim_start_matches(['v', 'V']);
         let (core, pre) = match stripped.split_once('-') {
-            Some((c, p)) => (c, Some(p.to_string())),
+            Some((c, p)) => (c, Some(p)),
             None => (stripped, None),
         };
         let mut nums = core.split('.').map(|s| s.parse::<u64>().unwrap_or(0));
@@ -77,7 +85,17 @@ pub fn is_newer_version(latest: &str, current: &str) -> bool {
             nums.next().unwrap_or(0),
         );
         let is_stable = pre.is_none();
-        (triple, is_stable, pre.unwrap_or_default())
+        let parts = pre
+            .map(|p| {
+                p.split('.')
+                    .map(|seg| match seg.parse::<u64>() {
+                        Ok(n) => PrePart::Num(n),
+                        Err(_) => PrePart::Alpha(seg.to_ascii_lowercase()),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        (triple, is_stable, parts)
     }
     parse(latest) > parse(current)
 }
@@ -139,7 +157,7 @@ pub async fn download_and_verify_installer(
     installer_url: &str,
     sha256_url: Option<&str>,
     progress: Arc<DownloadProgress>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, String), String> {
     if !installer_url.starts_with(ALLOWED_DOWNLOAD_PREFIX) {
         return Err("Refusing update download from untrusted host".into());
     }
@@ -188,7 +206,7 @@ pub async fn download_and_verify_installer(
 
     let update_dir = std::env::temp_dir().join("LoneShield-Update");
     std::fs::create_dir_all(&update_dir).map_err(|e| format!("Temp dir error: {e}"))?;
-    let installer_path = update_dir.join("LoneShield-setup.exe");
+    let installer_path = update_dir.join(format!("LoneShield-setup-{}.exe", crate::state::new_id()));
 
     let mut hasher = Sha256::new();
     let mut header_magic = Vec::with_capacity(2);
@@ -242,26 +260,42 @@ pub async fn download_and_verify_installer(
         return Err("SHA-256 checksum mismatch; update aborted for security".into());
     }
 
-    Ok(installer_path)
+    Ok((installer_path, expected_sha256))
 }
 
-/// Launches the verified NSIS installer silently in place and relaunches only if exit code is 0.
-pub fn launch_installer(installer_path: &Path) -> Result<(), String> {
+/// Re-verifies SHA-256 right before launching the NSIS installer silently in place (eliminating
+/// the elevated TOCTOU window), passes unquoted NSIS `/D=<dir>` cleanly as a single argument
+/// string so spaced paths like `C:\Program Files\LoneShield` work reliably, deletes the temp
+/// installer afterwards, and relaunches LoneShield on exit code 0.
+pub fn launch_installer(installer_path: &Path, expected_sha256: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| format!("Cannot resolve current exe: {e}"))?;
     let install_dir = exe
         .parent()
         .ok_or_else(|| "Cannot resolve installation directory".to_string())?;
+    let inst_plain = plain_path(installer_path);
+    let dir_plain = plain_path(install_dir);
+    let exe_plain = plain_path(&exe);
+    // NSIS requires `/D=...` to be the FINAL argument WITHOUT quotes around the directory path.
+    let nsis_args = format!("/S /D={dir_plain}");
 
     let script = format!(
         "Start-Sleep -Milliseconds 500; \
-         $p = Start-Process -FilePath {} -ArgumentList @('/S', {}) -PassThru -Wait; \
-         if ($p -and $p.ExitCode -eq 0) {{ Start-Sleep -Milliseconds 400; Start-Process -FilePath {} }}",
-        crate::win::ps_quote(&plain_path(installer_path)),
-        crate::win::ps_quote(&format!("/D={}", plain_path(install_dir))),
-        crate::win::ps_quote(&plain_path(&exe)),
+         $inst = {inst}; \
+         try {{ \
+           $actual = (Get-FileHash -Algorithm SHA256 -Path $inst).Hash.ToLowerInvariant(); \
+           if ($actual -ne {hash}) {{ exit 99 }}; \
+           $p = Start-Process -FilePath $inst -ArgumentList {args} -PassThru -Wait; \
+           if ($p -and $p.ExitCode -eq 0) {{ Start-Sleep -Milliseconds 400; Start-Process -FilePath {exe} }} \
+         }} finally {{ \
+           Remove-Item -Force -Path $inst -ErrorAction SilentlyContinue \
+         }}",
+        inst = crate::win::ps_quote(&inst_plain),
+        hash = crate::win::ps_quote(&expected_sha256.to_ascii_lowercase()),
+        args = crate::win::ps_quote(&nsis_args),
+        exe = crate::win::ps_quote(&exe_plain),
     );
 
-    hidden_command("powershell")
+    hidden_command(powershell_exe())
         .args([
             "-NoProfile",
             "-NonInteractive",
@@ -286,5 +320,8 @@ mod tests {
         assert!(!is_newer_version("1.0.0-rc.1", "1.0.0"));
         assert!(!is_newer_version("1.0.0", "1.0.0"));
         assert!(is_newer_version("v2.0.0", "1.9.9"));
+        assert!(is_newer_version("1.0.0-beta.10", "1.0.0-beta.2"));
+        assert!(!is_newer_version("1.0.1+build.42", "1.0.1"));
+        assert!(is_newer_version("1.0.2+build.1", "1.0.1+build.99"));
     }
 }

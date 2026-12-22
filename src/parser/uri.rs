@@ -398,6 +398,11 @@ fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
             path,
             host: host.clone(),
         },
+        "xhttp" | "splithttp" => TransportConfig::Xhttp {
+            path,
+            host: host.clone(),
+            mode: str_field("mode"),
+        },
         other => return Err(format!("Unsupported VMess transport: {other}")),
     };
 
@@ -410,7 +415,7 @@ fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
         }
         _ => false,
     };
-    let sni = str_field("sni").or_else(|| if tls_enabled { host.clone() } else { None });
+    let sni = str_field("sni");
     let alpn: Vec<String> = match v.get("alpn") {
         Some(Value::Array(arr)) => arr
             .iter()
@@ -645,11 +650,47 @@ fn parse_tuic(raw: &str) -> Result<ServerNode, String> {
     })
 }
 
-fn parse_wireguard(raw: &str) -> Result<ServerNode, String> {
-    let normalized = if raw.to_ascii_lowercase().starts_with("wg://") {
-        format!("wireguard://{}", &raw["wg://".len()..])
+fn decode_wireguard_reserved(raw: &str) -> Result<Vec<u8>, String> {
+    let s = raw.trim();
+    if s.contains(',') {
+        let nums: Result<Vec<u8>, _> = s.split(',').map(|x| x.trim().parse::<u8>()).collect();
+        let v = nums.map_err(|_| format!("Invalid WireGuard reserved bytes: {s}"))?;
+        if v.len() == 3 {
+            return Ok(v);
+        }
+        return Err(format!("WireGuard reserved must contain 3 bytes: {s}"));
+    }
+    let decoded = decode_base64_flex(s)
+        .ok_or_else(|| format!("Invalid Base64 WireGuard reserved value: {s}"))?;
+    if decoded.len() == 3 {
+        Ok(decoded)
     } else {
-        raw.to_string()
+        Err(format!(
+            "WireGuard reserved Base64 must decode to 3 bytes (got {})",
+            decoded.len()
+        ))
+    }
+}
+
+fn parse_wireguard(raw: &str) -> Result<ServerNode, String> {
+    let without_scheme = if raw.len() >= 5 && raw[..5].eq_ignore_ascii_case("wg://") {
+        &raw[5..]
+    } else if raw.len() >= 12 && raw[..12].eq_ignore_ascii_case("wireguard://") {
+        &raw[12..]
+    } else {
+        raw
+    };
+    // Base64 WireGuard private keys may contain unencoded `/` or `+` before `@`,
+    // which would confuse `Url::parse` unless percent-encoded in the userinfo segment.
+    let normalized = if let Some((userinfo, rest)) = without_scheme.split_once('@') {
+        let encoded_user = if userinfo.contains('/') || userinfo.contains('+') {
+            pct_encode(userinfo)
+        } else {
+            userinfo.to_string()
+        };
+        format!("wireguard://{encoded_user}@{rest}")
+    } else {
+        format!("wireguard://{without_scheme}")
     };
     let u = Url::parse(&normalized).map_err(|e| format!("Invalid WireGuard URI: {e}"))?;
     let (server, port) = extract_host_port(&u)?;
@@ -666,10 +707,10 @@ fn parse_wireguard(raw: &str) -> Result<ServerNode, String> {
     if local_addresses.is_empty() {
         local_addresses.push("172.16.0.2/32".to_string());
     }
-    let reserved = non_empty(q.get("reserved")).and_then(|s| {
-        let nums: Result<Vec<u8>, _> = s.split(',').map(|x| x.trim().parse::<u8>()).collect();
-        nums.ok().filter(|v| v.len() == 3)
-    });
+    let reserved = match non_empty(q.get("reserved")) {
+        Some(r) => Some(decode_wireguard_reserved(&r)?),
+        None => None,
+    };
     let mtu = q.get("mtu").and_then(|s| s.parse().ok());
     let name = extract_name(&u, &format!("WireGuard {server}:{port}"));
 
@@ -762,20 +803,27 @@ fn append_transport_query(pairs: &mut Vec<String>, transport: &TransportConfig) 
             path,
             host,
             max_early_data,
-            ..
+            early_data_header_name,
         } => {
             push_query(pairs, "type", "ws");
-            let mut full_path = path.clone().unwrap_or_else(|| "/".to_string());
-            if let Some(ed) = max_early_data {
-                if *ed > 0 {
-                    if full_path.contains('?') {
-                        full_path.push_str(&format!("&ed={ed}"));
-                    } else {
-                        full_path.push_str(&format!("?ed={ed}"));
+            if path.is_some() || max_early_data.is_some_and(|ed| ed > 0) {
+                let mut full_path = path.clone().unwrap_or_else(|| "/".to_string());
+                if let Some(ed) = max_early_data {
+                    if *ed > 0 {
+                        if full_path.contains('?') {
+                            full_path.push_str(&format!("&ed={ed}"));
+                        } else {
+                            full_path.push_str(&format!("?ed={ed}"));
+                        }
                     }
                 }
+                push_query(pairs, "path", &full_path);
             }
-            push_query(pairs, "path", &full_path);
+            if let Some(eh) = early_data_header_name {
+                if !eh.eq_ignore_ascii_case("Sec-WebSocket-Protocol") {
+                    push_query(pairs, "eh", eh);
+                }
+            }
             if let Some(h) = host {
                 push_query(pairs, "host", h);
             }
@@ -902,7 +950,11 @@ pub fn encode_uri(node: &ServerNode) -> String {
                     max_early_data,
                     ..
                 } => {
-                    let mut p = path.clone().unwrap_or_else(|| "/".to_string());
+                    let mut p = if path.is_some() || max_early_data.is_some_and(|ed| ed > 0) {
+                        path.clone().unwrap_or_else(|| "/".to_string())
+                    } else {
+                        String::new()
+                    };
                     if let Some(ed) = max_early_data {
                         if *ed > 0 {
                             if p.contains('?') {
@@ -1205,5 +1257,37 @@ mod tests {
         let reparsed = parse_uri(&encoded, None).unwrap();
         assert_eq!(parsed.identity_key(), reparsed.identity_key());
         assert_eq!(parsed.name, "VMess Edge");
+    }
+
+    #[test]
+    fn wireguard_base64_reserved_and_slashes_plus_vmess_xhttp_roundtrip() {
+        // WireGuard private key containing '/' & '+' plus Cloudflare WARP Base64 reserved ("AQID" -> [1, 2, 3])
+        let wg_link = "wg://ab/cd+ef==@162.159.192.1:2408?publickey=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=&address=172.16.0.2/32&reserved=AQID&mtu=1280#WARP";
+        let wg = parse_uri(wg_link, None).unwrap();
+        match &wg.protocol {
+            ProtocolConfig::WireGuard {
+                private_key,
+                reserved,
+                ..
+            } => {
+                assert_eq!(private_key, "ab/cd+ef==");
+                assert_eq!(reserved, &Some(vec![1, 2, 3]));
+            }
+            _ => panic!("expected wireguard"),
+        }
+
+        // VMess xhttp roundtrip
+        let vmess_xhttp = serde_json::json!({
+            "v": "2", "ps": "VMess XHTTP", "add": "xh.example.com", "port": "443",
+            "id": "11111111-2222-3333-4444-555555555555", "aid": "0", "scy": "auto",
+            "net": "xhttp", "type": "auto", "host": "cdn.example.com", "path": "/xh",
+            "tls": "tls", "sni": "xh.example.com"
+        });
+        let link = format!("vmess://{}", STANDARD.encode(vmess_xhttp.to_string()));
+        let parsed = parse_uri(&link, None).unwrap();
+        assert!(matches!(parsed.transport, TransportConfig::Xhttp { .. }));
+        let reencoded = encode_uri(&parsed);
+        let reparsed = parse_uri(&reencoded, None).unwrap();
+        assert_eq!(parsed.identity_key(), reparsed.identity_key());
     }
 }

@@ -44,6 +44,7 @@ pub struct ResolvedDatasets {
 pub struct DatasetManager {
     root: PathBuf,
     update_lock: Mutex<()>,
+    fs_lock: std::sync::Mutex<()>,
     cached_status: std::sync::Mutex<DatasetStatus>,
 }
 
@@ -53,6 +54,7 @@ impl DatasetManager {
         Self {
             root,
             update_lock: Mutex::new(()),
+            fs_lock: std::sync::Mutex::new(()),
             cached_status: std::sync::Mutex::new(initial),
         }
     }
@@ -79,12 +81,14 @@ impl DatasetManager {
 
     /// Re-verifies dataset directories on disk and refreshes the cached status.
     pub fn refresh_status(&self) -> DatasetStatus {
+        let _fs = self.fs_lock.lock().unwrap_or_else(|e| e.into_inner());
         let fresh = compute_status(&self.root);
         *self.cached_status.lock().unwrap_or_else(|e| e.into_inner()) = fresh.clone();
         fresh
     }
 
     pub fn resolve(&self) -> Result<ResolvedDatasets, String> {
+        let _fs = self.fs_lock.lock().unwrap_or_else(|e| e.into_inner());
         for dir in [self.active_dir(), self.previous_dir()] {
             if verify_dir(&dir).is_ok() {
                 return Ok(ResolvedDatasets {
@@ -154,6 +158,7 @@ impl DatasetManager {
     /// Promotes `staging -> active` while moving the previous `active -> previous`.
     /// Never deletes `previous` until `active` has already been safely moved aside.
     fn promote_staging(&self) -> Result<(), String> {
+        let _fs = self.fs_lock.lock().unwrap_or_else(|e| e.into_inner());
         let active = self.active_dir();
         let previous = self.previous_dir();
         let staging = self.staging_dir();

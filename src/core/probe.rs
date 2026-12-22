@@ -216,22 +216,29 @@ async fn read_http_response_head(
 
         let mut content_len: usize = 0;
         let mut conn_close = false;
+        let mut is_chunked = false;
         for line in head_str.lines().skip(1) {
             if let Some((k, v)) = line.split_once(':') {
-                if k.trim().eq_ignore_ascii_case("content-length") {
+                let key = k.trim();
+                if key.eq_ignore_ascii_case("content-length") {
                     content_len = v.trim().parse::<usize>().unwrap_or(0);
-                } else if k.trim().eq_ignore_ascii_case("connection")
+                } else if key.eq_ignore_ascii_case("connection")
                     && v.to_ascii_lowercase().contains("close")
                 {
                     conn_close = true;
+                } else if key.eq_ignore_ascii_case("transfer-encoding")
+                    && v.to_ascii_lowercase().contains("chunked")
+                {
+                    is_chunked = true;
                 }
             }
         }
 
         // Drain any small fixed body (generate_204 has Content-Length: 0) before Request 2.
+        // Chunked responses cannot be trivially length-drained here, so skip keep-alive reuse safely.
         let already_read = buf.len().saturating_sub(header_end);
         let remaining = content_len.saturating_sub(already_read);
-        let keep_alive = !conn_close && remaining <= 16_384;
+        let keep_alive = !conn_close && !is_chunked && remaining <= 16_384;
         if keep_alive && remaining > 0 {
             let mut drain = vec![0u8; remaining];
             stream.read_exact(&mut drain).await.map_err(|e| e.to_string())?;

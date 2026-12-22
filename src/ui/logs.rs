@@ -4,9 +4,9 @@
 use crate::service::logbook::LogKind;
 use crate::service::AppSnapshot;
 use crate::ui::components::{card_fill, hairline, pill};
-use crate::ui::locale::format_duration_ms;
+use crate::ui::locale::{format_duration_ms, is_rtl, rtl_right_align};
 use crate::ui::{theme, LoneShieldApp};
-use cpui::{t, Ui};
+use cpui::{t, CursorIcon, Ui};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LogFilterKind {
@@ -27,6 +27,7 @@ pub enum LogRouteFilter {
 
 pub fn render_logs_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSnapshot) {
     let pal = theme::palette();
+    let rtl = is_rtl();
 
     let kind_opt = match app.log_kind {
         LogFilterKind::Connections => Some(LogKind::Connection),
@@ -44,6 +45,7 @@ pub fn render_logs_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSna
         None
     };
     let entries = app.ctrl.logs(kind_opt, route_opt);
+    let mut copy_payload: Option<String> = None;
 
     card_fill(ui, |ui| {
         ui.row()
@@ -52,22 +54,48 @@ pub fn render_logs_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSna
             .justify_between()
             .gap(10)
             .children(|ui| {
-                ui.segmented(&mut app.log_kind).small().children(|g| {
-                    g.item(LogFilterKind::Connections, t!("logs-filter-connections"));
-                    g.item(LogFilterKind::System, t!("logs-filter-system"));
-                    g.item(LogFilterKind::Core, t!("logs-filter-core"));
-                    g.item(LogFilterKind::All, t!("logs-filter-all"));
-                });
-
-                if matches!(
+                let show_route = matches!(
                     app.log_kind,
                     LogFilterKind::Connections | LogFilterKind::All
-                ) {
-                    ui.segmented(&mut app.log_route).small().children(|g| {
-                        g.item(LogRouteFilter::Any, t!("logs-route-any"));
-                        g.item(LogRouteFilter::Direct, t!("logs-route-direct"));
-                        g.item(LogRouteFilter::Proxy, t!("logs-route-proxy"));
+                );
+                let draw_kind = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                    ui.segmented(&mut app.log_kind).small().children(|g| {
+                        if rtl {
+                            g.item(LogFilterKind::All, t!("logs-filter-all"));
+                            g.item(LogFilterKind::Core, t!("logs-filter-core"));
+                            g.item(LogFilterKind::System, t!("logs-filter-system"));
+                            g.item(LogFilterKind::Connections, t!("logs-filter-connections"));
+                        } else {
+                            g.item(LogFilterKind::Connections, t!("logs-filter-connections"));
+                            g.item(LogFilterKind::System, t!("logs-filter-system"));
+                            g.item(LogFilterKind::Core, t!("logs-filter-core"));
+                            g.item(LogFilterKind::All, t!("logs-filter-all"));
+                        }
                     });
+                };
+
+                let draw_route = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                    if show_route {
+                        ui.segmented(&mut app.log_route).small().children(|g| {
+                            if rtl {
+                                g.item(LogRouteFilter::Proxy, t!("logs-route-proxy"));
+                                g.item(LogRouteFilter::Direct, t!("logs-route-direct"));
+                                g.item(LogRouteFilter::Any, t!("logs-route-any"));
+                            } else {
+                                g.item(LogRouteFilter::Any, t!("logs-route-any"));
+                                g.item(LogRouteFilter::Direct, t!("logs-route-direct"));
+                                g.item(LogRouteFilter::Proxy, t!("logs-route-proxy"));
+                            }
+                        });
+                    }
+                };
+
+                if rtl {
+                    draw_route(ui, app);
+                    draw_kind(ui, app);
+                } else {
+                    draw_kind(ui, app);
+                    draw_route(ui, app);
                 }
             });
 
@@ -82,17 +110,37 @@ pub fn render_logs_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSna
                     ui.empty(t!("logs-empty"));
                 });
         } else {
+            let h_time = t!("logs-col-time").to_string();
+            let h_route = t!("logs-col-route").to_string();
+            let h_proc = t!("logs-col-process").to_string();
+            let h_target = t!("logs-col-target").to_string();
+            let h_dur = t!("logs-col-duration").to_string();
             ui.row()
                 .w_fill()
                 .px(8)
                 .py(2)
                 .gap(10)
                 .children(|ui| {
-                    ui.text(t!("logs-col-time")).text_sm().muted().w(68);
-                    ui.text(t!("logs-col-route")).text_sm().muted().w(84);
-                    ui.text(t!("logs-col-process")).text_sm().muted().w(116);
-                    ui.text(t!("logs-col-target")).text_sm().muted().w_fill();
-                    ui.text(t!("logs-col-duration")).text_sm().muted().w(70);
+                    let draw_h = |ui: &mut Ui<'_>, txt: &str, w: Option<f32>| {
+                        let t = ui.text(txt).text_sm().muted();
+                        let t = if let Some(px) = w { t.w(px) } else { t.w_fill() };
+                        if rtl {
+                            t.text_align(rtl_right_align(txt));
+                        }
+                    };
+                    if rtl {
+                        draw_h(ui, &h_dur, Some(70.0));
+                        draw_h(ui, &h_target, None);
+                        draw_h(ui, &h_proc, Some(116.0));
+                        draw_h(ui, &h_route, Some(84.0));
+                        draw_h(ui, &h_time, Some(68.0));
+                    } else {
+                        draw_h(ui, &h_time, Some(68.0));
+                        draw_h(ui, &h_route, Some(84.0));
+                        draw_h(ui, &h_proc, Some(116.0));
+                        draw_h(ui, &h_target, None);
+                        draw_h(ui, &h_dur, Some(70.0));
+                    }
                 });
             hairline(ui);
 
@@ -140,38 +188,78 @@ pub fn render_logs_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSna
                         },
                         _ => "—".to_string(),
                     };
+                    let proc_str = if e.process.is_empty() {
+                        "—"
+                    } else {
+                        &e.process
+                    };
 
-                    ui.row()
+                    let (_, row_resp) = ui
+                        .row()
                         .w_fill()
                         .px(8)
                         .items_center()
                         .gap(10)
-                        .children(|ui| {
-                            ui.text(&time_str).text_sm().mono().muted().w(68);
-                            ui.row().w(84).children(|ui| {
-                                pill(ui, badge_text, route_color);
-                            });
-                            ui.text(if e.process.is_empty() {
-                                "—"
+                        .rounded(6)
+                        .hover(|s| s.bg(pal.surface_elevated.alpha(0.60)))
+                        .children_with_response(|ui| {
+                            let draw_time = |ui: &mut Ui<'_>| {
+                                ui.text(&time_str).text_sm().mono().muted().w(68);
+                            };
+                            let draw_route_pill = |ui: &mut Ui<'_>| {
+                                let r = ui.row().w(84).items_center();
+                                let r = if rtl { r.justify_end() } else { r };
+                                r.children(|ui| {
+                                    pill(ui, badge_text.clone(), route_color);
+                                });
+                            };
+                            let draw_proc = |ui: &mut Ui<'_>| {
+                                let t = ui.text(proc_str).text_sm().mono().truncate().w(116);
+                                if !e.process.is_empty() {
+                                    t.tooltip(&e.process);
+                                }
+                            };
+                            let draw_target = |ui: &mut Ui<'_>| {
+                                ui.text(&target_or_msg)
+                                    .text_sm()
+                                    .mono()
+                                    .truncate()
+                                    .w_fill()
+                                    .tooltip(&target_or_msg);
+                            };
+                            let draw_dur = |ui: &mut Ui<'_>| {
+                                ui.text(&dur)
+                                    .text_sm()
+                                    .muted()
+                                    .tabular_nums(true)
+                                    .w(70);
+                            };
+                            if rtl {
+                                draw_dur(ui);
+                                draw_target(ui);
+                                draw_proc(ui);
+                                draw_route_pill(ui);
+                                draw_time(ui);
                             } else {
-                                &e.process
-                            })
-                            .text_sm()
-                            .mono()
-                            .truncate()
-                            .w(116);
-                            ui.text(&target_or_msg)
-                                .text_sm()
-                                .mono()
-                                .truncate()
-                                .w_fill();
-                            ui.text(&dur)
-                                .text_sm()
-                                .muted()
-                                .tabular_nums(true)
-                                .w(70);
+                                draw_time(ui);
+                                draw_route_pill(ui);
+                                draw_proc(ui);
+                                draw_target(ui);
+                                draw_dur(ui);
+                            }
                         });
+                    if row_resp.hovered() && !target_or_msg.is_empty() {
+                        ui.set_cursor(CursorIcon::Pointer);
+                    }
+                    if row_resp.clicked() && !target_or_msg.is_empty() {
+                        copy_payload = Some(target_or_msg);
+                    }
                 });
         }
     });
+
+    if let Some(text) = copy_payload {
+        ui.copy_text(&text);
+        ui.toast(t!("action-copied"));
+    }
 }

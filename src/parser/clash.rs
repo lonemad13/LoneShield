@@ -60,23 +60,37 @@ fn u16_field(v: &Value, key: &str) -> Option<u16> {
     }
 }
 
-/// Parses Clash Hysteria2 bandwidth fields accepting `100`, `"100"`, `"100 Mbps"`, `"1 Gbps"`.
+/// Parses Clash Hysteria2 bandwidth fields accepting `100`, `"100"`, `"100 Mbps"`, `"10 MBps"`, `"1 Gbps"`.
 fn parse_mbps_field(v: &Value, key: &str) -> Option<u32> {
     match v.get(key)? {
         Value::Number(n) => n.as_u64().and_then(|x| u32::try_from(x).ok()).filter(|&x| x > 0),
         Value::String(st) => {
-            let lower = st.trim().to_ascii_lowercase();
-            let digits: String = lower
+            let trimmed = st.trim();
+            let digits: String = trimmed
                 .chars()
                 .take_while(|c| c.is_ascii_digit() || *c == '.')
                 .collect();
             let num: f64 = digits.parse().ok()?;
-            let mult = if lower.contains("gbps") || lower.ends_with('g') {
-                1000.0
-            } else if lower.contains("kbps") || lower.ends_with('k') {
-                0.001
-            } else {
-                1.0
+            let unit = trimmed[digits.len()..].trim();
+            let mult = match unit {
+                "GBps" | "GB/s" => 8000.0,
+                "Gbps" | "gbps" | "Gb/s" | "G" | "g" => 1000.0,
+                "MBps" | "MB/s" => 8.0,
+                "Mbps" | "mbps" | "Mb/s" | "M" | "m" | "" => 1.0,
+                "KBps" | "KB/s" => 0.008,
+                "Kbps" | "kbps" | "Kb/s" | "K" | "k" => 0.001,
+                "Bps" | "B/s" => 0.000_008,
+                "bps" | "b/s" => 0.000_001,
+                other => {
+                    let lo = other.to_ascii_lowercase();
+                    if lo.contains("gbps") || lo.ends_with('g') {
+                        1000.0
+                    } else if lo.contains("kbps") || lo.ends_with('k') {
+                        0.001
+                    } else {
+                        1.0
+                    }
+                }
             };
             let mbps = (num * mult).round() as u32;
             (mbps > 0).then_some(mbps)
@@ -188,7 +202,11 @@ fn parse_clash_tls(v: &Value, default_tls: bool) -> TlsConfig {
     TlsConfig {
         enabled: true,
         server_name,
-        insecure: b(v, "skip-cert-verify"),
+        insecure: if reality.is_some() {
+            false
+        } else {
+            b(v, "skip-cert-verify")
+        },
         alpn: if reality.is_some() {
             Vec::new()
         } else {
@@ -204,7 +222,9 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
     let kind = s(v, "type")
         .ok_or_else(|| "missing type".to_string())?
         .to_ascii_lowercase();
-    let server = s(v, "server").ok_or_else(|| "missing server".to_string())?;
+    let server = s(v, "server")
+        .map(|h| h.trim_matches(['[', ']']).to_string())
+        .ok_or_else(|| "missing server".to_string())?;
     let port = u16_field(v, "port").ok_or_else(|| "missing port".to_string())?;
     let name = s(v, "name").unwrap_or_else(|| format!("{kind} {server}:{port}"));
 
@@ -259,16 +279,22 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
             TransportConfig::Tcp,
             parse_clash_tls(v, true),
         ),
-        "tuic" => (
-            ProtocolConfig::Tuic {
-                uuid: s(v, "uuid").ok_or_else(|| "missing uuid".to_string())?,
-                password: s(v, "password").unwrap_or_default(),
-                congestion_control: s(v, "congestion-controller"),
-                udp_relay_mode: s(v, "udp-relay-mode"),
-            },
-            TransportConfig::Tcp,
-            parse_clash_tls(v, true),
-        ),
+        "tuic" => {
+            let mut tls = parse_clash_tls(v, true);
+            if tls.alpn.is_empty() {
+                tls.alpn = vec!["h3".to_string()];
+            }
+            (
+                ProtocolConfig::Tuic {
+                    uuid: s(v, "uuid").ok_or_else(|| "missing uuid".to_string())?,
+                    password: s(v, "password").unwrap_or_default(),
+                    congestion_control: s(v, "congestion-controller"),
+                    udp_relay_mode: s(v, "udp-relay-mode"),
+                },
+                TransportConfig::Tcp,
+                tls,
+            )
+        }
         "wireguard" => {
             let mut addrs = Vec::new();
             if let Some(ip4) = s(v, "ip") {
@@ -281,10 +307,7 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
                 addrs.push("172.16.0.2/32".into());
             }
             let reserved = match v.get("reserved") {
-                Some(r) => {
-                    let seq = r
-                        .as_sequence()
-                        .ok_or_else(|| "WireGuard reserved must be a 3-byte array".to_string())?;
+                Some(Value::Sequence(seq)) => {
                     if seq.len() != 3 {
                         return Err("WireGuard reserved must contain exactly 3 bytes".into());
                     }
@@ -293,10 +316,23 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
                         let byte = item
                             .as_u64()
                             .and_then(|n| u8::try_from(n).ok())
-                            .ok_or_else(|| "WireGuard reserved byte out of range (0..=255)".to_string())?;
+                            .ok_or_else(|| {
+                                "WireGuard reserved byte out of range (0..=255)".to_string()
+                            })?;
                         out.push(byte);
                     }
                     Some(out)
+                }
+                Some(Value::String(st)) => {
+                    let bytes = crate::parser::uri::decode_base64_flex(st.trim())
+                        .ok_or_else(|| "Invalid Base64 WireGuard reserved string".to_string())?;
+                    if bytes.len() != 3 {
+                        return Err("WireGuard reserved Base64 must decode to 3 bytes".into());
+                    }
+                    Some(bytes)
+                }
+                Some(_) => {
+                    return Err("WireGuard reserved must be a 3-byte array or Base64 string".into());
                 }
                 None => None,
             };

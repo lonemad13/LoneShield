@@ -16,7 +16,7 @@ use crate::ui::components::{
 use crate::ui::flags::{
     clean_server_label, country_flag_canvas, extract_country_and_clean_name,
 };
-use crate::ui::locale::{format_bytes, format_speed, is_rtl};
+use crate::ui::locale::{format_bytes, format_speed, is_rtl, rtl_right_align};
 use crate::ui::world_map::world_tunnel_map;
 use crate::ui::{theme, HomeTab, LoneShieldApp, Page, ToolTab};
 use cpui::{t, Align, Color, IconName, Key, TableColumn, Ui};
@@ -42,7 +42,7 @@ pub fn render_home(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot)
             .children(|ui| {
                 let draw_stage = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                     ui.column()
-                        .w(332)
+                        .w(320)
                         .h_fill()
                         .items_stretch()
                         .children(|ui| {
@@ -334,119 +334,142 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
             world_tunnel_map(ui, map_target_cc.as_deref(), tun.state, phase, 84.0);
 
             // 2. Center Hero Stage (Orb + Primary Button + Active Server Headline)
-            ui.column()
-                .fill()
-                .gap(9)
-                .items_center()
-                .justify_center()
-                .children(|ui| {
-                    let orb_resp = power_shield_orb(
-                        ui,
-                        tun.state,
-                        can_interact,
-                        &primary_action_label,
-                        phase,
-                    );
-                    let orb_activated = orb_resp.clicked()
-                        || ui.key_pressed_on(&orb_resp, Key::Space)
-                        || ui.key_pressed_on(&orb_resp, Key::Enter);
-                    if orb_activated && can_interact {
-                        trigger_toggle = true;
-                    }
+            let needs_stage_scroll = matches!(
+                tun.state,
+                ConnectionState::Starting | ConnectionState::Error
+            ) || tun.error.is_some();
+            let draw_hero_inner = |ui: &mut Ui<'_>, trigger_toggle: &mut bool| {
+                let orb_resp = power_shield_orb(
+                    ui,
+                    tun.state,
+                    can_interact,
+                    &primary_action_label,
+                    phase,
+                );
+                let orb_activated = orb_resp.clicked()
+                    || ui.key_pressed_on(&orb_resp, Key::Space)
+                    || ui.key_pressed_on(&orb_resp, Key::Enter);
+                if orb_activated && can_interact {
+                    *trigger_toggle = true;
+                }
 
-                    ui.column().w_fill().gap(3).items_center().children(|ui| {
-                        ui.row().items_center().gap(7).children(|ui| {
+                ui.column().w_fill().gap(3).items_center().children(|ui| {
+                    ui.row().items_center().gap(7).children(|ui| {
+                        if rtl {
+                            ui.heading(&headline).text_size(17).font_bold().truncate();
+                            if let Some(cc) = &flag_code {
+                                country_flag_canvas(ui, cc);
+                            }
+                        } else {
                             if let Some(cc) = &flag_code {
                                 country_flag_canvas(ui, cc);
                             }
                             ui.heading(&headline).text_size(17).font_bold().truncate();
-                        });
-                        let sub = if connected {
-                            if tun.auto_select_active {
-                                t!("dash-auto-servers", count = tun.urltest_count).to_string()
-                            } else {
-                                tun.server_address.clone()
-                            }
-                        } else if let Some(n) = active_server {
-                            format!("{} · {}", n.protocol.protocol_label(), n.address_display())
-                        } else {
-                            t!("dash-orb-hint").to_string()
-                        };
-                        ui.text(&sub)
-                            .text_sm()
-                            .mono()
-                            .muted()
-                            .text_align(Align::Center)
-                            .truncate();
+                        }
                     });
-
-                    // Primary Connect / Disconnect action button
-                    let act_icon = if connected {
-                        IconName::Power
-                    } else if matches!(
-                        tun.state,
-                        ConnectionState::Starting | ConnectionState::Reconnecting
-                    ) {
-                        IconName::Close
-                    } else if tun.state == ConnectionState::Error {
-                        IconName::Refresh
+                    let sub = if connected {
+                        if tun.auto_select_active {
+                            t!("dash-auto-servers", count = tun.urltest_count).to_string()
+                        } else {
+                            tun.server_address.clone()
+                        }
+                    } else if let Some(n) = active_server {
+                        format!("{} · {}", n.protocol.protocol_label(), n.address_display())
                     } else {
-                        IconName::ShieldCheck
+                        t!("dash-orb-hint").to_string()
                     };
-                    let btn = ui
-                        .button(&primary_action_label)
-                        .icon(act_icon)
-                        .disabled(!can_interact)
-                        .loading(
-                            tun.state == ConnectionState::Stopping
-                                || (app.is_tunnel_busy()
-                                    && matches!(
-                                        tun.state,
-                                        ConnectionState::Starting | ConnectionState::Reconnecting
-                                    )),
-                        );
-                    let btn_resp = if connected {
-                        btn.danger()
-                    } else if matches!(
-                        tun.state,
-                        ConnectionState::Starting | ConnectionState::Reconnecting
-                    ) {
-                        btn.outline()
-                    } else {
-                        btn.primary()
-                    };
-                    if btn_resp.clicked() && can_interact {
-                        trigger_toggle = true;
-                    }
-
-                    // 4-step startup progress / error banner
-                    if matches!(tun.state, ConnectionState::Starting | ConnectionState::Error)
-                        && (tun.start_step > 0 || tun.failed_step.is_some())
-                    {
-                        let cur = tun
-                            .failed_step
-                            .unwrap_or(tun.start_step)
-                            .saturating_sub(1) as usize;
-                        let failed = tun.failed_step.map(|step| step.saturating_sub(1) as usize);
-                        ui.steps(cur).vertical().children(|st| {
-                            let labels = [
-                                t!("step-prepare").to_string(),
-                                t!("step-start-core").to_string(),
-                                t!("step-wait-api").to_string(),
-                                t!("step-ready").to_string(),
-                            ];
-                            for (idx, lbl) in labels.iter().enumerate() {
-                                let item = st.item(lbl);
-                                if failed == Some(idx) {
-                                    item.failed(true);
-                                }
-                            }
-                        });
-                    }
-                    if let Some(err) = &tun.error {
-                        ui.alert(err).danger();
-                    }
+                    ui.text(&sub)
+                        .text_sm()
+                        .mono()
+                        .muted()
+                        .text_align(Align::Center)
+                        .truncate();
                 });
+
+                // Primary Connect / Disconnect action button
+                let act_icon = if connected {
+                    IconName::Power
+                } else if matches!(
+                    tun.state,
+                    ConnectionState::Starting | ConnectionState::Reconnecting
+                ) {
+                    IconName::Close
+                } else if tun.state == ConnectionState::Error {
+                    IconName::Refresh
+                } else {
+                    IconName::ShieldCheck
+                };
+                let btn = ui
+                    .button(&primary_action_label)
+                    .icon(act_icon)
+                    .disabled(!can_interact)
+                    .loading(
+                        tun.state == ConnectionState::Stopping
+                            || (app.is_tunnel_busy()
+                                && matches!(
+                                    tun.state,
+                                    ConnectionState::Starting | ConnectionState::Reconnecting
+                                )),
+                    );
+                let btn_resp = if connected {
+                    btn.danger()
+                } else if matches!(
+                    tun.state,
+                    ConnectionState::Starting | ConnectionState::Reconnecting
+                ) {
+                    btn.outline()
+                } else {
+                    btn.primary()
+                };
+                if btn_resp.clicked() && can_interact {
+                    *trigger_toggle = true;
+                }
+
+                // 4-step startup progress / error banner
+                if matches!(tun.state, ConnectionState::Starting | ConnectionState::Error)
+                    && (tun.start_step > 0 || tun.failed_step.is_some())
+                {
+                    let cur = tun
+                        .failed_step
+                        .unwrap_or(tun.start_step)
+                        .saturating_sub(1) as usize;
+                    let failed = tun.failed_step.map(|step| step.saturating_sub(1) as usize);
+                    ui.steps(cur).vertical().children(|st| {
+                        let labels = [
+                            t!("step-prepare").to_string(),
+                            t!("step-start-core").to_string(),
+                            t!("step-wait-api").to_string(),
+                            t!("step-ready").to_string(),
+                        ];
+                        for (idx, lbl) in labels.iter().enumerate() {
+                            let item = st.item(lbl);
+                            if failed == Some(idx) {
+                                item.failed(true);
+                            }
+                        }
+                    });
+                }
+                if let Some(err) = &tun.error {
+                    ui.alert(err).danger();
+                }
+            };
+
+            if needs_stage_scroll {
+                ui.scroll().fill().children(|ui| {
+                    ui.column()
+                        .w_fill()
+                        .gap(8)
+                        .items_center()
+                        .children(|ui| draw_hero_inner(ui, &mut trigger_toggle));
+                });
+            } else {
+                ui.column()
+                    .fill()
+                    .gap(9)
+                    .items_center()
+                    .justify_center()
+                    .children(|ui| draw_hero_inner(ui, &mut trigger_toggle));
+            }
 
             // 3. Server Quick-Selector + Add Connection button
             if snap.persisted.servers.is_empty() {
@@ -481,27 +504,38 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                         .unwrap_or_else(|| snap.persisted.servers[0].id.clone())
                 };
                 ui.row().w_fill().items_center().gap(6).children(|ui| {
-                    if ui
-                        .select(&mut selected, &options)
-                        .disabled(transitioning)
-                        .w_fill()
-                        .changed()
-                    {
-                        if selected == AUTO_KEY {
-                            app.trigger_set_auto_select(true);
-                        } else {
-                            app.trigger_switch_server(selected);
+                    let mut draw_select = |ui: &mut Ui<'_>| {
+                        if ui
+                            .select(&mut selected, &options)
+                            .disabled(transitioning)
+                            .w_fill()
+                            .changed()
+                        {
+                            if selected == AUTO_KEY {
+                                app.trigger_set_auto_select(true);
+                            } else {
+                                app.trigger_switch_server(selected.clone());
+                            }
                         }
-                    }
-                    if ui
-                        .button(t!("nav-add-connection"))
-                        .icon(IconName::Plus)
-                        .icon_only()
-                        .outline()
-                        .tooltip(t!("nav-add-connection"))
-                        .clicked()
-                    {
-                        open_add = true;
+                    };
+                    let mut draw_plus = |ui: &mut Ui<'_>| {
+                        if ui
+                            .button(t!("nav-add-connection"))
+                            .icon(IconName::Plus)
+                            .icon_only()
+                            .outline()
+                            .tooltip(t!("nav-add-connection"))
+                            .clicked()
+                        {
+                            open_add = true;
+                        }
+                    };
+                    if rtl {
+                        draw_plus(ui);
+                        draw_select(ui);
+                    } else {
+                        draw_select(ui);
+                        draw_plus(ui);
                     }
                 });
             }
@@ -511,9 +545,15 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
             let mut mode_changed = false;
             ui.row().w_fill().disabled(running).children(|ui| {
                 mode_changed = ui.segmented(&mut mode).small().w_fill().children(|g| {
-                    g.item(TunnelMode::Vpn, t!("mode-vpn"));
-                    g.item(TunnelMode::Gaming, t!("mode-gaming"));
-                    g.item(TunnelMode::Proxy, t!("mode-proxy"));
+                    if rtl {
+                        g.item(TunnelMode::Proxy, t!("mode-proxy"));
+                        g.item(TunnelMode::Gaming, t!("mode-gaming"));
+                        g.item(TunnelMode::Vpn, t!("mode-vpn"));
+                    } else {
+                        g.item(TunnelMode::Vpn, t!("mode-vpn"));
+                        g.item(TunnelMode::Gaming, t!("mode-gaming"));
+                        g.item(TunnelMode::Proxy, t!("mode-proxy"));
+                    }
                 });
             });
             if mode_changed {
@@ -529,22 +569,33 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                         .justify_between()
                         .gap(6)
                         .children(|ui| {
-                            ui.text(format!("SOCKS5 / HTTP · {endpoint}"))
-                                .text_sm()
-                                .mono()
-                                .muted()
-                                .truncate();
-                            if ui
-                                .button(t!("action-copy"))
-                                .icon(IconName::Copy)
-                                .icon_only()
-                                .ghost()
-                                .small()
-                                .tooltip(t!("action-copy"))
-                                .clicked()
-                            {
-                                ui.copy_text(&endpoint);
-                                ui.toast(t!("action-copied"));
+                            let draw_ep = |ui: &mut Ui<'_>| {
+                                ui.text(format!("SOCKS5 / HTTP · {endpoint}"))
+                                    .text_sm()
+                                    .mono()
+                                    .muted()
+                                    .truncate();
+                            };
+                            let draw_copy = |ui: &mut Ui<'_>| {
+                                if ui
+                                    .button(t!("action-copy"))
+                                    .icon(IconName::Copy)
+                                    .icon_only()
+                                    .ghost()
+                                    .small()
+                                    .tooltip(t!("action-copy"))
+                                    .clicked()
+                                {
+                                    ui.copy_text(&endpoint);
+                                    ui.toast(t!("action-copied"));
+                                }
+                            };
+                            if rtl {
+                                draw_copy(ui);
+                                draw_ep(ui);
+                            } else {
+                                draw_ep(ui);
+                                draw_copy(ui);
                             }
                         });
                 });
@@ -801,9 +852,9 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
 
     ui.row()
         .w_fill()
-        .px(12)
+        .px(10)
         .py(11)
-        .gap(6)
+        .gap(5)
         .bg(pal.surface)
         .border(1, pal.border)
         .rounded_lg()
@@ -829,7 +880,7 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
                 );
             };
             let draw_ping = |ui: &mut Ui<'_>| {
-                ui.column().w(76).children(|ui| {
+                ui.column().w(70).children(|ui| {
                     kpi_cell(
                         ui,
                         IconName::Zap,
@@ -842,7 +893,7 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
                 });
             };
             let mut draw_ip = |ui: &mut Ui<'_>| {
-                let col = ui.column().w(176).px(3).py(2).gap(4);
+                let col = ui.column().w(166).px(3).py(2).gap(4);
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
                     ui.row()
@@ -1212,71 +1263,85 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                                 } else {
                                                     parts.join(" · ")
                                                 };
-                                                ui.text(&summary)
-                                                    .text_sm()
-                                                    .muted()
-                                                    .tabular_nums(true);
-
-                                                // Sites quick toggle when hosts exist
-                                                if !item.hosts.is_empty()
-                                                    && ui
-                                                        .button(t!(
-                                                            "dash-apps-sites",
-                                                            count = item.hosts.len()
-                                                        ))
+                                                let draw_summary = |ui: &mut Ui<'_>| {
+                                                    ui.text(&summary)
+                                                        .text_sm()
+                                                        .muted()
+                                                        .tabular_nums(true);
+                                                };
+                                                let mut draw_sites = |ui: &mut Ui<'_>| {
+                                                    if !item.hosts.is_empty()
+                                                        && ui
+                                                            .button(t!(
+                                                                "dash-apps-sites",
+                                                                count = item.hosts.len()
+                                                            ))
+                                                            .ghost()
+                                                            .small()
+                                                            .clicked()
+                                                    {
+                                                        toggle_expand = Some(item.process.clone());
+                                                    }
+                                                };
+                                                let mut draw_more = |ui: &mut Ui<'_>| {
+                                                    let more = ui
+                                                        .button(t!("dash-more-actions"))
+                                                        .icon(IconName::More)
+                                                        .icon_only()
                                                         .ghost()
                                                         .small()
-                                                        .clicked()
-                                                {
-                                                    toggle_expand = Some(item.process.clone());
-                                                }
-
-                                                // Clean single overflow menu for routing overrides
-                                                let more = ui
-                                                    .button(t!("dash-more-actions"))
-                                                    .icon(IconName::More)
-                                                    .icon_only()
-                                                    .ghost()
-                                                    .small()
-                                                    .tooltip(t!("dash-more-actions"))
-                                                    .response();
-                                                ui.dropdown_menu(&more)
-                                                    .align(if rtl {
-                                                        Align::Start
-                                                    } else {
-                                                        Align::End
-                                                    })
-                                                    .children(|ui| {
-                                                        if ui
-                                                            .menu_item(t!("dash-always-direct"))
-                                                            .icon(IconName::ArrowRight)
-                                                            .clicked()
-                                                        {
-                                                            pending_app_rule = Some((
-                                                                item.process.clone(),
-                                                                Some(RuleAction::Direct),
-                                                            ));
-                                                        }
-                                                        if ui
-                                                            .menu_item(t!("dash-always-proxy"))
-                                                            .icon(IconName::Shield)
-                                                            .clicked()
-                                                        {
-                                                            pending_app_rule = Some((
-                                                                item.process.clone(),
-                                                                Some(RuleAction::Proxy),
-                                                            ));
-                                                        }
-                                                        if active_override.is_some()
-                                                            && ui
-                                                                .menu_item(t!("dash-reset-rule"))
-                                                                .icon(IconName::RotateCcw)
+                                                        .tooltip(t!("dash-more-actions"))
+                                                        .response();
+                                                    ui.dropdown_menu(&more)
+                                                        .align(if rtl {
+                                                            Align::Start
+                                                        } else {
+                                                            Align::End
+                                                        })
+                                                        .children(|ui| {
+                                                            if ui
+                                                                .menu_item(t!("dash-always-direct"))
+                                                                .icon(IconName::ArrowRight)
                                                                 .clicked()
-                                                        {
-                                                            pending_app_rule =
-                                                                Some((item.process.clone(), None));
-                                                        }
-                                                    });
+                                                            {
+                                                                pending_app_rule = Some((
+                                                                    item.process.clone(),
+                                                                    Some(RuleAction::Direct),
+                                                                ));
+                                                            }
+                                                            if ui
+                                                                .menu_item(t!("dash-always-proxy"))
+                                                                .icon(IconName::Shield)
+                                                                .clicked()
+                                                            {
+                                                                pending_app_rule = Some((
+                                                                    item.process.clone(),
+                                                                    Some(RuleAction::Proxy),
+                                                                ));
+                                                            }
+                                                            if active_override.is_some()
+                                                                && ui
+                                                                    .menu_item(t!("dash-reset-rule"))
+                                                                    .icon(IconName::RotateCcw)
+                                                                    .clicked()
+                                                            {
+                                                                pending_app_rule = Some((
+                                                                    item.process.clone(),
+                                                                    None,
+                                                                ));
+                                                            }
+                                                        });
+                                                };
+
+                                                if rtl {
+                                                    draw_more(ui);
+                                                    draw_sites(ui);
+                                                    draw_summary(ui);
+                                                } else {
+                                                    draw_summary(ui);
+                                                    draw_sites(ui);
+                                                    draw_more(ui);
+                                                }
                                             });
                                         };
 
@@ -1298,18 +1363,24 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                         let col_direct = t!("dash-direct-label").to_string();
                                         let col_proxy = t!("dash-proxy-label").to_string();
                                         let col_actions = t!("servers-col-actions").to_string();
-                                        let cols = [
-                                            TableColumn::new(&col_host).w_fill(),
-                                            TableColumn::new(&col_direct).w(74),
-                                            TableColumn::new(&col_proxy).w(74),
-                                            TableColumn::new(&col_actions).w(188),
-                                        ];
+                                        let cols = if rtl {
+                                            [
+                                                TableColumn::new(&col_actions).w(188),
+                                                TableColumn::new(&col_proxy).w(74),
+                                                TableColumn::new(&col_direct).w(74),
+                                                TableColumn::new(&col_host).w_fill(),
+                                            ]
+                                        } else {
+                                            [
+                                                TableColumn::new(&col_host).w_fill(),
+                                                TableColumn::new(&col_direct).w(74),
+                                                TableColumn::new(&col_proxy).w(74),
+                                                TableColumn::new(&col_actions).w(188),
+                                            ]
+                                        };
                                         ui.table(&cols, item.hosts.len()).show(|row, idx| {
                                             let h = &item.hosts[idx];
-                                            row.text(&h.host);
-                                            row.text(format_bytes(h.direct_bytes));
-                                            row.text(format_bytes(h.proxy_bytes));
-                                            row.cell(|ui| {
+                                            let mut draw_actions = |ui: &mut Ui<'_>| {
                                                 ui.row().gap(4).children(|ui| {
                                                     if ui
                                                         .button(t!("dash-direct-label"))
@@ -1348,7 +1419,18 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                                         ));
                                                     }
                                                 });
-                                            });
+                                            };
+                                            if rtl {
+                                                row.cell(|ui| draw_actions(ui));
+                                                row.text(format_bytes(h.proxy_bytes));
+                                                row.text(format_bytes(h.direct_bytes));
+                                                row.text(&h.host);
+                                            } else {
+                                                row.text(&h.host);
+                                                row.text(format_bytes(h.direct_bytes));
+                                                row.text(format_bytes(h.proxy_bytes));
+                                                row.cell(|ui| draw_actions(ui));
+                                            }
                                         });
                                     });
                                 }
@@ -1414,26 +1496,44 @@ fn render_usage_and_quota_tab(ui: &mut Ui<'_>, snap: &AppSnapshot) {
                                 col.children(|ui| {
                                     ui.text(t!("dash-routing-split")).font_semibold();
                                     ui.row().items_center().gap(6).children(|ui| {
-                                        status_dot(ui, pal.route_proxy);
-                                        ui.text(format!(
+                                        let proxy_txt = format!(
                                             "{}: {}",
                                             t!("dash-proxy-label"),
                                             format_bytes(proxy)
-                                        ))
-                                        .text_sm()
-                                        .muted()
-                                        .tabular_nums(true);
+                                        );
+                                        if rtl {
+                                            ui.text(&proxy_txt)
+                                                .text_sm()
+                                                .muted()
+                                                .tabular_nums(true);
+                                            status_dot(ui, pal.route_proxy);
+                                        } else {
+                                            status_dot(ui, pal.route_proxy);
+                                            ui.text(&proxy_txt)
+                                                .text_sm()
+                                                .muted()
+                                                .tabular_nums(true);
+                                        }
                                     });
                                     ui.row().items_center().gap(6).children(|ui| {
-                                        status_dot(ui, pal.route_direct);
-                                        ui.text(format!(
+                                        let direct_txt = format!(
                                             "{}: {}",
                                             t!("dash-direct-label"),
                                             format_bytes(direct)
-                                        ))
-                                        .text_sm()
-                                        .muted()
-                                        .tabular_nums(true);
+                                        );
+                                        if rtl {
+                                            ui.text(&direct_txt)
+                                                .text_sm()
+                                                .muted()
+                                                .tabular_nums(true);
+                                            status_dot(ui, pal.route_direct);
+                                        } else {
+                                            status_dot(ui, pal.route_direct);
+                                            ui.text(&direct_txt)
+                                                .text_sm()
+                                                .muted()
+                                                .tabular_nums(true);
+                                        }
                                     });
                                 });
                             };
@@ -1459,12 +1559,13 @@ fn render_usage_and_quota_tab(ui: &mut Ui<'_>, snap: &AppSnapshot) {
                     .justify_center()
                     .items_stretch()
                     .children(|ui| {
+                        let hist_title = t!("dash-history-title").to_string();
                         if rtl {
-                            ui.text(t!("dash-history-title"))
+                            ui.text(&hist_title)
                                 .font_semibold()
-                                .text_align(Align::End);
+                                .text_align(rtl_right_align(&hist_title));
                         } else {
-                            ui.text(t!("dash-history-title")).font_semibold();
+                            ui.text(&hist_title).font_semibold();
                         }
                         seven_day_chart(ui, &snap.persisted.traffic_history, 94.0);
                     });
@@ -1522,17 +1623,28 @@ fn render_subscription_meter_inline(ui: &mut Ui<'_>, snap: &AppSnapshot) {
             };
             let draw_right = |ui: &mut Ui<'_>| {
                 ui.row().items_center().gap(6).children(|ui| {
-                    ui.text(&usage_txt)
-                        .text_sm()
-                        .muted()
-                        .tabular_nums(true)
-                        .truncate();
-                    if sub.is_expired() {
-                        pill(ui, t!("dash-sub-expired").to_string(), pal.danger);
-                    } else if sub.is_low_data() {
-                        pill(ui, t!("dash-sub-low").to_string(), pal.warning);
+                    let draw_txt = |ui: &mut Ui<'_>| {
+                        ui.text(&usage_txt)
+                            .text_sm()
+                            .muted()
+                            .tabular_nums(true)
+                            .truncate();
+                    };
+                    let draw_badge = |ui: &mut Ui<'_>| {
+                        if sub.is_expired() {
+                            pill(ui, t!("dash-sub-expired").to_string(), pal.danger);
+                        } else if sub.is_low_data() {
+                            pill(ui, t!("dash-sub-low").to_string(), pal.warning);
+                        } else {
+                            pill(ui, t!("dash-sub-active").to_string(), pal.success);
+                        }
+                    };
+                    if rtl {
+                        draw_badge(ui);
+                        draw_txt(ui);
                     } else {
-                        pill(ui, t!("dash-sub-active").to_string(), pal.success);
+                        draw_txt(ui);
+                        draw_badge(ui);
                     }
                 });
             };
@@ -1553,6 +1665,7 @@ fn render_subscription_meter_inline(ui: &mut Ui<'_>, snap: &AppSnapshot) {
 
 fn render_add_game_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
     let pal = theme::palette();
+    let rtl = is_rtl();
     let mut add_exe: Option<String> = None;
     let running_apps = app.running_apps.clone();
     let existing = snap.persisted.settings.games.clone();
@@ -1562,21 +1675,40 @@ fn render_add_game_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
         .children(|ui| {
             ui.column().w(440).gap(12).items_stretch().children(|ui| {
                 ui.row().w_fill().gap(8).children(|ui| {
-                    ui.text_input(&mut app.new_game_input)
-                        .placeholder(t!("dash-games-placeholder"))
-                        .w_fill();
-                    if ui
-                        .button(t!("action-add"))
-                        .primary()
-                        .disabled(app.new_game_input.trim().is_empty())
-                        .clicked()
-                    {
-                        add_exe = Some(app.new_game_input.clone());
+                    let mut draw_btn = |ui: &mut Ui<'_>, app: &LoneShieldApp| {
+                        if ui
+                            .button(t!("action-add"))
+                            .primary()
+                            .disabled(app.new_game_input.trim().is_empty())
+                            .clicked()
+                        {
+                            add_exe = Some(app.new_game_input.clone());
+                        }
+                    };
+                    let draw_in = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                        ui.text_input(&mut app.new_game_input)
+                            .placeholder(t!("dash-games-placeholder"))
+                            .w_fill();
+                    };
+                    if rtl {
+                        draw_btn(ui, app);
+                        draw_in(ui, app);
+                    } else {
+                        draw_in(ui, app);
+                        draw_btn(ui, app);
                     }
                 });
 
                 if !running_apps.is_empty() {
-                    ui.text(t!("dash-games-running")).text_sm().muted();
+                    let run_hdr = t!("dash-games-running").to_string();
+                    if rtl {
+                        ui.text(&run_hdr)
+                            .text_sm()
+                            .muted()
+                            .text_align(rtl_right_align(&run_hdr));
+                    } else {
+                        ui.text(&run_hdr).text_sm().muted();
+                    }
                     ui.scroll().w_fill().h(180).children(|ui| {
                         ui.column().w_fill().gap(4).children(|ui| {
                             for ra in &running_apps {
@@ -1589,18 +1721,38 @@ fn render_add_game_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                     .bg(pal.surface_elevated)
                                     .rounded_sm()
                                     .children(|ui| {
-                                        ui.column().w_fill().gap(1).children(|ui| {
-                                            ui.text(&ra.title).text_sm().font_medium().truncate();
-                                            ui.text(&ra.exe).text_sm().mono().muted().truncate();
-                                        });
-                                        if ui
-                                            .button(t!("action-add"))
-                                            .outline()
-                                            .small()
-                                            .disabled(already)
-                                            .clicked()
-                                        {
-                                            add_exe = Some(ra.exe.clone());
+                                        let draw_info = |ui: &mut Ui<'_>| {
+                                            let c = ui.column().w_fill().gap(1);
+                                            let c = if rtl { c.items_end() } else { c.items_start() };
+                                            c.children(|ui| {
+                                                ui.text(&ra.title)
+                                                    .text_sm()
+                                                    .font_medium()
+                                                    .truncate();
+                                                ui.text(&ra.exe)
+                                                    .text_sm()
+                                                    .mono()
+                                                    .muted()
+                                                    .truncate();
+                                            });
+                                        };
+                                        let mut draw_add = |ui: &mut Ui<'_>| {
+                                            if ui
+                                                .button(t!("action-add"))
+                                                .outline()
+                                                .small()
+                                                .disabled(already)
+                                                .clicked()
+                                            {
+                                                add_exe = Some(ra.exe.clone());
+                                            }
+                                        };
+                                        if rtl {
+                                            draw_add(ui);
+                                            draw_info(ui);
+                                        } else {
+                                            draw_info(ui);
+                                            draw_add(ui);
                                         }
                                     });
                             }

@@ -206,8 +206,9 @@ fn parse_outbound(
                 .ok_or_else(|| "VLESS JSON missing settings.vnext".to_string())?;
             let multi = vnext.len() > 1;
             for (i, entry) in vnext.iter().enumerate() {
-                let server =
-                    val_str(entry, "address").ok_or_else(|| "VLESS JSON missing address".to_string())?;
+                let server = val_str(entry, "address")
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
+                    .ok_or_else(|| "VLESS JSON missing address".to_string())?;
                 let port =
                     val_port(entry, "port").ok_or_else(|| "VLESS JSON missing port".to_string())?;
                 let user = entry
@@ -254,8 +255,9 @@ fn parse_outbound(
                 .ok_or_else(|| "VMess JSON missing settings.vnext".to_string())?;
             let multi = vnext.len() > 1;
             for (i, entry) in vnext.iter().enumerate() {
-                let server =
-                    val_str(entry, "address").ok_or_else(|| "VMess JSON missing address".to_string())?;
+                let server = val_str(entry, "address")
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
+                    .ok_or_else(|| "VMess JSON missing address".to_string())?;
                 let port =
                     val_port(entry, "port").ok_or_else(|| "VMess JSON missing port".to_string())?;
                 let user = entry
@@ -303,6 +305,7 @@ fn parse_outbound(
             let multi = servers.len() > 1;
             for (i, entry) in servers.iter().enumerate() {
                 let server = val_str(entry, "address")
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
                     .ok_or_else(|| "Trojan JSON missing address".to_string())?;
                 let port =
                     val_port(entry, "port").ok_or_else(|| "Trojan JSON missing port".to_string())?;
@@ -337,8 +340,9 @@ fn parse_outbound(
                 .ok_or_else(|| "SS JSON missing settings.servers".to_string())?;
             let multi = servers.len() > 1;
             for (i, entry) in servers.iter().enumerate() {
-                let server =
-                    val_str(entry, "address").ok_or_else(|| "SS JSON missing address".to_string())?;
+                let server = val_str(entry, "address")
+                    .map(|h| h.trim_matches(['[', ']']).to_string())
+                    .ok_or_else(|| "SS JSON missing address".to_string())?;
                 let port =
                     val_port(entry, "port").ok_or_else(|| "SS JSON missing port".to_string())?;
                 let method =

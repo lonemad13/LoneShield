@@ -5,10 +5,10 @@
 
 use crate::core::ConnectionState;
 use crate::state::{DayTraffic, RuleAction};
-use crate::ui::locale::{format_bytes, is_rtl};
+use crate::ui::locale::{format_bytes, is_rtl, rtl_right_align};
 use crate::ui::theme;
 use cpui::{
-    accesskit, t, Align, Color, ColorStop, CursorIcon, FillRule, Font, GradientShape, IconName,
+    accesskit, t, Color, ColorStop, CursorIcon, FillRule, Font, GradientShape, IconName,
     Key, LineCap, Path, Rect, Response, Sizing, StrokeStyle, Ui,
 };
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -50,7 +50,7 @@ pub fn page_banner(
                     if !subtitle.is_empty() {
                         let txt = ui.text(&subtitle).text_sm().muted();
                         if rtl {
-                            txt.text_align(Align::End);
+                            txt.text_align(rtl_right_align(&subtitle));
                         }
                     }
                 });
@@ -250,7 +250,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
         .row()
         .w_fill()
         .p(4)
-        .gap(4)
+        .gap(8)
         .bg(p.surface)
         .border(1, p.border)
         .rounded(12)
@@ -260,15 +260,24 @@ pub fn tab_bar<T: Copy + PartialEq>(
     row.children(|ui| {
         let mut draw_one = |ui: &mut Ui<'_>, tab: T, icon: IconName, label: &str, badge: Option<&(String, Color)>| {
             let active = *current == tab;
-            let btn = ui.button(label).small();
-            let btn = if rtl { btn.icon_end(icon) } else { btn.icon(icon) };
-            let resp = if active { btn.primary() } else { btn.ghost() };
-            if resp.clicked() {
-                clicked_tab = Some(tab);
-            }
-            if let Some((btxt, bcol)) = badge {
-                pill(ui, btxt.clone(), *bcol);
-            }
+            ui.row().items_center().gap(4).children(|ui| {
+                if rtl {
+                    if let Some((btxt, bcol)) = badge {
+                        pill(ui, btxt.clone(), *bcol);
+                    }
+                }
+                let btn = ui.button(label).small();
+                let btn = if rtl { btn.icon_end(icon) } else { btn.icon(icon) };
+                let resp = if active { btn.primary() } else { btn.ghost() };
+                if resp.clicked() {
+                    clicked_tab = Some(tab);
+                }
+                if !rtl {
+                    if let Some((btxt, bcol)) = badge {
+                        pill(ui, btxt.clone(), *bcol);
+                    }
+                }
+            });
         };
 
         if rtl {
@@ -301,7 +310,7 @@ pub fn rtl_field(
                 .text_sm()
                 .muted()
                 .font_medium()
-                .text_align(Align::End);
+                .text_align(rtl_right_align(&label));
         } else {
             ui.text(&label).text_sm().muted().font_medium();
         }
@@ -350,7 +359,7 @@ pub fn reconnect_banner(
                             .text_sm()
                             .font_medium()
                             .w_fill()
-                            .text_align(Align::End);
+                            .text_align(rtl_right_align(&msg));
                         ui.icon(IconName::Warning).text_color(p.warning);
                     } else {
                         ui.icon(IconName::Warning).text_color(p.warning);
@@ -408,7 +417,7 @@ pub fn card_header(
                     if let Some(sub) = &subtitle {
                         let txt = ui.text(sub).text_sm().muted();
                         if rtl {
-                            txt.text_align(Align::End);
+                            txt.text_align(rtl_right_align(sub));
                         }
                     }
                 });
@@ -443,13 +452,18 @@ pub fn setting_row(
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
                     if rtl {
-                        ui.text(&label).font_medium().text_align(Align::End);
+                        ui.text(&label)
+                            .font_medium()
+                            .text_align(rtl_right_align(&label));
                     } else {
                         ui.text(&label).font_medium();
                     }
                     if let Some(d) = &description {
                         if rtl {
-                            ui.text(d).text_sm().muted().text_align(Align::End);
+                            ui.text(d)
+                                .text_sm()
+                                .muted()
+                                .text_align(rtl_right_align(d));
                         } else {
                             ui.text(d).text_sm().muted();
                         }
@@ -579,29 +593,23 @@ pub fn pill_with_tooltip(
 
 fn pill_inner(ui: &mut Ui<'_>, text: String, color: Color, tooltip: Option<String>) {
     let dark = theme::is_dark();
-    let row = ui
-        .row()
+    ui.row()
         .px(8)
         .py(2)
         .bg(color.alpha(if dark { 0.14 } else { 0.10 }))
         .rounded(999)
-        .items_center();
-    let row = if is_rtl() {
-        row.self_end()
-    } else {
-        row.self_start()
-    };
-    row.children(|ui| {
-        if let Some(tip) = tooltip {
-            ui.text(&text)
-                .text_sm()
-                .font_medium()
-                .text_color(color)
-                .tooltip(tip);
-        } else {
-            ui.text(&text).text_sm().font_medium().text_color(color);
-        }
-    });
+        .items_center()
+        .children(|ui| {
+            if let Some(tip) = tooltip {
+                ui.text(&text)
+                    .text_sm()
+                    .font_medium()
+                    .text_color(color)
+                    .tooltip(tip);
+            } else {
+                ui.text(&text).text_sm().font_medium().text_color(color);
+            }
+        });
 }
 
 /// Interactive centerpiece **Power Shield Orb** (124×124 silky ambient breathing aura + radar
@@ -796,15 +804,21 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64], height:
             p.text(font, (pad_x, 2.0), &peak_lbl, pal.text_faint.alpha(0.75));
         }
 
-        let n = down_vec.len().max(2);
-        let step_x = (w - pad_x * 2.0) / (n - 1) as f32;
-
         let build_smooth_points = |series: &[u64]| -> Vec<(f32, f32)> {
+            if series.is_empty() {
+                return Vec::new();
+            }
+            let denom = series.len().saturating_sub(1).max(1) as f32;
+            let step_x = (w - pad_x * 2.0) / denom;
             series
                 .iter()
                 .enumerate()
                 .map(|(i, &v)| {
-                    let x = pad_x + i as f32 * step_x;
+                    let x = if series.len() == 1 {
+                        w - pad_x
+                    } else {
+                        pad_x + i as f32 * step_x
+                    };
                     let frac = (v as f32 / max_val as f32).clamp(0.0, 1.0);
                     let y = pad_top + usable_h * (1.0 - frac);
                     (x, y)
@@ -821,35 +835,37 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64], height:
             }
         };
 
-        if down_vec.len() >= 2 {
+        if !down_vec.is_empty() {
             let pts = build_smooth_points(&down_vec);
-            let mut area = Path::default();
-            let mut stroke = Path::default();
-            area.move_to(pts[0].0, h - pad_bot);
-            area.line_to(pts[0].0, pts[0].1);
-            stroke.move_to(pts[0].0, pts[0].1);
-            trace_smooth(&mut area, &pts);
-            trace_smooth(&mut stroke, &pts);
-            if let Some(last) = pts.last() {
-                area.line_to(last.0, h - pad_bot);
-            }
-            area.close();
+            if pts.len() >= 2 {
+                let mut area = Path::default();
+                let mut stroke = Path::default();
+                area.move_to(pts[0].0, h - pad_bot);
+                area.line_to(pts[0].0, pts[0].1);
+                stroke.move_to(pts[0].0, pts[0].1);
+                trace_smooth(&mut area, &pts);
+                trace_smooth(&mut stroke, &pts);
+                if let Some(last) = pts.last() {
+                    area.line_to(last.0, h - pad_bot);
+                }
+                area.close();
 
-            p.fill_path_gradient(
-                &area,
-                FillRule::NonZero,
-                GradientShape::Linear(180.0),
-                &[
-                    ColorStop::new(pal.route_proxy.alpha(0.30), 0.0),
-                    ColorStop::new(pal.route_proxy.alpha(0.0), 1.0),
-                ],
-                Rect::new(0.0, pad_top, w, usable_h),
-            );
-            p.stroke_path(
-                &stroke,
-                StrokeStyle::new(2.3).cap(LineCap::Round),
-                pal.route_proxy,
-            );
+                p.fill_path_gradient(
+                    &area,
+                    FillRule::NonZero,
+                    GradientShape::Linear(180.0),
+                    &[
+                        ColorStop::new(pal.route_proxy.alpha(0.30), 0.0),
+                        ColorStop::new(pal.route_proxy.alpha(0.0), 1.0),
+                    ],
+                    Rect::new(0.0, pad_top, w, usable_h),
+                );
+                p.stroke_path(
+                    &stroke,
+                    StrokeStyle::new(2.3).cap(LineCap::Round),
+                    pal.route_proxy,
+                );
+            }
             if let Some(&(lx, ly)) = pts.last() {
                 if peak_raw > 0 {
                     p.rounded(
@@ -866,16 +882,18 @@ pub fn speed_sparkline_canvas(ui: &mut Ui<'_>, down: &[u64], up: &[u64], height:
             }
         }
 
-        if up_vec.len() >= 2 {
+        if !up_vec.is_empty() {
             let pts = build_smooth_points(&up_vec);
-            let mut stroke = Path::default();
-            stroke.move_to(pts[0].0, pts[0].1);
-            trace_smooth(&mut stroke, &pts);
-            p.stroke_path(
-                &stroke,
-                StrokeStyle::new(1.8).cap(LineCap::Round),
-                pal.success,
-            );
+            if pts.len() >= 2 {
+                let mut stroke = Path::default();
+                stroke.move_to(pts[0].0, pts[0].1);
+                trace_smooth(&mut stroke, &pts);
+                p.stroke_path(
+                    &stroke,
+                    StrokeStyle::new(1.8).cap(LineCap::Round),
+                    pal.success,
+                );
+            }
             if let Some(&(lx, ly)) = pts.last() {
                 if peak_raw > 0 {
                     p.rounded(
@@ -1043,8 +1061,9 @@ pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic], height: f32) {
     ui.row().w_fill().justify_between().children(|ui| {
         for (lbl, direct, proxy) in &data {
             ui.text(lbl)
-                .text_sm()
+                .text_size(10.5)
                 .muted()
+                .tabular_nums(true)
                 .tooltip(format!(
                     "{}: {} · {}: {}",
                     t!("dash-direct-label"),
@@ -1059,7 +1078,7 @@ pub fn seven_day_chart(ui: &mut Ui<'_>, history: &[DayTraffic], height: f32) {
 /// Renders a crisp scannable QR code on a white quiet-zone canvas using `qrcode`.
 pub fn qr_code_canvas(ui: &mut Ui<'_>, payload: &str, size: f32) {
     let Ok(code) = qrcode::QrCode::new(payload.as_bytes()) else {
-        ui.text("QR payload too long").text_sm().muted();
+        ui.text(t!("qr-payload-too-long")).text_sm().muted();
         return;
     };
     let width = code.width();

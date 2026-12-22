@@ -10,7 +10,7 @@
 
 ## English
 
-**LoneShield v3.2** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
+**LoneShield v3.3** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
 Designed with a **frameless integrated custom titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, an **animated dotted World Tunnel Map** (`IR ➔ Exit Node`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with 1-click Ping/Name sorting, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **vector country flags**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
 
 ### Screenshots
@@ -58,15 +58,15 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=3.2.0 installer\loneshield.nsi
+makensis /DVERSION=3.3.0 installer\loneshield.nsi
 ```
 
 ---
 
 ## فارسی
 
-**LoneShield v3.2** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-نسخه ۳.۲ علاوه بر طراحی مدرن و بدون قاب با پنجره جستجوی سریع **`Ctrl+K`** و **نقشه نقطه‌ای جهان با قوس نورانی مسیر تونل**، روتینگ فوق‌هوشمند ایران را با دیتاست روزانه و کامل **`Chocolate4U/Iran-sing-box-rules`** (`300 KB+`) برای دامنه‌های غیر `.ir` ایرانی، مرحله **`resolve`** پیش از `geoip-ir` در حالت پروکسی محلی و اشتراک LAN، و پک پیش‌فرض **اپلیکیشن‌ها و سرویس‌های ایرانی (مستقیم)** عرضه می‌کند.
+**LoneShield v3.3** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
+نسخه ۳.۳ علاوه بر طراحی مدرن و بدون قاب با پنجره جستجوی سریع **`Ctrl+K`** (همراه با ناوبری کامل کیبورد و جستجوی دوزبانه نام کشورها)، **نقشه نقطه‌ای جهان**، و روتینگ فوق‌هوشمند ایران با دیتاست روزانه **`Chocolate4U/Iran-sing-box-rules`**، شامل پایدارسازی کامل هسته، فایروال کیل‌سوئیچ، پشتیبانی از اتصالات PPPoE/ADSL ایران، پاک‌سازی خودکار هنگام خاموشی ویندوز (`WM_ENDSESSION`) و اصلاح ۱۰۰٪ تراز و آینه‌سازی راست‌به‌چپ فارسی است.
 
 ### امکانات کلیدی
 

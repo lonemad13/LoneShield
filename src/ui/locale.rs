@@ -3,7 +3,7 @@
 
 use crate::state::Language;
 use cpui::i18n::Translations;
-use cpui::Locale;
+use cpui::{Align, Locale};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 static CURRENT_RTL: AtomicBool = AtomicBool::new(false);
@@ -53,6 +53,102 @@ pub fn set_rtl_flag(rtl: bool) {
 
 pub fn is_rtl() -> bool {
     CURRENT_RTL.load(Ordering::Relaxed)
+}
+
+/// Returns true if the first strong Unicode Bidi character in `text` is Right-to-Left
+/// (Persian/Arabic/Hebrew or explicit RLM `\u{200F}`).
+pub fn starts_rtl(text: &str) -> bool {
+    for ch in text.chars() {
+        if ch == '\u{200F}'
+            || matches!(
+                ch,
+                '\u{0590}'..='\u{08FF}' | '\u{FB50}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}'
+            )
+        {
+            return true;
+        }
+        if ch.is_alphabetic() {
+            return false;
+        }
+    }
+    false
+}
+
+/// Returns the CPUI `Align` that places `text` on the physical RIGHT edge in RTL mode.
+/// Because CPUI 0.3.0 treats `Align::Start`/`End` logically per paragraph Bidi direction,
+/// RTL-leading strings align physically right with `Align::Start` while LTR-leading strings
+/// align physically right with `Align::End`.
+pub fn rtl_right_align(text: &str) -> Align {
+    if starts_rtl(text) {
+        Align::Start
+    } else {
+        Align::End
+    }
+}
+
+/// Normalizes text for bilingual EN/FA search: Unicode lowercase, Arabic→Persian letter folding
+/// (`ي/ى`→`ی`, `ك`→`ک`, `ة`→`ه`, `آ/أ/إ`→`ا`), and strips ZWNJ (`\u{200C}`) and diacritics.
+pub fn normalize_search(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.trim().to_lowercase().chars() {
+        match ch {
+            '\u{200C}' | '\u{200F}' | '\u{200E}' | '\u{064B}'..='\u{065F}' | '\u{0670}' => {}
+            'ي' | 'ى' => out.push('ی'),
+            'ك' => out.push('ک'),
+            'ة' => out.push('ه'),
+            'آ' | 'أ' | 'إ' => out.push('ا'),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Returns bilingual (English + Persian) search keywords for an ISO 3166-1 country code.
+pub fn country_search_keywords(code: &str) -> &'static str {
+    match code.to_ascii_uppercase().as_str() {
+        "DE" => "de germany frankfurt المان فرانکفورت",
+        "NL" => "nl netherlands amsterdam هلند امستردام",
+        "GB" | "UK" => "gb uk united kingdom britain london انگلیس بریتانیا لندن",
+        "US" => "us usa united states america امریکا آمریکا",
+        "SE" => "se sweden stockholm سوئد استکهلم",
+        "FI" => "fi finland helsinki فنلاند هلسینکی",
+        "TR" => "tr turkey turkiye istanbul ترکیه استانبول",
+        "AT" => "at austria vienna اتریش وین",
+        "FR" => "fr france paris فرانسه پاریس",
+        "CH" => "ch switzerland zurich سوئیس سوییس زوریخ",
+        "IT" => "it italy milan rome ایتالیا میلان",
+        "ES" => "es spain madrid اسپانیا مادرید",
+        "PL" => "pl poland warsaw لهستان ورشو",
+        "CZ" => "cz czech prague چک پراگ",
+        "RO" => "ro romania bucharest رومانی",
+        "BG" => "bg bulgaria sofia بلغارستان",
+        "UA" => "ua ukraine kyiv اوکراین",
+        "RU" => "ru russia moscow روسیه مسکو",
+        "AE" => "ae uae dubai emirates امارات دبی",
+        "SG" => "sg singapore سنگاپور",
+        "JP" => "jp japan tokyo ژاپن توکیو",
+        "KR" => "kr korea seoul کره سئول",
+        "HK" => "hk hong kong هنگ کنگ",
+        "CA" => "ca canada toronto کانادا",
+        "AU" => "au australia sydney استرالیا",
+        "IR" => "ir iran tehran ایران تهران",
+        "NO" => "no norway oslo نروژ",
+        "DK" => "dk denmark copenhagen دانمارک",
+        "IE" => "ie ireland dublin ایرلند",
+        "BE" => "be belgium brussels بلژیک",
+        "HU" => "hu hungary budapest مجارستان",
+        "LU" => "lu luxembourg لوکزامبورگ",
+        "EE" => "ee estonia tallinn استونی",
+        "LV" => "lv latvia riga لتونی",
+        "LT" => "lt lithuania vilnius لیتوانی",
+        "AZ" => "az azerbaijan baku اذربایجان باکو",
+        "AM" => "am armenia yerevan ارمنستان",
+        "GE" => "ge georgia tbilisi گرجستان",
+        "MD" => "md moldova مولداوی",
+        "IN" => "in india هند",
+        "BR" => "br brazil برزیل",
+        _ => "",
+    }
 }
 
 pub fn format_bytes(bytes: u64) -> String {
@@ -125,5 +221,24 @@ mod tests {
         install_translations(Language::En);
         assert!(!is_rtl());
         assert_eq!(cpui::t!("nav-home").to_string(), "Home");
+    }
+
+    #[test]
+    fn rtl_right_align_handles_persian_and_latin_leading_strings() {
+        assert!(starts_rtl("سرور DNS مستقیم"));
+        assert_eq!(rtl_right_align("سرور DNS مستقیم"), Align::Start);
+        assert!(!starts_rtl("DNS مستقیم"));
+        assert_eq!(rtl_right_align("DNS مستقیم"), Align::End);
+        assert!(!starts_rtl("192.168.1.42:10809"));
+        assert_eq!(rtl_right_align("192.168.1.42:10809"), Align::End);
+    }
+
+    #[test]
+    fn bilingual_search_normalization_folds_arabic_zwnj_and_countries() {
+        assert_eq!(normalize_search("  كابُل‌ي  "), "کابلی");
+        assert_eq!(normalize_search("آلمان"), "المان");
+        assert!(normalize_search(country_search_keywords("DE")).contains(&normalize_search("آلمان")));
+        assert!(normalize_search(country_search_keywords("DE")).contains("germany"));
+        assert!(normalize_search(country_search_keywords("NL")).contains(&normalize_search("هلند")));
     }
 }

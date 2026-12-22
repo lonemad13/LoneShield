@@ -169,17 +169,20 @@ impl ClashMonitor {
         for c in body.connections {
             let process = extract_process(&c.metadata);
             let host = extract_host(&c.metadata);
-            // Skip internal LoneShield loopback latency probes so they never clutter
+            // Skip internal LoneShield background/diagnostic/probe traffic so it never clutters
             // Active Applications or Connection Logs.
             if c.metadata.inbound_name.eq_ignore_ascii_case("probe-in")
                 || (process == "loneshield.exe"
-                    && c.metadata.destination_port == "80"
                     && matches!(
                         host.as_str(),
                         "cp.cloudflare.com"
                             | "www.gstatic.com"
                             | "www.google.com"
                             | "connectivitycheck.gstatic.com"
+                            | "api.country.is"
+                            | "api.ipify.org"
+                            | "api.github.com"
+                            | "raw.githubusercontent.com"
                     ))
             {
                 continue;

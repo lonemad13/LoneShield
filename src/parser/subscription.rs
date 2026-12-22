@@ -40,7 +40,14 @@ pub fn parse_userinfo_header(header: &str) -> (Option<u64>, Option<u64>, Option<
     let mut expire = None;
     for part in header.split(';') {
         if let Some((k, v)) = part.split_once('=') {
-            let val = v.trim().parse::<u64>().ok();
+            let trimmed = v.trim();
+            let val = trimmed.parse::<u64>().ok().or_else(|| {
+                trimmed
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite() && *f >= 0.0 && *f <= u64::MAX as f64)
+                    .map(|f| f.round() as u64)
+            });
             match k.trim().to_ascii_lowercase().as_str() {
                 "upload" => upload = val,
                 "download" => download = val,
@@ -55,8 +62,8 @@ pub fn parse_userinfo_header(header: &str) -> (Option<u64>, Option<u64>, Option<
 
 fn parse_profile_title(header: &str) -> Option<String> {
     let trimmed = header.trim();
-    if let Some(b64) = trimmed.strip_prefix("base64:") {
-        decode_base64_string(b64)
+    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("base64:") {
+        decode_base64_string(&trimmed[7..])
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     } else if !trimmed.is_empty() {
@@ -103,8 +110,8 @@ pub async fn fetch_subscription(
     let title = resp
         .headers()
         .get("profile-title")
-        .and_then(|h| h.to_str().ok())
-        .and_then(parse_profile_title);
+        .map(|h| String::from_utf8_lossy(h.as_bytes()).into_owned())
+        .and_then(|s| parse_profile_title(&s));
 
     // Stream chunks with strict memory ceiling so chunked responses cannot OOM the app.
     let mut buf = Vec::new();

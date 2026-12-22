@@ -26,12 +26,13 @@ use crate::ui::components::{
     status_dot, tab_bar,
 };
 use crate::ui::flags::{clean_server_label, country_flag_canvas, extract_country_and_clean_name};
+use crate::ui::locale::{country_search_keywords, normalize_search, rtl_right_align};
 use crate::ui::logs::{LogFilterKind, LogRouteFilter};
 use crate::ui::splash::{render_splash, SplashAction, SplashState};
 use crate::win::autostart::{self, RunningApp};
 use crate::win::updater::{DownloadProgress, UpdateInfo};
 use cpui::{
-    t, App, AppControl, Appearance, Bitmap, ClipboardImage, Context, CursorIcon, IconName,
+    t, App, AppControl, Appearance, Bitmap, ClipboardImage, Context, CursorIcon, IconName, Key,
     Offscreen, Options, Shortcut, ToastPosition, Ui, Window,
 };
 use cpui_desktop::{
@@ -176,8 +177,11 @@ pub struct LoneShieldApp {
     pub public_ip: Option<String>,
     pub public_ip_country: Option<String>,
     last_ip_fetch_key: Option<(ConnectionState, Option<u64>)>,
+    ip_retried_this_conn: bool,
     pub anim_origin: Instant,
     pub cmd_query: String,
+    cmd_last_query: String,
+    pub cmd_selected: usize,
     pub expanded_app: Option<String>,
     pub running_apps: Vec<RunningApp>,
     pub new_game_input: String,
@@ -258,7 +262,13 @@ impl LoneShieldApp {
         if let Some(w) = startup_warning {
             pending_toasts.push(w);
         }
-        let splash = if start_hidden {
+        let auto_update = ctrl
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settings
+            .auto_update;
+        let splash = if start_hidden || !auto_update {
             SplashState::Hidden
         } else {
             SplashState::Checking {
@@ -303,8 +313,11 @@ impl LoneShieldApp {
             public_ip: None,
             public_ip_country: None,
             last_ip_fetch_key: None,
+            ip_retried_this_conn: false,
             anim_origin: Instant::now(),
             cmd_query: String::new(),
+            cmd_last_query: String::new(),
+            cmd_selected: 0,
             expanded_app: None,
             running_apps: Vec::new(),
             new_game_input: String::new(),
@@ -349,7 +362,9 @@ impl LoneShieldApp {
     }
 
     pub fn is_tunnel_busy(&self) -> bool {
-        self.busy.contains("tunnel") || self.busy.contains("tunnel-stop")
+        self.busy.contains("tunnel")
+            || self.busy.contains("tunnel-stop")
+            || self.busy.contains("fastest")
     }
 
     /// Continuous animation phase in `[0.0, ∞)` (starts at `0.38` so screenshots frame the
@@ -482,6 +497,9 @@ impl LoneShieldApp {
     }
 
     pub fn trigger_connect(&mut self) {
+        if self.is_tunnel_busy() {
+            return;
+        }
         let ctrl = Arc::clone(&self.ctrl);
         self.spawn_job("tunnel", async move {
             BgResult::Connected(ctrl.connect().await)
@@ -496,6 +514,9 @@ impl LoneShieldApp {
     }
 
     pub fn trigger_switch_server(&mut self, id: String) {
+        if self.is_tunnel_busy() {
+            return;
+        }
         let ctrl = Arc::clone(&self.ctrl);
         self.spawn_job("tunnel", async move {
             BgResult::SwitchedServer(ctrl.switch_server(id).await)
@@ -504,6 +525,9 @@ impl LoneShieldApp {
     }
 
     pub fn trigger_set_auto_select(&mut self, enabled: bool) {
+        if self.is_tunnel_busy() {
+            return;
+        }
         let ctrl = Arc::clone(&self.ctrl);
         self.spawn_job("tunnel", async move {
             BgResult::AutoSelectUpdated(ctrl.set_auto_select(enabled).await)
@@ -630,6 +654,9 @@ impl LoneShieldApp {
     }
 
     pub fn trigger_select_fastest(&mut self) {
+        if self.is_tunnel_busy() {
+            return;
+        }
         let ctrl = Arc::clone(&self.ctrl);
         self.spawn_job("fastest", async move {
             BgResult::FastestSelected(ctrl.select_fastest_server().await)
@@ -810,6 +837,16 @@ impl LoneShieldApp {
                     } else {
                         self.public_ip = None;
                         self.public_ip_country = None;
+                        if self.ctrl.supervisor.snapshot().state == ConnectionState::Connected
+                            && !self.ip_retried_this_conn
+                        {
+                            self.ip_retried_this_conn = true;
+                            let ctrl = Arc::clone(&self.ctrl);
+                            self.spawn_job("public-ip", async move {
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                                BgResult::PublicIp(ctrl.fetch_public_ip().await.ok())
+                            });
+                        }
                     }
                 }
                 BgResult::SingboxVersion(Ok(v)) => self.singbox_version_text = Some(v),
@@ -829,7 +866,7 @@ impl LoneShieldApp {
                             .unwrap_or_else(|e| e.into_inner())
                             .settings
                             .auto_update;
-                        if from_splash {
+                        if from_splash && self.splash.is_visible() {
                             if info.update_available {
                                 if auto_update && info.installer_url.is_some() {
                                     self.trigger_install_update(info.clone());
@@ -844,7 +881,9 @@ impl LoneShieldApp {
                     }
                     Err(e) => {
                         if from_splash {
-                            self.splash = SplashState::Hidden;
+                            if self.splash.is_visible() {
+                                self.splash = SplashState::Hidden;
+                            }
                         } else {
                             self.pending_toasts.push(e);
                         }
@@ -872,6 +911,7 @@ impl LoneShieldApp {
         }
         if matches!(state, ConnectionState::Connected | ConnectionState::Disconnected) {
             self.last_ip_fetch_key = Some(key);
+            self.ip_retried_this_conn = false;
             self.trigger_refresh_public_ip();
         }
     }
@@ -1414,7 +1454,7 @@ impl LoneShieldApp {
     /// LAN Sharing, Quick Diagnostics & DNS Leak Test, and Live Connection & System Logs.
     fn render_tools_hub(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
         let pal = theme::palette();
-        let log_total = self.ctrl.logs(None, None).len();
+        let log_total = self.ctrl.log_count();
         let diag_badge = self.diag_report.as_ref().map(|r| {
             let pass = r.checks.iter().filter(|c| c.status == CheckStatus::Pass).count();
             let fail = r.checks.iter().filter(|c| c.status == CheckStatus::Fail).count();
@@ -1515,7 +1555,6 @@ impl LoneShieldApp {
     fn render_titlebar(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
         let pal = theme::palette();
         let rtl = locale::is_rtl();
-        let dark = theme::is_dark();
         let maximized = ui.window_maximized();
         let mut open_palette = false;
         let mut do_min = false;
@@ -1530,8 +1569,9 @@ impl LoneShieldApp {
             .bg(pal.topbar)
             .items_center()
             .justify_between()
+            .drag_window()
             .children(|ui| {
-                // Left drag region with subtle brand badge
+                // Left drag region with subtle brand badge (mirrored internally in RTL)
                 ui.row()
                     .w_fill()
                     .h_fill()
@@ -1539,18 +1579,45 @@ impl LoneShieldApp {
                     .gap(7)
                     .drag_window()
                     .children(|ui| {
-                        if let Some(icon) = self.brand_mark.as_ref().or(self.window_icon.as_ref()) {
-                            ui.image(icon).w(18).h(18);
-                        }
-                        ui.text("LoneShield").text_sm().font_semibold().muted();
-                        if snap.tunnel.state == ConnectionState::Connected {
-                            status_dot(ui, pal.success);
-                            if let Some(ms) = snap.tunnel.latency_ms {
-                                ui.text(format!("{ms} ms"))
-                                    .text_size(11)
-                                    .text_color(theme::latency_color(ms))
-                                    .tabular_nums(true);
+                        let draw_logo = |ui: &mut Ui<'_>| {
+                            if let Some(icon) =
+                                self.brand_mark.as_ref().or(self.window_icon.as_ref())
+                            {
+                                ui.image(icon).w(18).h(18);
                             }
+                        };
+                        let draw_name = |ui: &mut Ui<'_>| {
+                            ui.text("LoneShield").text_sm().font_semibold().muted();
+                        };
+                        let draw_live = |ui: &mut Ui<'_>| {
+                            if snap.tunnel.state == ConnectionState::Connected {
+                                if rtl {
+                                    if let Some(ms) = snap.tunnel.latency_ms {
+                                        ui.text(format!("{ms} ms"))
+                                            .text_size(11)
+                                            .text_color(theme::latency_color(ms))
+                                            .tabular_nums(true);
+                                    }
+                                    status_dot(ui, pal.success);
+                                } else {
+                                    status_dot(ui, pal.success);
+                                    if let Some(ms) = snap.tunnel.latency_ms {
+                                        ui.text(format!("{ms} ms"))
+                                            .text_size(11)
+                                            .text_color(theme::latency_color(ms))
+                                            .tabular_nums(true);
+                                    }
+                                }
+                            }
+                        };
+                        if rtl {
+                            draw_live(ui);
+                            draw_name(ui);
+                            draw_logo(ui);
+                        } else {
+                            draw_logo(ui);
+                            draw_name(ui);
+                            draw_live(ui);
                         }
                     });
 
@@ -1652,26 +1719,15 @@ impl LoneShieldApp {
                         }
 
                         let close_lbl = t!("win-close").to_string();
-                        let (_, close_resp) = ui
-                            .row()
-                            .w(30)
-                            .h(26)
-                            .rounded(6)
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| {
-                                s.bg(pal.danger.alpha(if dark { 0.28 } else { 0.16 }))
-                                    .border(1, pal.danger.alpha(0.45))
-                            })
-                            .children_with_response(|ui| {
-                                ui.icon(IconName::Close)
-                                    .text_color(pal.text_secondary)
-                                    .tooltip(&close_lbl);
-                            });
-                        if close_resp.hovered() {
-                            ui.set_cursor(CursorIcon::Pointer);
-                        }
-                        if close_resp.clicked() {
+                        if ui
+                            .button(&close_lbl)
+                            .icon(IconName::Close)
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .tooltip(&close_lbl)
+                            .clicked()
+                        {
                             do_close = true;
                         }
                     });
@@ -1681,6 +1737,8 @@ impl LoneShieldApp {
 
         if open_palette {
             self.cmd_query.clear();
+            self.cmd_last_query.clear();
+            self.cmd_selected = 0;
             ui.open_dialog("command-palette");
         }
         if do_min {
@@ -1690,17 +1748,38 @@ impl LoneShieldApp {
             ui.set_window_maximized(!maximized);
         }
         if do_close {
-            ui.close_window();
+            ui.request_close();
         }
     }
 
     /// Raycast / Linear-style `Ctrl+K` Quick Command Palette for instant server switching & actions.
     fn render_command_palette(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
         let pal = theme::palette();
+        let dark = theme::is_dark();
         let rtl = locale::is_rtl();
         let running = snap.tunnel.state.is_active();
         let s = &snap.persisted.settings;
         let latencies = self.ctrl.latencies_snapshot();
+        let transitioning = self.is_tunnel_busy()
+            || matches!(
+                snap.tunnel.state,
+                ConnectionState::Starting | ConnectionState::Stopping | ConnectionState::Reconnecting
+            );
+        let active_server = snap
+            .persisted
+            .active_server_id
+            .as_ref()
+            .and_then(|id| snap.persisted.servers.iter().find(|n| &n.id == id));
+        let can_connect = snap.singbox_found
+            && (active_server.is_some()
+                || (s.auto_select_fastest && !snap.persisted.servers.is_empty()));
+        let can_toggle = match snap.tunnel.state {
+            ConnectionState::Connected | ConnectionState::Starting | ConnectionState::Reconnecting => {
+                true
+            }
+            ConnectionState::Stopping => false,
+            ConnectionState::Disconnected | ConnectionState::Error => can_connect,
+        };
 
         #[derive(Clone)]
         enum CmdAction {
@@ -1722,15 +1801,24 @@ impl LoneShieldApp {
         ui.dialog("command-palette")
             .title(t!("cmd-title"))
             .children(|ui| {
-                ui.column().w(500).gap(10).items_stretch().children(|ui| {
-                    ui.text_input(&mut self.cmd_query)
+                ui.column().w(464).gap(10).items_stretch().children(|ui| {
+                    let input_submitted = ui
+                        .text_input(&mut self.cmd_query)
                         .placeholder(t!("cmd-placeholder"))
-                        .w_fill();
+                        .autofocus()
+                        .w_fill()
+                        .submitted();
 
-                    let q = self.cmd_query.trim().to_ascii_lowercase();
+                    if self.cmd_query != self.cmd_last_query {
+                        self.cmd_selected = 0;
+                        self.cmd_last_query = self.cmd_query.clone();
+                    }
 
-                    let actions: Vec<(IconName, String, String, CmdAction)> = vec![
-                        (
+                    let q = normalize_search(&self.cmd_query);
+
+                    let mut actions: Vec<(IconName, String, String, CmdAction)> = Vec::new();
+                    if can_toggle {
+                        actions.push((
                             if running {
                                 IconName::Power
                             } else {
@@ -1743,8 +1831,10 @@ impl LoneShieldApp {
                             },
                             "Ctrl+Alt+L".into(),
                             CmdAction::ToggleConnect,
-                        ),
-                        (
+                        ));
+                    }
+                    if !snap.persisted.servers.is_empty() && !transitioning {
+                        actions.push((
                             IconName::Zap,
                             t!("servers-test-all").to_string(),
                             match s.ping_mode {
@@ -1752,31 +1842,33 @@ impl LoneShieldApp {
                                 PingMode::Tcp => "TCP".into(),
                             },
                             CmdAction::TestAll,
-                        ),
-                        (
+                        ));
+                        actions.push((
                             IconName::Sparkle,
                             t!("servers-use-fastest").to_string(),
                             String::new(),
                             CmdAction::UseFastest,
+                        ));
+                    }
+                    actions.push((
+                        IconName::Zap,
+                        format!(
+                            "{} ({} → {})",
+                            t!("servers-col-ping"),
+                            match s.ping_mode {
+                                PingMode::RealDelay => "HTTP",
+                                PingMode::Tcp => "TCP",
+                            },
+                            match s.ping_mode {
+                                PingMode::RealDelay => "TCP",
+                                PingMode::Tcp => "HTTP",
+                            }
                         ),
-                        (
-                            IconName::Zap,
-                            format!(
-                                "{} ({} → {})",
-                                t!("servers-col-ping"),
-                                match s.ping_mode {
-                                    PingMode::RealDelay => "HTTP",
-                                    PingMode::Tcp => "TCP",
-                                },
-                                match s.ping_mode {
-                                    PingMode::RealDelay => "TCP",
-                                    PingMode::Tcp => "HTTP",
-                                }
-                            ),
-                            String::new(),
-                            CmdAction::TogglePingMode,
-                        ),
-                        (
+                        String::new(),
+                        CmdAction::TogglePingMode,
+                    ));
+                    if !running {
+                        actions.push((
                             IconName::GitBranch,
                             if s.routing_mode == RoutingMode::Smart {
                                 t!("routing-global").to_string()
@@ -1785,13 +1877,21 @@ impl LoneShieldApp {
                             },
                             String::new(),
                             CmdAction::ToggleRouting,
-                        ),
-                        (
+                        ));
+                    }
+                    if snap.elevated {
+                        actions.push((
                             IconName::Shield,
                             t!("dash-kill-switch-short").to_string(),
-                            if s.kill_switch { "ON" } else { "OFF" }.into(),
+                            if s.kill_switch {
+                                t!("state-on").to_string()
+                            } else {
+                                t!("state-off").to_string()
+                            },
                             CmdAction::ToggleKillSwitch,
-                        ),
+                        ));
+                    }
+                    actions.extend([
                         (
                             if s.dark_mode {
                                 IconName::Sun
@@ -1838,34 +1938,64 @@ impl LoneShieldApp {
                             String::new(),
                             CmdAction::GoPage(Page::Settings),
                         ),
-                    ];
+                    ]);
 
                     let matched_actions: Vec<_> = actions
                         .into_iter()
                         .filter(|(_, label, hint, _)| {
                             q.is_empty()
-                                || label.to_ascii_lowercase().contains(&q)
-                                || hint.to_ascii_lowercase().contains(&q)
+                                || normalize_search(label).contains(&q)
+                                || normalize_search(hint).contains(&q)
                         })
-                        .take(7)
                         .collect();
 
-                    let matched_servers: Vec<_> = snap
-                        .persisted
-                        .servers
-                        .iter()
-                        .filter(|srv| {
-                            q.is_empty()
-                                || srv.name.to_ascii_lowercase().contains(&q)
-                                || srv.server.to_ascii_lowercase().contains(&q)
-                                || srv
-                                    .protocol
-                                    .protocol_label()
-                                    .to_ascii_lowercase()
-                                    .contains(&q)
-                        })
-                        .take(8)
-                        .collect();
+                    let matched_servers: Vec<_> = if transitioning {
+                        Vec::new()
+                    } else {
+                        snap.persisted
+                            .servers
+                            .iter()
+                            .filter(|srv| {
+                                if q.is_empty() {
+                                    return true;
+                                }
+                                let (cc, clean) = extract_country_and_clean_name(&srv.name);
+                                normalize_search(&srv.name).contains(&q)
+                                    || normalize_search(&clean).contains(&q)
+                                    || normalize_search(&srv.server).contains(&q)
+                                    || normalize_search(srv.protocol.protocol_label()).contains(&q)
+                                    || cc
+                                        .as_deref()
+                                        .map(country_search_keywords)
+                                        .is_some_and(|kw| normalize_search(kw).contains(&q))
+                            })
+                            .collect()
+                    };
+
+                    let total_items = matched_actions.len() + matched_servers.len();
+                    if total_items > 0 {
+                        self.cmd_selected = self.cmd_selected.min(total_items - 1);
+                        if ui.key_pressed(Key::Down) {
+                            self.cmd_selected = (self.cmd_selected + 1) % total_items;
+                        } else if ui.key_pressed(Key::Up) {
+                            self.cmd_selected = (self.cmd_selected + total_items - 1) % total_items;
+                        }
+                        if input_submitted || ui.key_pressed(Key::Enter) {
+                            if self.cmd_selected < matched_actions.len() {
+                                triggered = Some(matched_actions[self.cmd_selected].3.clone());
+                            } else {
+                                let srv_idx = self.cmd_selected - matched_actions.len();
+                                if let Some(srv) = matched_servers.get(srv_idx) {
+                                    triggered = Some(CmdAction::SwitchServer(srv.id.clone()));
+                                }
+                            }
+                        }
+                    } else {
+                        self.cmd_selected = 0;
+                    }
+
+                    let sel_bg = pal.primary.alpha(if dark { 0.18 } else { 0.12 });
+                    let sel_border = pal.primary.alpha(0.38);
 
                     ui.scroll().w_fill().h(320).children(|ui| {
                         ui.column().w_fill().gap(4).items_stretch().children(|ui| {
@@ -1882,17 +2012,21 @@ impl LoneShieldApp {
 
                             if !matched_actions.is_empty() {
                                 {
+                                    let hdr_txt = t!("cmd-section-actions").to_string();
                                     let hdr = ui
-                                        .text(t!("cmd-section-actions"))
+                                        .text(&hdr_txt)
                                         .text_size(11)
                                         .font_semibold()
                                         .muted();
                                     if rtl {
-                                        hdr.text_align(cpui::Align::End);
+                                        hdr.text_align(rtl_right_align(&hdr_txt));
                                     }
                                 }
-                                for (icon, label, hint, act) in &matched_actions {
-                                    let (_, r) = ui
+                                for (idx, (icon, label, hint, act)) in
+                                    matched_actions.iter().enumerate()
+                                {
+                                    let is_sel = idx == self.cmd_selected;
+                                    let row = ui
                                         .row()
                                         .w_fill()
                                         .h(34)
@@ -1901,34 +2035,45 @@ impl LoneShieldApp {
                                         .rounded(8)
                                         .items_center()
                                         .justify_between()
-                                        .hover(|st| st.bg(pal.surface_elevated))
-                                        .children_with_response(|ui| {
-                                            let draw_lbl = |ui: &mut Ui<'_>| {
-                                                ui.row().items_center().gap(8).children(|ui| {
-                                                    if rtl {
-                                                        ui.text(label).text_sm().font_medium();
-                                                        ui.icon(*icon)
-                                                            .text_color(pal.primary_hover);
-                                                    } else {
-                                                        ui.icon(*icon)
-                                                            .text_color(pal.primary_hover);
-                                                        ui.text(label).text_sm().font_medium();
-                                                    }
-                                                });
-                                            };
-                                            let draw_hint = |ui: &mut Ui<'_>| {
-                                                if !hint.is_empty() {
-                                                    ui.text(hint).text_size(11).mono().muted();
+                                        .hover(|st| st.bg(pal.surface_elevated));
+                                    let row = if is_sel {
+                                        row.bg(sel_bg).border(1, sel_border)
+                                    } else {
+                                        row
+                                    };
+                                    let (_, r) = row.children_with_response(|ui| {
+                                        let draw_lbl = |ui: &mut Ui<'_>| {
+                                            let lr = ui.row().w_fill().items_center().gap(8);
+                                            let lr = if rtl { lr.justify_end() } else { lr };
+                                            lr.children(|ui| {
+                                                if rtl {
+                                                    ui.text(label)
+                                                        .text_sm()
+                                                        .font_medium()
+                                                        .truncate();
+                                                    ui.icon(*icon).text_color(pal.primary_hover);
+                                                } else {
+                                                    ui.icon(*icon).text_color(pal.primary_hover);
+                                                    ui.text(label)
+                                                        .text_sm()
+                                                        .font_medium()
+                                                        .truncate();
                                                 }
-                                            };
-                                            if rtl {
-                                                draw_hint(ui);
-                                                draw_lbl(ui);
-                                            } else {
-                                                draw_lbl(ui);
-                                                draw_hint(ui);
+                                            });
+                                        };
+                                        let draw_hint = |ui: &mut Ui<'_>| {
+                                            if !hint.is_empty() {
+                                                ui.text(hint).text_size(11).mono().muted();
                                             }
-                                        });
+                                        };
+                                        if rtl {
+                                            draw_hint(ui);
+                                            draw_lbl(ui);
+                                        } else {
+                                            draw_lbl(ui);
+                                            draw_hint(ui);
+                                        }
+                                    });
                                     if r.hovered() {
                                         ui.set_cursor(CursorIcon::Pointer);
                                     }
@@ -1943,19 +2088,22 @@ impl LoneShieldApp {
                                     hairline(ui);
                                 }
                                 {
+                                    let hdr_txt = t!("cmd-section-servers").to_string();
                                     let hdr = ui
-                                        .text(t!("cmd-section-servers"))
+                                        .text(&hdr_txt)
                                         .text_size(11)
                                         .font_semibold()
                                         .muted();
                                     if rtl {
-                                        hdr.text_align(cpui::Align::End);
+                                        hdr.text_align(rtl_right_align(&hdr_txt));
                                     }
                                 }
-                                for srv in &matched_servers {
+                                for (s_idx, srv) in matched_servers.iter().enumerate() {
+                                    let flat_idx = matched_actions.len() + s_idx;
+                                    let is_sel = flat_idx == self.cmd_selected;
                                     let (cc, clean) = extract_country_and_clean_name(&srv.name);
                                     let lat = latencies.get(&srv.id).copied().flatten();
-                                    let (_, r) = ui
+                                    let row = ui
                                         .row()
                                         .w_fill()
                                         .h(34)
@@ -1964,46 +2112,59 @@ impl LoneShieldApp {
                                         .rounded(8)
                                         .items_center()
                                         .justify_between()
-                                        .hover(|st| st.bg(pal.surface_elevated))
-                                        .children_with_response(|ui| {
-                                            let draw_srv = |ui: &mut Ui<'_>| {
-                                                ui.row().items_center().gap(7).children(|ui| {
-                                                    if rtl {
-                                                        ui.text(srv.protocol.protocol_label())
-                                                            .text_size(11)
-                                                            .text_color(pal.route_proxy);
-                                                        ui.text(&clean).text_sm().font_medium();
-                                                        if let Some(c) = &cc {
-                                                            country_flag_canvas(ui, c);
-                                                        }
-                                                    } else {
-                                                        if let Some(c) = &cc {
-                                                            country_flag_canvas(ui, c);
-                                                        }
-                                                        ui.text(&clean).text_sm().font_medium();
-                                                        ui.text(srv.protocol.protocol_label())
-                                                            .text_size(11)
-                                                            .text_color(pal.route_proxy);
+                                        .hover(|st| st.bg(pal.surface_elevated));
+                                    let row = if is_sel {
+                                        row.bg(sel_bg).border(1, sel_border)
+                                    } else {
+                                        row
+                                    };
+                                    let (_, r) = row.children_with_response(|ui| {
+                                        let draw_srv = |ui: &mut Ui<'_>| {
+                                            let sr = ui.row().w_fill().items_center().gap(7);
+                                            let sr = if rtl { sr.justify_end() } else { sr };
+                                            sr.children(|ui| {
+                                                if rtl {
+                                                    ui.text(srv.protocol.protocol_label())
+                                                        .text_size(11)
+                                                        .text_color(pal.route_proxy);
+                                                    ui.text(&clean)
+                                                        .text_sm()
+                                                        .font_medium()
+                                                        .truncate();
+                                                    if let Some(c) = &cc {
+                                                        country_flag_canvas(ui, c);
                                                     }
-                                                });
-                                            };
-                                            let draw_ms = |ui: &mut Ui<'_>| {
-                                                if let Some(ms) = lat {
-                                                    pill(
-                                                        ui,
-                                                        format!("{ms} ms"),
-                                                        theme::latency_color(ms),
-                                                    );
+                                                } else {
+                                                    if let Some(c) = &cc {
+                                                        country_flag_canvas(ui, c);
+                                                    }
+                                                    ui.text(&clean)
+                                                        .text_sm()
+                                                        .font_medium()
+                                                        .truncate();
+                                                    ui.text(srv.protocol.protocol_label())
+                                                        .text_size(11)
+                                                        .text_color(pal.route_proxy);
                                                 }
-                                            };
-                                            if rtl {
-                                                draw_ms(ui);
-                                                draw_srv(ui);
-                                            } else {
-                                                draw_srv(ui);
-                                                draw_ms(ui);
+                                            });
+                                        };
+                                        let draw_ms = |ui: &mut Ui<'_>| {
+                                            if let Some(ms) = lat {
+                                                pill(
+                                                    ui,
+                                                    format!("{ms} ms"),
+                                                    theme::latency_color(ms),
+                                                );
                                             }
-                                        });
+                                        };
+                                        if rtl {
+                                            draw_ms(ui);
+                                            draw_srv(ui);
+                                        } else {
+                                            draw_srv(ui);
+                                            draw_ms(ui);
+                                        }
+                                    });
                                     if r.hovered() {
                                         ui.set_cursor(CursorIcon::Pointer);
                                     }
@@ -2019,10 +2180,14 @@ impl LoneShieldApp {
 
         if ui.dialog_dismissed("command-palette") {
             self.cmd_query.clear();
+            self.cmd_last_query.clear();
+            self.cmd_selected = 0;
         }
 
         if let Some(act) = triggered {
             self.cmd_query.clear();
+            self.cmd_last_query.clear();
+            self.cmd_selected = 0;
             ui.close_dialog("command-palette");
             match act {
                 CmdAction::ToggleConnect => {
@@ -2116,7 +2281,7 @@ impl App for LoneShieldApp {
         self.maybe_refresh_ip(snap.tunnel.state, snap.tunnel.connected_at_ms);
         self.record_speed_sample(&snap);
 
-        if snap.tunnel.state.is_active() {
+        if snap.tunnel.state.is_active() && self.page == Page::Home && ui.window_focused() {
             let busy = matches!(
                 snap.tunnel.state,
                 ConnectionState::Starting | ConnectionState::Reconnecting
@@ -2124,11 +2289,17 @@ impl App for LoneShieldApp {
             ui.request_repaint_after(Duration::from_millis(if busy { 40 } else { 85 }));
         }
 
-        // Global Ctrl+K Command Palette shortcut
+        // Global Ctrl+K Command Palette toggle shortcut
         if let Some(sc) = Shortcut::parse("ctrl-k") {
-            if ui.shortcut_pressed(sc) {
+            if ui.shortcut_pressed(sc) && !ui.is_dialog_open("quit-confirm") {
                 self.cmd_query.clear();
-                ui.open_dialog("command-palette");
+                self.cmd_last_query.clear();
+                self.cmd_selected = 0;
+                if ui.is_dialog_open("command-palette") {
+                    ui.close_dialog("command-palette");
+                } else {
+                    ui.open_dialog("command-palette");
+                }
             }
         }
 
@@ -2217,7 +2388,9 @@ impl App for LoneShieldApp {
 
             if !self.start_hidden {
                 app.open_window(Window::MAIN, main_window_options(initial_dark));
-                self.trigger_check_update(true);
+                if self.splash.is_visible() {
+                    self.trigger_check_update(true);
+                }
             }
         }
 
@@ -2290,6 +2463,9 @@ impl App for LoneShieldApp {
         }
 
         if focus_main {
+            // Re-sync language/toast position and theme on the newly opened main window.
+            self.language_synced = None;
+            self.theme_synced = None;
             app.open_window(Window::MAIN, main_window_options(initial_dark));
             app.focus_window(Window::MAIN);
         }
@@ -2300,11 +2476,16 @@ impl App for LoneShieldApp {
 
         if self.pending_quit {
             self.pending_quit = false;
+            self.ctrl.flush_traffic();
+            let has_stale_markers = snap.kill_switch_file_present
+                || snap.tunnel.kill_switch_engaged
+                || self.ctrl.paths.sysproxy_file().exists()
+                || self.ctrl.paths.lan_firewall_file().exists();
             if snap.tunnel.state.is_active() {
                 let ctrl = Arc::clone(&self.ctrl);
                 let _ = self.rt.block_on(ctrl.disconnect());
-            } else if snap.kill_switch_file_present || snap.tunnel.kill_switch_engaged {
-                // Ensure a crashed session's Kill Switch never leaves Windows Firewall locked on quit!
+            } else if has_stale_markers {
+                // Ensure a crashed session's firewall or proxy markers are never left behind on quit!
                 let ctrl = Arc::clone(&self.ctrl);
                 let _ = self.rt.block_on(ctrl.unlock_network());
             }
@@ -2492,9 +2673,22 @@ pub fn render_screenshots(
         });
         let snap_now = app.ctrl.snapshot();
         let lan_sig = snap_now.persisted.settings.lan_config_signature();
+        let active_srv = snap_now
+            .persisted
+            .active_server_id
+            .as_ref()
+            .and_then(|id| snap_now.persisted.servers.iter().find(|s| &s.id == id));
+        let ds_sig = snap_now
+            .datasets
+            .active_meta
+            .as_ref()
+            .map(|m| format!("{}:{}", m.sha256_geoip, m.sha256_geosite));
         let cfg_fp = crate::core::compute_config_fingerprint(
             &snap_now.persisted.settings,
             &snap_now.persisted.rules,
+            active_srv,
+            &snap_now.persisted.servers,
+            ds_sig.as_deref(),
         );
         app.ctrl.supervisor.update_snapshot(|s| {
             s.state = ConnectionState::Connected;

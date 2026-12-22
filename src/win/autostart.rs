@@ -25,16 +25,20 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
         return Err("Administrator privileges are required to change Windows autostart".into());
     }
     if enabled {
-        let exe = plain_path(exe_path);
+        let abs = std::fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+        let exe = plain_path(&abs);
+        // Quote the executable path explicitly in Task Scheduler to eliminate CWE-428 unquoted-path hazards.
+        let quoted_exe = format!("\"{exe}\"");
         let script = format!(
             "$ErrorActionPreference = 'Stop'; \
-             $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; \
+             $id = [System.Security.Principal.WindowsIdentity]::GetCurrent(); \
+             $user = $id.Name; \
              $action = New-ScheduledTaskAction -Execute {exe} -Argument '--minimized'; \
-             $trigger = New-ScheduledTaskTrigger -AtLogOn -User $sid; \
-             $principal = New-ScheduledTaskPrincipal -UserId $sid -LogonType Interactive -RunLevel Highest; \
+             $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user; \
+             $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest; \
              $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
              Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null",
-            exe = ps_quote(&exe),
+            exe = ps_quote(&quoted_exe),
         );
         run_ps(&script)?;
     } else {

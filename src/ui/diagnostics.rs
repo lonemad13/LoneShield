@@ -5,7 +5,8 @@
 use crate::core::diagnostics::{CheckStatus, DiagnosticCheck, DiagnosticDetail};
 use crate::service::AppSnapshot;
 use crate::ui::components::{card_fill, card_header, hairline, pill};
-use crate::ui::locale::is_rtl;
+use crate::ui::flags::clean_server_label;
+use crate::ui::locale::{is_rtl, rtl_right_align};
 use crate::ui::{theme, LoneShieldApp};
 use cpui::{t, Align, IconName, Ui};
 
@@ -100,18 +101,20 @@ pub fn render_diagnostics_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: 
         hairline(ui);
 
         // 5 clean, evenly-spaced, aligned check rows separated by subtle hairlines
-        ui.column()
-            .fill()
-            .justify_between()
-            .items_stretch()
-            .children(|ui| {
-                for (idx, check) in report.checks.iter().enumerate() {
-                    if idx > 0 {
-                        hairline(ui);
+        ui.scroll().fill().children(|ui| {
+            ui.column()
+                .w_fill()
+                .gap(4)
+                .items_stretch()
+                .children(|ui| {
+                    for (idx, check) in report.checks.iter().enumerate() {
+                        if idx > 0 {
+                            hairline(ui);
+                        }
+                        render_check_row(ui, check, rtl);
                     }
-                    render_check_row(ui, check, rtl);
-                }
-            });
+                });
+        });
     });
 }
 
@@ -159,11 +162,13 @@ fn render_check_row(ui: &mut Ui<'_>, check: &DiagnosticCheck, rtl: bool) {
                         let col = if rtl { col.items_end() } else { col.items_start() };
                         col.children(|ui| {
                             if rtl {
-                                ui.text(&title).font_semibold().text_align(Align::End);
+                                ui.text(&title)
+                                    .font_semibold()
+                                    .text_align(rtl_right_align(&title));
                                 ui.text(&detail_text)
                                     .text_sm()
                                     .muted()
-                                    .text_align(Align::End);
+                                    .text_align(rtl_right_align(&detail_text));
                             } else {
                                 ui.text(&title).font_semibold();
                                 ui.text(&detail_text).text_sm().muted();
@@ -181,14 +186,25 @@ fn render_check_row(ui: &mut Ui<'_>, check: &DiagnosticCheck, rtl: bool) {
             };
             let draw_badges = |ui: &mut Ui<'_>| {
                 ui.row().items_center().gap(8).children(|ui| {
-                    if let Some(ms) = check.latency_ms {
-                        ui.text(format!("{ms} ms"))
-                            .text_sm()
-                            .font_semibold()
-                            .text_color(theme::latency_color(ms))
-                            .tabular_nums(true);
+                    let draw_ms = |ui: &mut Ui<'_>| {
+                        if let Some(ms) = check.latency_ms {
+                            ui.text(format!("{ms} ms"))
+                                .text_sm()
+                                .font_semibold()
+                                .text_color(theme::latency_color(ms))
+                                .tabular_nums(true);
+                        }
+                    };
+                    let draw_pill = |ui: &mut Ui<'_>| {
+                        pill(ui, status_label.clone(), status_color);
+                    };
+                    if rtl {
+                        draw_pill(ui);
+                        draw_ms(ui);
+                    } else {
+                        draw_ms(ui);
+                        draw_pill(ui);
                     }
-                    pill(ui, status_label.clone(), status_color);
                 });
             };
             if rtl {
@@ -256,7 +272,7 @@ fn format_detail(detail: &DiagnosticDetail) -> String {
                     t!("dash-auto-servers", count = *urltest_count)
                 )
             } else {
-                server_name.clone()
+                clean_server_label(server_name)
             };
             t!("diag-detail-tunnel-active", server = srv.as_str(), ms = *ms).to_string()
         }
@@ -272,20 +288,25 @@ fn format_detail(detail: &DiagnosticDetail) -> String {
                     t!("dash-auto-servers", count = *urltest_count)
                 )
             } else {
-                server_name.clone()
+                clean_server_label(server_name)
             };
             t!("diag-detail-tunnel-pending", server = srv.as_str()).to_string()
         }
         DiagnosticDetail::NoActiveServer => t!("diag-detail-no-server").to_string(),
         DiagnosticDetail::SingBoxMissing => t!("diag-detail-no-singbox").to_string(),
-        DiagnosticDetail::ServerProbeOk { name, protocol, ms } => t!(
-            "diag-detail-probe-ok",
-            name = name.as_str(),
-            proto = protocol.as_str(),
-            ms = *ms
-        )
-        .to_string(),
-        DiagnosticDetail::ServerProbeErr { name, err } => format!("{name} — {err}"),
+        DiagnosticDetail::ServerProbeOk { name, protocol, ms } => {
+            let clean = clean_server_label(name);
+            t!(
+                "diag-detail-probe-ok",
+                name = clean.as_str(),
+                proto = protocol.as_str(),
+                ms = *ms
+            )
+            .to_string()
+        }
+        DiagnosticDetail::ServerProbeErr { name, err } => {
+            format!("{} — {err}", clean_server_label(name))
+        }
         DiagnosticDetail::SystemSummary {
             has_core,
             datasets_ready,

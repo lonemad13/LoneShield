@@ -132,6 +132,16 @@ impl Logbook {
         out
     }
 
+    pub fn len(&self) -> usize {
+        let s = self.system.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let c = self
+            .connections
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        s.saturating_add(c)
+    }
+
     pub fn clear(&self) {
         self.system.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.connections

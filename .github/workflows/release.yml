@@ -28,6 +28,8 @@ jobs:
             if ($tag -ne $v) { throw "Tag v$tag does not match Cargo.toml version $v" }
           }
           "version=$v" >> $env:GITHUB_OUTPUT
+          $isPre = if ($v -match '-') { 'true' } else { 'false' }
+          "prerelease=$isPre" >> $env:GITHUB_OUTPUT
 
       - name: Run unit and UI tests
         run: cargo test --release
@@ -57,6 +59,7 @@ jobs:
         with:
           tag_name: v${{ steps.version.outputs.version }}
           name: LoneShield v${{ steps.version.outputs.version }}
+          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: |
             dist/LoneShield_${{ steps.version.outputs.version }}_x64-setup.exe

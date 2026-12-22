@@ -173,8 +173,32 @@ pub fn decrypt_backup(bytes: &[u8], password: &str) -> Result<PersistedState, St
 }
 
 pub fn write_backup_file(path: &Path, state: &PersistedState, password: &str) -> Result<(), String> {
+    use std::io::Write;
     let blob = encrypt_backup(state, password)?;
-    std::fs::write(path, blob).map_err(|e| format!("Failed to write backup file: {e}"))
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("Create dir error: {e}"))?;
+    }
+    let tmp = path.with_extension(format!("tmp-{}", crate::state::new_id()));
+    let write_res = (|| -> Result<(), String> {
+        let mut f = std::fs::File::create(&tmp)
+            .map_err(|e| format!("Failed to create temp backup file: {e}"))?;
+        f.write_all(&blob)
+            .map_err(|e| format!("Failed to write backup file: {e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("Failed to flush backup file: {e}"))?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Failed to finalize backup file: {e}")
+    })
 }
 
 pub fn read_backup_file(path: &Path, password: &str) -> Result<PersistedState, String> {
