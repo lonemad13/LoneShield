@@ -56,6 +56,7 @@ pub fn render_home(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot)
                         .gap(12)
                         .items_stretch()
                         .children(|ui| {
+                            render_home_subscription_alert(ui, app, snap);
                             render_unified_kpi_strip(ui, app, snap);
                             render_speed_waveform_card(ui, app, snap);
                             render_activity_and_usage_card(ui, app, snap);
@@ -868,6 +869,133 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
             ConnectionState::Disconnected | ConnectionState::Error => app.trigger_connect(),
             ConnectionState::Stopping => {}
         }
+    }
+}
+
+/// Slim, dismissible notice bar shown on Home when the active subscription has a version/update
+/// notice (e.g. `v3.3.1 | آپدیت کنید`), low data, or expiration alert.
+fn render_home_subscription_alert(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
+    let active_sub_id = snap
+        .persisted
+        .active_server_id
+        .as_ref()
+        .and_then(|aid| snap.persisted.servers.iter().find(|s| &s.id == aid))
+        .and_then(|s| s.subscription_id.as_ref());
+
+    let sub = active_sub_id
+        .and_then(|sid| snap.persisted.subscriptions.iter().find(|s| &s.id == sid))
+        .or_else(|| snap.persisted.subscriptions.first());
+
+    let Some(sub) = sub else {
+        return;
+    };
+
+    let pal = theme::palette();
+    let dark = theme::is_dark();
+    let rtl = is_rtl();
+
+    let alert_info: Option<(String, Color)> = if sub.is_expired() {
+        Some((
+            format!("{} — {}", sub.name, t!("dash-sub-expired")),
+            pal.danger,
+        ))
+    } else if let Some(notice) = sub
+        .info_notices
+        .iter()
+        .find(|n| crate::ui::servers::is_update_or_version_notice(n))
+    {
+        Some((format!("{} · {}", sub.name, notice), pal.warning))
+    } else if sub.is_low_data() {
+        Some((
+            format!("{} — {}", sub.name, t!("dash-sub-low")),
+            pal.warning,
+        ))
+    } else {
+        None
+    };
+
+    let Some((msg, accent)) = alert_info else {
+        return;
+    };
+    if app.dismissed_home_notice.as_deref() == Some(msg.as_str()) {
+        return;
+    }
+
+    let mut open_servers = false;
+    let mut dismiss = false;
+    ui.row()
+        .w_fill()
+        .px(12)
+        .py(6)
+        .gap(8)
+        .bg(accent.alpha(if dark { 0.11 } else { 0.08 }))
+        .border(1, accent.alpha(0.32))
+        .rounded(10)
+        .items_center()
+        .justify_between()
+        .children(|ui| {
+            let draw_text = |ui: &mut Ui<'_>| {
+                ui.row().items_center().gap(7).children(|ui| {
+                    if rtl {
+                        ui.text(&msg)
+                            .text_sm()
+                            .font_medium()
+                            .text_color(accent)
+                            .truncate();
+                        ui.icon(IconName::Info).text_color(accent);
+                    } else {
+                        ui.icon(IconName::Info).text_color(accent);
+                        ui.text(&msg)
+                            .text_sm()
+                            .font_medium()
+                            .text_color(accent)
+                            .truncate();
+                    }
+                });
+            };
+            let mut draw_actions = |ui: &mut Ui<'_>| {
+                ui.row().items_center().gap(4).children(|ui| {
+                    let mut draw_view = |ui: &mut Ui<'_>| {
+                        if ui.button(t!("dash-sub-view")).ghost().small().clicked() {
+                            open_servers = true;
+                        }
+                    };
+                    let mut draw_x = |ui: &mut Ui<'_>| {
+                        if ui
+                            .button(t!("action-close"))
+                            .icon(IconName::Close)
+                            .icon_only()
+                            .ghost()
+                            .small()
+                            .tooltip(t!("action-close"))
+                            .clicked()
+                        {
+                            dismiss = true;
+                        }
+                    };
+                    if rtl {
+                        draw_x(ui);
+                        draw_view(ui);
+                    } else {
+                        draw_view(ui);
+                        draw_x(ui);
+                    }
+                });
+            };
+            if rtl {
+                draw_actions(ui);
+                draw_text(ui);
+            } else {
+                draw_text(ui);
+                draw_actions(ui);
+            }
+        });
+
+    if open_servers {
+        app.page = Page::Servers;
+    }
+    if dismiss {
+        app.dismissed_home_notice = Some(msg);
     }
 }
 
@@ -1864,7 +1992,7 @@ fn render_add_game_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
 }
 
 /// Maps well-known Windows process names to a semantic category icon + soft accent color.
-fn app_process_badge(process: &str) -> (IconName, Color) {
+pub fn app_process_badge(process: &str) -> (IconName, Color) {
     let pal = theme::palette();
     let lower = process.to_ascii_lowercase();
     if [

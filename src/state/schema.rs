@@ -637,6 +637,16 @@ pub enum RulePriority {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
+pub enum AppSplitMode {
+    /// Normal mode: all apps follow Smart/Global routing with optional per-app overrides.
+    #[default]
+    AllApps,
+    /// Whitelist mode: ONLY apps in `split_tunnel_apps` use the proxy tunnel; all other apps go Direct.
+    OnlySelected,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
 pub enum InterfaceMode {
     #[default]
     Simple,
@@ -768,6 +778,18 @@ pub struct AppSettings {
     /// Automatically refresh subscriptions and ping all servers when LoneShield opens.
     #[serde(default = "default_true")]
     pub auto_refresh_on_startup: bool,
+    /// Automatically connect to the fastest server after startup refresh & ping complete.
+    #[serde(default = "default_false")]
+    pub auto_connect_on_startup: bool,
+    /// Automatically reconnect the active tunnel when Windows wakes from sleep or switches networks.
+    #[serde(default = "default_true")]
+    pub auto_reconnect_on_network_change: bool,
+    /// Per-app split tunneling mode (`all_apps` vs `only_selected` whitelist).
+    #[serde(default)]
+    pub app_split_mode: AppSplitMode,
+    /// Lowercase `.exe` executables routed through the proxy when `app_split_mode == OnlySelected`.
+    #[serde(default)]
+    pub split_tunnel_apps: Vec<String>,
     /// Executables bypassed before sniffing/DNS hijack in Gaming mode.
     pub games: Vec<String>,
     /// Enable TLS fragmentation globally for TLS-based proxies if not explicitly configured on node.
@@ -869,6 +891,10 @@ impl Default for AppSettings {
             failover_threshold: 3,
             subscription_refresh: RefreshInterval::Hours6,
             auto_refresh_on_startup: true,
+            auto_connect_on_startup: false,
+            auto_reconnect_on_network_change: true,
+            app_split_mode: AppSplitMode::AllApps,
+            split_tunnel_apps: Vec::new(),
             games: Vec::new(),
             tls_fragment_default: false,
             auto_select_fastest: false,

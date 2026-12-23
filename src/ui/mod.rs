@@ -118,6 +118,112 @@ pub enum HotkeyState {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayIconKind {
+    Idle,
+    Connected,
+    Pending,
+    Error,
+}
+
+impl TrayIconKind {
+    fn from_state(state: ConnectionState) -> Self {
+        match state {
+            ConnectionState::Connected => Self::Connected,
+            ConnectionState::Starting | ConnectionState::Reconnecting | ConnectionState::Stopping => {
+                Self::Pending
+            }
+            ConnectionState::Error => Self::Error,
+            ConnectionState::Disconnected => Self::Idle,
+        }
+    }
+}
+
+struct TrayIconSet {
+    idle: Bitmap,
+    connected: Bitmap,
+    pending: Bitmap,
+    error: Bitmap,
+}
+
+impl TrayIconSet {
+    fn build() -> Option<Self> {
+        let idle = Bitmap::from_png(TRAY_PNG).ok()?;
+        let connected = stamp_tray_status_dot(&idle, [34, 197, 94]); // Emerald
+        let pending = stamp_tray_status_dot(&idle, [245, 158, 11]); // Amber
+        let error = stamp_tray_status_dot(&idle, [239, 68, 68]); // Rose
+        Some(Self {
+            idle,
+            connected,
+            pending,
+            error,
+        })
+    }
+
+    fn get(&self, kind: TrayIconKind) -> &Bitmap {
+        match kind {
+            TrayIconKind::Idle => &self.idle,
+            TrayIconKind::Connected => &self.connected,
+            TrayIconKind::Pending => &self.pending,
+            TrayIconKind::Error => &self.error,
+        }
+    }
+}
+
+/// Stamps a crisp antialiased circular status badge (with dark contrast halo) onto the
+/// bottom-right corner of the tray bitmap so VPN status is unmistakable on both light & dark taskbars.
+fn stamp_tray_status_dot(base: &Bitmap, fill: [u8; 3]) -> Bitmap {
+    let (w, h) = base.size();
+    let mut px = base.rgba().to_vec();
+    let wf = w as f32;
+    let hf = h as f32;
+    let cx = wf * 0.76;
+    let cy = hf * 0.76;
+    let r_fill = (wf.min(hf) * 0.175).max(3.0);
+    let r_ring = r_fill + (wf.min(hf) * 0.055).max(1.2);
+    let ring_rgb = [15.0_f32, 23.0, 42.0];
+    let fill_rgb = [fill[0] as f32, fill[1] as f32, fill[2] as f32];
+
+    for y in 0..h {
+        for x in 0..w {
+            let dx = (x as f32 + 0.5) - cx;
+            let dy = (y as f32 + 0.5) - cy;
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist > r_ring + 1.0 {
+                continue;
+            }
+            let outer_cov = (r_ring + 0.5 - dist).clamp(0.0, 1.0);
+            if outer_cov <= 0.0 {
+                continue;
+            }
+            let inner_cov = (r_fill + 0.5 - dist).clamp(0.0, 1.0);
+            let sr = ring_rgb[0] * (1.0 - inner_cov) + fill_rgb[0] * inner_cov;
+            let sg = ring_rgb[1] * (1.0 - inner_cov) + fill_rgb[1] * inner_cov;
+            let sb = ring_rgb[2] * (1.0 - inner_cov) + fill_rgb[2] * inner_cov;
+
+            let idx = ((y * w + x) * 4) as usize;
+            let da = px[idx + 3] as f32 / 255.0;
+            let out_a = outer_cov + da * (1.0 - outer_cov);
+            if out_a > 0.0001 {
+                let dr = px[idx] as f32;
+                let dg = px[idx + 1] as f32;
+                let db = px[idx + 2] as f32;
+                px[idx] = ((sr * outer_cov + dr * da * (1.0 - outer_cov)) / out_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                px[idx + 1] = ((sg * outer_cov + dg * da * (1.0 - outer_cov)) / out_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                px[idx + 2] = ((sb * outer_cov + db * da * (1.0 - outer_cov)) / out_a)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                px[idx + 3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Bitmap::from_rgba(w, h, px).unwrap_or_else(|| base.clone())
+}
+
 enum BgResult {
     Connected(Result<(), String>),
     Disconnected(Result<(), String>),
@@ -162,8 +268,11 @@ pub struct LoneShieldApp {
     window_open: bool,
     started: bool,
     startup_sync_done: bool,
+    pending_startup_connect: bool,
     instance: Option<SingleInstance>,
     tray: Option<Tray>,
+    tray_icons: Option<TrayIconSet>,
+    tray_icon_kind: Option<TrayIconKind>,
     tray_key: Option<(u64, ConnectionState, bool, bool)>,
     tray_server_name: String,
     shortcuts: Option<GlobalShortcuts>,
@@ -222,6 +331,10 @@ pub struct LoneShieldApp {
     pub import_rules_text: String,
     pub route_test_host: String,
     pub route_test_app: String,
+    pub split_apps_catalog: Vec<RunningApp>,
+    pub split_search: String,
+    pub split_custom_exe: String,
+    pub dismissed_home_notice: Option<String>,
 
     pub lan_ip: Option<String>,
     pub lan_ip_fetched: bool,
@@ -310,8 +423,11 @@ impl LoneShieldApp {
             window_open: !start_hidden,
             started: false,
             startup_sync_done: false,
+            pending_startup_connect: false,
             instance,
             tray: None,
+            tray_icons: None,
+            tray_icon_kind: None,
             tray_key: None,
             tray_server_name: String::new(),
             shortcuts: None,
@@ -364,6 +480,10 @@ impl LoneShieldApp {
             import_rules_text: String::new(),
             route_test_host: String::new(),
             route_test_app: String::new(),
+            split_apps_catalog: Vec::new(),
+            split_search: String::new(),
+            split_custom_exe: String::new(),
+            dismissed_home_notice: None,
             lan_ip: None,
             lan_ip_fetched: false,
             lan_draft: None,
@@ -441,6 +561,10 @@ impl LoneShieldApp {
                     d.auto_failover = updated.auto_failover;
                     d.subscription_refresh = updated.subscription_refresh;
                     d.auto_refresh_on_startup = updated.auto_refresh_on_startup;
+                    d.auto_connect_on_startup = updated.auto_connect_on_startup;
+                    d.auto_reconnect_on_network_change = updated.auto_reconnect_on_network_change;
+                    d.app_split_mode = updated.app_split_mode;
+                    d.split_tunnel_apps = updated.split_tunnel_apps;
                     d.games = updated.games;
                     d.tls_fragment_default = updated.tls_fragment_default;
                     d.auto_select_fastest = updated.auto_select_fastest;
@@ -519,6 +643,10 @@ impl LoneShieldApp {
 
     pub fn refresh_running_apps(&mut self) {
         self.running_apps = autostart::running_programs();
+    }
+
+    pub fn refresh_split_apps(&mut self) {
+        self.split_apps_catalog = autostart::discover_split_tunnel_apps();
     }
 
     pub fn trigger_connect(&mut self) {
@@ -739,14 +867,25 @@ impl LoneShieldApp {
         });
     }
 
-    /// Runs once when the app window opens: refreshes auto-update subscriptions first, then pings all servers.
+    /// Runs once when the app window opens: refreshes auto-update subscriptions first, then pings all servers,
+    /// and optionally auto-connects to the fastest server when `auto_connect_on_startup` is enabled.
     fn trigger_startup_sync(&mut self, snap: &AppSnapshot) {
-        let has_auto_subs = snap
-            .persisted
-            .subscriptions
-            .iter()
-            .any(|s| s.auto_update);
+        let s = &snap.persisted.settings;
+        let want_connect = s.auto_connect_on_startup
+            && snap.singbox_found
+            && !snap.tunnel.state.is_active()
+            && !self.is_tunnel_busy();
+
+        if !s.auto_refresh_on_startup {
+            if want_connect && !snap.persisted.servers.is_empty() {
+                self.trigger_connect();
+            }
+            return;
+        }
+
+        let has_auto_subs = snap.persisted.subscriptions.iter().any(|sub| sub.auto_update);
         if has_auto_subs {
+            self.pending_startup_connect = want_connect;
             let ctrl = Arc::clone(&self.ctrl);
             self.spawn_job("refresh-all", async move {
                 // Brief grace window so stale-session recovery settles before initial network calls.
@@ -755,6 +894,7 @@ impl LoneShieldApp {
                 BgResult::StartupSubsRefreshed(ok, fail)
             });
         } else if !snap.persisted.servers.is_empty() {
+            self.pending_startup_connect = want_connect;
             let ctrl = Arc::clone(&self.ctrl);
             self.spawn_job("test-all", async move {
                 tokio::time::sleep(Duration::from_millis(350)).await;
@@ -762,6 +902,29 @@ impl LoneShieldApp {
                 BgResult::AllTestedSilent(ok)
             });
         }
+    }
+
+    fn finish_pending_startup_connect(&mut self) {
+        if !self.pending_startup_connect {
+            return;
+        }
+        self.pending_startup_connect = false;
+        let snap = self.ctrl.snapshot();
+        if snap.tunnel.state.is_active()
+            || self.is_tunnel_busy()
+            || !snap.singbox_found
+            || snap.persisted.servers.is_empty()
+        {
+            return;
+        }
+        if snap.persisted.settings.auto_select_fastest {
+            self.trigger_connect();
+            return;
+        }
+        if let Some(best_id) = self.ctrl.fastest_cached_server_id() {
+            let _ = self.ctrl.set_active_server(best_id);
+        }
+        self.trigger_connect();
     }
 
     pub fn trigger_select_fastest(&mut self) {
@@ -929,7 +1092,18 @@ impl LoneShieldApp {
                     }
                 }
                 BgResult::StartupSubsRefreshed(_ok, _fail) => {
-                    self.trigger_test_all_silent();
+                    let has_servers = !self
+                        .ctrl
+                        .data
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .servers
+                        .is_empty();
+                    if has_servers {
+                        self.trigger_test_all_silent();
+                    } else {
+                        self.pending_startup_connect = false;
+                    }
                 }
                 BgResult::ServerTested(_id, Ok(ms)) => {
                     self.pending_toasts
@@ -939,8 +1113,11 @@ impl LoneShieldApp {
                 BgResult::AllTested(ok) => {
                     self.pending_toasts
                         .push(t!("toast-all-tested", count = ok).to_string());
+                    self.finish_pending_startup_connect();
                 }
-                BgResult::AllTestedSilent(_ok) => {}
+                BgResult::AllTestedSilent(_ok) => {
+                    self.finish_pending_startup_connect();
+                }
                 BgResult::SpeedTested(_id, Ok((dl, ul))) => {
                     let dl_s = format!("{dl:.1}");
                     let ul_s = format!("{ul:.1}");
@@ -1104,6 +1281,13 @@ impl LoneShieldApp {
         } else {
             state_label(snap.tunnel.state)
         };
+        let desired_icon = TrayIconKind::from_state(snap.tunnel.state);
+        if self.tray_icon_kind != Some(desired_icon) {
+            if let Some(icons) = &self.tray_icons {
+                tray.set_icon(icons.get(desired_icon));
+                self.tray_icon_kind = Some(desired_icon);
+            }
+        }
         tray.set_tooltip(&format!("LoneShield: {status_text}"));
 
         let toggle_id = if active { "disconnect" } else { "connect" };
@@ -2441,6 +2625,7 @@ impl App for LoneShieldApp {
             && !ui.is_dialog_open("remove-sub")
             && !ui.is_dialog_open("share-server")
             && !ui.is_dialog_open("add-game")
+            && !ui.is_dialog_open("split-tunnel")
         {
             if let Some(sc) = Shortcut::parse("ctrl-v") {
                 if ui.shortcut_pressed(sc) {
@@ -2505,10 +2690,12 @@ impl App for LoneShieldApp {
             if let Ok(notif) = Notifications::new("LoneShield", waker.clone()) {
                 self.notifications = Some(notif);
             }
-            if let Ok(tray_bmp) = Bitmap::from_png(TRAY_PNG) {
-                if let Ok(tray) = Tray::new(APP_INSTANCE_ID, &tray_bmp) {
+            if let Some(icons) = TrayIconSet::build() {
+                if let Ok(tray) = Tray::new(APP_INSTANCE_ID, &icons.idle) {
                     tray.wake_with(waker.clone());
                     self.tray = Some(tray);
+                    self.tray_icons = Some(icons);
+                    self.tray_icon_kind = Some(TrayIconKind::Idle);
                 }
             }
             if let Ok(sc) = GlobalShortcuts::new(APP_INSTANCE_ID) {
@@ -2615,9 +2802,7 @@ impl App for LoneShieldApp {
         let snap = self.ctrl.snapshot();
         if self.window_open && !self.splash.is_visible() && !self.startup_sync_done {
             self.startup_sync_done = true;
-            if snap.persisted.settings.auto_refresh_on_startup {
-                self.trigger_startup_sync(&snap);
-            }
+            self.trigger_startup_sync(&snap);
         }
         self.sync_hotkey(snap.persisted.settings.global_hotkey_enabled);
         self.sync_tray(&snap);

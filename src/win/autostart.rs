@@ -123,3 +123,46 @@ pub fn running_programs() -> Vec<RunningApp> {
         .map(|(exe, title)| RunningApp { exe, title })
         .collect()
 }
+
+/// Curated popular desktop executables merged after live visible apps in the Split Tunneling
+/// picker so users can toggle browsers, messengers, dev tools, and launchers even when closed.
+const COMMON_DESKTOP_APPS: &[(&str, &str)] = &[
+    ("chrome.exe", "Google Chrome"),
+    ("msedge.exe", "Microsoft Edge"),
+    ("firefox.exe", "Mozilla Firefox"),
+    ("brave.exe", "Brave Browser"),
+    ("opera.exe", "Opera"),
+    ("vivaldi.exe", "Vivaldi"),
+    ("telegram.exe", "Telegram Desktop"),
+    ("discord.exe", "Discord"),
+    ("whatsapp.exe", "WhatsApp"),
+    ("slack.exe", "Slack"),
+    ("spotify.exe", "Spotify"),
+    ("code.exe", "Visual Studio Code"),
+    ("cursor.exe", "Cursor"),
+    ("windsurf.exe", "Windsurf"),
+    ("steam.exe", "Steam"),
+    ("epicgameslauncher.exe", "Epic Games Launcher"),
+    ("battle.net.exe", "Battle.net"),
+    ("idman.exe", "Internet Download Manager"),
+    ("qbittorrent.exe", "qBittorrent"),
+    ("eitaa.exe", "Eitaa (ایتا)"),
+    ("bale.exe", "Bale (بله)"),
+    ("rubika.exe", "Rubika (روبیکا)"),
+    ("shad.exe", "Shad (شاد)"),
+];
+
+/// Returns live running Windows apps merged with curated popular desktop apps (deduplicated by `.exe`).
+pub fn discover_split_tunnel_apps() -> Vec<RunningApp> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    for app in running_programs() {
+        map.entry(app.exe).or_insert(app.title);
+    }
+    for &(exe, label) in COMMON_DESKTOP_APPS {
+        map.entry(exe.to_string())
+            .or_insert_with(|| label.to_string());
+    }
+    map.into_iter()
+        .map(|(exe, title)| RunningApp { exe, title })
+        .collect()
+}

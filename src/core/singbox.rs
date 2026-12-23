@@ -6,8 +6,8 @@
 use crate::core::datasets::ResolvedDatasets;
 use crate::state::packs::expand_effective_rules;
 use crate::state::{
-    AppSettings, DnsProtocol, ProtocolConfig, RoutingMode, RoutingRule, RuleAction, RuleKind,
-    RulePriority, ServerNode, TlsConfig, TransportConfig, TunnelMode,
+    AppSettings, AppSplitMode, DnsProtocol, ProtocolConfig, RoutingMode, RoutingRule, RuleAction,
+    RuleKind, RulePriority, ServerNode, TlsConfig, TransportConfig, TunnelMode,
 };
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
@@ -484,6 +484,23 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         "prefer_ipv4"
     };
 
+    let split_app_regexes: Vec<String> =
+        if settings.app_split_mode == AppSplitMode::OnlySelected {
+            let mut list: Vec<String> = settings
+                .split_tunnel_apps
+                .iter()
+                .map(|a| a.trim())
+                .filter(|a| !a.is_empty())
+                .map(process_path_regex)
+                .collect();
+            list.sort();
+            list.dedup();
+            list
+        } else {
+            Vec::new()
+        };
+    let split_whitelist_active = !split_app_regexes.is_empty();
+
     if settings.routing_mode == RoutingMode::Smart {
         let dns_lists = collect_dns_rule_lists(&effective_rules);
 
@@ -556,6 +573,28 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
             }
         }
     }
+
+    // In Whitelist Split Tunneling mode, ONLY selected apps (and LAN share clients) use remote DNS;
+    // every unselected Windows process falls through to `dns-direct`.
+    if split_whitelist_active {
+        dns_rules.push(json!({
+            "process_path_regex": split_app_regexes,
+            "action": "route",
+            "server": DNS_PROXY
+        }));
+        if settings.lan_share {
+            dns_rules.push(json!({
+                "inbound": ["lan-in"],
+                "action": "route",
+                "server": DNS_PROXY
+            }));
+        }
+    }
+    let dns_final = if split_whitelist_active {
+        DNS_DIRECT
+    } else {
+        DNS_PROXY
+    };
 
     // 4. Route Rules
     let mut route_rules = Vec::new();
@@ -686,12 +725,31 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         }
     }
 
+    if split_whitelist_active {
+        route_rules.push(json!({
+            "process_path_regex": split_app_regexes,
+            "outbound": OUTBOUND_PROXY
+        }));
+        if settings.lan_share {
+            route_rules.push(json!({
+                "inbound": ["lan-in"],
+                "outbound": OUTBOUND_PROXY
+            }));
+        }
+    }
+
+    let route_final = if split_whitelist_active {
+        OUTBOUND_DIRECT
+    } else {
+        OUTBOUND_PROXY
+    };
+
     let mut route_obj = json!({
         "auto_detect_interface": true,
         "find_process": true,
         "default_domain_resolver": DNS_DIRECT,
         "rules": route_rules,
-        "final": OUTBOUND_PROXY
+        "final": route_final
     });
     if !rule_sets.is_empty() {
         route_obj["rule_set"] = Value::Array(rule_sets);
@@ -705,7 +763,7 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         "dns": {
             "servers": dns_servers,
             "rules": dns_rules,
-            "final": DNS_PROXY,
+            "final": dns_final,
             "strategy": dns_strategy
         },
         "inbounds": inbounds,
@@ -1762,6 +1820,46 @@ mod tests {
                 && r["process_path_regex"]
                     .as_array()
                     .is_some_and(|arr| arr.iter().any(|v| v.as_str().unwrap_or("").contains("eitaa")))
+        }));
+    }
+
+    #[test]
+    fn split_tunnel_whitelist_routes_only_selected_apps_and_dns_through_proxy() {
+        let node = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        let settings = AppSettings {
+            routing_mode: RoutingMode::Smart,
+            app_split_mode: AppSplitMode::OnlySelected,
+            split_tunnel_apps: vec!["chrome.exe".into(), "telegram.exe".into()],
+            ..Default::default()
+        };
+        let cfg = compile_tunnel_config(&CompileInput {
+            node: Some(&node),
+            all_nodes: std::slice::from_ref(&node),
+            settings: &settings,
+            rules: &[],
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+            probe_port: Some(19092),
+        })
+        .unwrap();
+
+        assert_eq!(cfg["route"]["final"], OUTBOUND_DIRECT);
+        assert_eq!(cfg["dns"]["final"], DNS_DIRECT);
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        assert!(route_rules.iter().any(|r| {
+            r["outbound"] == OUTBOUND_PROXY
+                && r["process_path_regex"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v.as_str().unwrap_or("").contains("chrome")))
+        }));
+        let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
+        assert!(dns_rules.iter().any(|r| {
+            r["server"] == DNS_PROXY
+                && r["process_path_regex"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|v| v.as_str().unwrap_or("").contains("telegram")))
         }));
     }
 }

@@ -26,11 +26,11 @@ use crate::state::{
     FALLBACK_DIRECT_DNS,
 };
 use crate::win::{
-    autostart, firewall, is_elevated, proxy, resolve_physical_dns, resolve_physical_interface,
-    updater, CREATE_NO_WINDOW,
+    autostart, firewall, is_elevated, physical_network_signature, proxy, resolve_physical_dns,
+    resolve_physical_interface, updater, CREATE_NO_WINDOW,
 };
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::{mpsc, Notify};
@@ -48,6 +48,17 @@ struct AtomicResetGuard<'a>(&'a AtomicBool);
 impl Drop for AtomicResetGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+struct PingProgressGuard<'a> {
+    done: &'a AtomicUsize,
+    total: &'a AtomicUsize,
+}
+impl Drop for PingProgressGuard<'_> {
+    fn drop(&mut self) {
+        self.done.store(0, Ordering::Release);
+        self.total.store(0, Ordering::Release);
     }
 }
 
@@ -80,6 +91,8 @@ pub struct AppController {
     waker: Mutex<Option<cpui::Waker>>,
     latencies: Mutex<HashMap<String, Option<u64>>>,
     speeds: Mutex<HashMap<String, SpeedResult>>,
+    ping_done: AtomicUsize,
+    ping_total: AtomicUsize,
     dirty_traffic: AtomicBool,
     failover_in_progress: AtomicBool,
     side_effect_tx: Mutex<Option<mpsc::UnboundedSender<SideEffect>>>,
@@ -139,6 +152,8 @@ impl AppController {
             waker: Mutex::new(None),
             latencies: Mutex::new(HashMap::new()),
             speeds: Mutex::new(HashMap::new()),
+            ping_done: AtomicUsize::new(0),
+            ping_total: AtomicUsize::new(0),
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
             side_effect_tx: Mutex::new(None),
@@ -183,6 +198,8 @@ impl AppController {
             waker: Mutex::new(None),
             latencies: Mutex::new(HashMap::new()),
             speeds: Mutex::new(HashMap::new()),
+            ping_done: AtomicUsize::new(0),
+            ping_total: AtomicUsize::new(0),
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
             side_effect_tx: Mutex::new(None),
@@ -348,6 +365,39 @@ impl AppController {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    /// Lock-free live `(completed, total)` counter for active batch ping operations.
+    pub fn ping_progress(&self) -> (usize, usize) {
+        (
+            self.ping_done.load(Ordering::Acquire),
+            self.ping_total.load(Ordering::Acquire),
+        )
+    }
+
+    /// Returns the ID of the lowest-latency reachable server from the current latency cache.
+    pub fn fastest_cached_server_id(&self) -> Option<String> {
+        let server_ids: HashSet<String> = self
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .servers
+            .iter()
+            .map(|s| s.id.clone())
+            .collect();
+        self.latencies
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|(id, ms)| {
+                if server_ids.contains(id) {
+                    ms.map(|v| (id.clone(), v))
+                } else {
+                    None
+                }
+            })
+            .min_by_key(|(_, ms)| *ms)
+            .map(|(id, _)| id)
     }
 
     pub fn set_demo_metrics(&self, id: &str, latency_ms: Option<u64>, speed: Option<SpeedResult>) {
@@ -582,21 +632,158 @@ impl AppController {
             }
         });
 
-        // 4. Unified Auto-Failover Watchdog + periodic traffic persistence
+        // 4. Unified Auto-Failover + Sleep/Wake & Network-Change Recovery Watchdog + traffic persistence
         let c4 = Arc::clone(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(5));
             let mut save_counter = 0u32;
+            let mut last_wall_secs = crate::state::now_secs();
+            let mut net_gen: Option<u64> = None;
+            let mut baseline_sig: Option<String> = None;
+            let mut pending_sig: Option<String> = None;
+
             loop {
                 ticker.tick().await;
+                let now_s = crate::state::now_secs();
+                let wall_jump = now_s.saturating_sub(last_wall_secs);
+                last_wall_secs = now_s;
+
                 save_counter = save_counter.wrapping_add(1);
                 if save_counter.is_multiple_of(12) && c4.dirty_traffic.swap(false, Ordering::AcqRel)
                 {
                     let _ = c4.save();
                 }
+
+                let snap = c4.supervisor.snapshot();
+                if snap.state != ConnectionState::Connected {
+                    net_gen = None;
+                    baseline_sig = None;
+                    pending_sig = None;
+                    continue;
+                }
+
+                let cur_gen = c4.supervisor.generation();
+                let auto_net_rec = c4
+                    .data
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .settings
+                    .auto_reconnect_on_network_change;
+
+                if auto_net_rec {
+                    let woke_from_sleep = wall_jump >= 20;
+                    let cur_sig = tokio::task::spawn_blocking(|| {
+                        physical_network_signature(TUN_ADAPTER_NAME)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+
+                    if net_gen != Some(cur_gen) {
+                        net_gen = Some(cur_gen);
+                        baseline_sig = cur_sig.clone();
+                        pending_sig = None;
+                    } else if woke_from_sleep {
+                        // System resumed from Sleep/Hibernate: wait briefly for Wi-Fi/DHCP if offline, then reconnect.
+                        let online = if cur_sig.is_some() {
+                            true
+                        } else {
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            tokio::task::spawn_blocking(|| {
+                                physical_network_signature(TUN_ADAPTER_NAME)
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some()
+                        };
+                        if online {
+                            c4.reconnect_after_network_event(cur_gen, "System wake from sleep")
+                                .await;
+                            net_gen = None;
+                            baseline_sig = None;
+                            pending_sig = None;
+                            continue;
+                        }
+                    } else if let Some(new_sig) = cur_sig {
+                        if baseline_sig.as_deref() != Some(new_sig.as_str()) {
+                            if baseline_sig.is_none() {
+                                // Came back online after brief network drop -> reconnect immediately!
+                                c4.reconnect_after_network_event(
+                                    cur_gen,
+                                    "Network link restored",
+                                )
+                                .await;
+                                net_gen = None;
+                                baseline_sig = None;
+                                pending_sig = None;
+                                continue;
+                            } else if pending_sig.as_deref() == Some(new_sig.as_str()) {
+                                // Confirmed physical network/DNS switch across 2 ticks -> reconnect!
+                                c4.reconnect_after_network_event(
+                                    cur_gen,
+                                    "Active network interface changed",
+                                )
+                                .await;
+                                net_gen = None;
+                                baseline_sig = None;
+                                pending_sig = None;
+                                continue;
+                            } else {
+                                pending_sig = Some(new_sig);
+                            }
+                        } else {
+                            pending_sig = None;
+                        }
+                    } else {
+                        // Physical adapter currently offline; remember so recovery triggers on return.
+                        baseline_sig = None;
+                        pending_sig = None;
+                    }
+                }
+
                 c4.check_auto_failover().await;
             }
         });
+    }
+
+    async fn reconnect_after_network_event(self: &Arc<Self>, start_gen: u64, reason: &str) {
+        if self.supervisor.generation() != start_gen
+            || self.supervisor.snapshot().state != ConnectionState::Connected
+        {
+            return;
+        }
+        if self
+            .failover_in_progress
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let _reset_guard = AtomicResetGuard(&self.failover_in_progress);
+        if self.supervisor.generation() != start_gen
+            || self.supervisor.snapshot().state != ConnectionState::Connected
+        {
+            return;
+        }
+        self.logbook
+            .push_system("info", format!("{reason} — reconnecting tunnel cleanly"));
+        self.supervisor.update_snapshot_if_gen(start_gen, |s| {
+            if s.state == ConnectionState::Connected {
+                s.state = ConnectionState::Reconnecting;
+            }
+        });
+        self.wake_ui();
+        if let Err(e) = self.connect().await {
+            self.logbook
+                .push_system("error", format!("Auto-reconnect after network change failed: {e}"));
+            self.supervisor.update_snapshot_if_gen(start_gen, |s| {
+                if s.state == ConnectionState::Reconnecting {
+                    s.state = ConnectionState::Connected;
+                }
+            });
+            self.wake_ui();
+        }
     }
 
     async fn check_auto_failover(self: &Arc<Self>) {
@@ -1409,6 +1596,17 @@ impl AppController {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             (g.servers.clone(), g.settings.ping_mode)
         };
+        if nodes.is_empty() {
+            return 0;
+        }
+        self.ping_done.store(0, Ordering::Release);
+        self.ping_total.store(nodes.len(), Ordering::Release);
+        let _prog_guard = PingProgressGuard {
+            done: &self.ping_done,
+            total: &self.ping_total,
+        };
+        self.wake_ui();
+
         let c = Arc::clone(self);
         let results = match ping_mode {
             PingMode::Tcp => {
@@ -1417,6 +1615,7 @@ impl AppController {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .insert(id.to_string(), latency);
+                    c.ping_done.fetch_add(1, Ordering::AcqRel);
                     c.wake_ui();
                 })
                 .await
@@ -1438,13 +1637,17 @@ impl AppController {
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .insert(id.to_string(), latency);
+                        c.ping_done.fetch_add(1, Ordering::AcqRel);
                         c.wake_ui();
                     },
                 )
                 .await
             }
         };
-        results.into_iter().filter(|(_, ms)| ms.is_some()).count()
+        let ok = results.into_iter().filter(|(_, ms)| ms.is_some()).count();
+        drop(_prog_guard);
+        self.wake_ui();
+        ok
     }
 
     async fn find_fastest_from(self: &Arc<Self>, nodes: Vec<ServerNode>) -> Option<(String, u64)> {
@@ -1453,6 +1656,14 @@ impl AppController {
         let Ok(env) = self.resolve_probe_env().await else {
             return None;
         };
+        self.ping_done.store(0, Ordering::Release);
+        self.ping_total.store(nodes.len(), Ordering::Release);
+        let _prog_guard = PingProgressGuard {
+            done: &self.ping_done,
+            total: &self.ping_total,
+        };
+        self.wake_ui();
+
         let c = Arc::clone(self);
         let results = measure_batch_relay_delays(
             &env.singbox,
@@ -1467,6 +1678,7 @@ impl AppController {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .insert(id.to_string(), latency);
+                c.ping_done.fetch_add(1, Ordering::AcqRel);
                 c.wake_ui();
             },
         )
@@ -1475,6 +1687,7 @@ impl AppController {
             .into_iter()
             .filter_map(|(id, ms)| ms.map(|v| (id, v)))
             .min_by_key(|(_, ms)| *ms);
+        drop(_prog_guard);
         self.wake_ui();
         best
     }
@@ -1506,6 +1719,24 @@ impl AppController {
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.rules = clean;
+        }
+        self.save()?;
+        self.wake_ui();
+        Ok(())
+    }
+
+    /// Adds or removes an executable from `settings.split_tunnel_apps` (Whitelist Split Tunneling).
+    pub fn set_split_tunnel_app(&self, exe: &str, selected: bool) -> Result<(), String> {
+        let prog = crate::state::normalize_program_name(exe)?;
+        {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            g.settings
+                .split_tunnel_apps
+                .retain(|a| !a.eq_ignore_ascii_case(&prog));
+            if selected {
+                g.settings.split_tunnel_apps.push(prog);
+                g.settings.split_tunnel_apps.sort();
+            }
         }
         self.save()?;
         self.wake_ui();

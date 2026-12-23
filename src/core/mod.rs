@@ -155,6 +155,14 @@ pub fn compute_config_fingerprint(
         .collect();
     games.sort();
     games.dedup();
+    let mut split_apps: Vec<String> = settings
+        .split_tunnel_apps
+        .iter()
+        .map(|a| a.trim().to_ascii_lowercase())
+        .filter(|a| !a.is_empty())
+        .collect();
+    split_apps.sort();
+    split_apps.dedup();
 
     let server_payload = if settings.auto_select_fastest {
         let mut keys: Vec<String> = all_servers
@@ -192,6 +200,8 @@ pub fn compute_config_fingerprint(
         "auto_select_fastest": settings.auto_select_fastest,
         "ping_test_url": settings.ping_test_url.trim(),
         "games": games,
+        "app_split_mode": settings.app_split_mode,
+        "split_tunnel_apps": split_apps,
         "lan_share": settings.lan_share,
         "lan_port": settings.lan_port,
         "lan_auth": settings.lan_auth,

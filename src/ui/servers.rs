@@ -520,6 +520,71 @@ pub fn render_servers(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapsh
                 }
             });
 
+        // Slim live progress strip during batch ping or subscription refresh (0px height when idle)
+        let probing = app.is_busy("test-all") || app.is_busy("fastest");
+        let refreshing_subs = app.is_busy("refresh-all");
+        if probing || refreshing_subs {
+            let (done, total) = app.ctrl.ping_progress();
+            let (label, frac) = if probing && total > 0 {
+                let clamped = done.min(total);
+                (
+                    t!("servers-ping-progress", done = clamped, total = total).to_string(),
+                    Some(clamped as f64 / total as f64),
+                )
+            } else if probing {
+                (t!("servers-ping-starting").to_string(), None)
+            } else {
+                (t!("servers-subs-refreshing").to_string(), None)
+            };
+            ui.row()
+                .w_fill()
+                .px(12)
+                .py(6)
+                .gap(10)
+                .bg(pal.primary.alpha(if dark { 0.10 } else { 0.07 }))
+                .border(1, pal.primary.alpha(0.28))
+                .rounded(10)
+                .items_center()
+                .children(|ui| {
+                    let draw_lbl = |ui: &mut Ui<'_>| {
+                        ui.row().items_center().gap(6).children(|ui| {
+                            if rtl {
+                                ui.text(&label)
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(pal.primary_hover)
+                                    .tabular_nums(true);
+                                ui.icon(if probing {
+                                    IconName::Zap
+                                } else {
+                                    IconName::Refresh
+                                })
+                                .text_color(pal.primary_hover);
+                            } else {
+                                ui.icon(if probing {
+                                    IconName::Zap
+                                } else {
+                                    IconName::Refresh
+                                })
+                                .text_color(pal.primary_hover);
+                                ui.text(&label)
+                                    .text_sm()
+                                    .font_medium()
+                                    .text_color(pal.primary_hover)
+                                    .tabular_nums(true);
+                            }
+                        });
+                    };
+                    if rtl {
+                        ui.progress(frac).w_fill();
+                        draw_lbl(ui);
+                    } else {
+                        draw_lbl(ui);
+                        ui.progress(frac).w_fill();
+                    }
+                });
+        }
+
         // Dedicated Server Viewport (fills remaining height; internal scroll ONLY when needed)
         if snap.persisted.servers.is_empty() {
             card_fill(ui, |ui| {
@@ -1402,33 +1467,26 @@ fn render_subscriptions_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                         };
 
                         let draw_quota = |ui: &mut Ui<'_>| {
+                            let count_txt = t!("subs-server-count", count = sub.profile_count).to_string();
                             if let Some(total) = sub.total.filter(|t| *t > 0) {
                                 let used = sub.used_bytes();
                                 let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
-                                let qtxt = format!(
-                                    "{} / {} · {} {}",
-                                    format_bytes(used),
-                                    format_bytes(total),
-                                    sub.profile_count,
-                                    t!("subs-col-count")
-                                );
-                                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                                let bytes_txt = format!("{} / {}", format_bytes(used), format_bytes(total));
+                                ui.row().w_fill().items_center().gap(8).children(|ui| {
                                     if rtl {
-                                        ui.text(&qtxt).text_sm().muted().tabular_nums(true);
+                                        ui.text(&bytes_txt).text_sm().muted().tabular_nums(true);
+                                        ui.text("·").text_sm().muted();
+                                        ui.text(&count_txt).text_sm().muted().tabular_nums(true);
                                         ui.progress(Some(frac)).w_fill();
                                     } else {
                                         ui.progress(Some(frac)).w_fill();
-                                        ui.text(&qtxt).text_sm().muted().tabular_nums(true);
+                                        ui.text(&bytes_txt).text_sm().muted().tabular_nums(true);
+                                        ui.text("·").text_sm().muted();
+                                        ui.text(&count_txt).text_sm().muted().tabular_nums(true);
                                     }
                                 });
                             } else {
-                                ui.text(format!(
-                                    "{} {}",
-                                    sub.profile_count,
-                                    t!("subs-col-count")
-                                ))
-                                .text_sm()
-                                .muted();
+                                ui.text(&count_txt).text_sm().muted().tabular_nums(true);
                             }
                         };
 

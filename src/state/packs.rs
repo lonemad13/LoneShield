@@ -1,7 +1,9 @@
 //! Built-in one-click routing rule packs (AdBlock, AI Tools, Developer Tools, Gaming Stores)
 //! plus a fast deterministic Route Tester mirroring sing-box 1.14 rule precedence.
 
-use crate::state::{RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority, TunnelMode};
+use crate::state::{
+    AppSplitMode, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority, TunnelMode,
+};
 use std::net::IpAddr;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,6 +210,8 @@ pub enum RouteMatchReason {
     PackRule { pack_id: String, value: String },
     CustomRule(String),
     IranTld,
+    SplitTunnelProxy(String),
+    SplitTunnelBypass,
     GlobalDefault,
     SmartDefault,
 }
@@ -256,6 +260,8 @@ pub fn evaluate_route(
     user_rules: &[RoutingRule],
     enabled_packs: &[String],
     games: &[String],
+    app_split_mode: AppSplitMode,
+    split_tunnel_apps: &[String],
 ) -> RouteTestResult {
     let cleaned = extract_query_host(query);
     let proc_lower = process
@@ -293,11 +299,27 @@ pub fn evaluate_route(
     }
 
     let effective = expand_effective_rules(user_rules, enabled_packs);
+    let split_whitelist_active =
+        app_split_mode == AppSplitMode::OnlySelected && !split_tunnel_apps.is_empty();
 
     if routing_mode == RoutingMode::Global {
         if let Some(hit) = match_rules(&effective, &cleaned, parsed_ip, proc_lower.as_deref(), true)
         {
             return hit;
+        }
+        if split_whitelist_active {
+            if let Some(p) = &proc_lower {
+                if split_tunnel_apps.iter().any(|a| a.eq_ignore_ascii_case(p)) {
+                    return RouteTestResult {
+                        action: RuleAction::Proxy,
+                        reason: RouteMatchReason::SplitTunnelProxy(p.clone()),
+                    };
+                }
+            }
+            return RouteTestResult {
+                action: RuleAction::Direct,
+                reason: RouteMatchReason::SplitTunnelBypass,
+            };
         }
         return RouteTestResult {
             action: RuleAction::Proxy,
@@ -342,6 +364,21 @@ pub fn evaluate_route(
                 return hit;
             }
         }
+    }
+
+    if split_whitelist_active {
+        if let Some(p) = &proc_lower {
+            if split_tunnel_apps.iter().any(|a| a.eq_ignore_ascii_case(p)) {
+                return RouteTestResult {
+                    action: RuleAction::Proxy,
+                    reason: RouteMatchReason::SplitTunnelProxy(p.clone()),
+                };
+            }
+        }
+        return RouteTestResult {
+            action: RuleAction::Direct,
+            reason: RouteMatchReason::SplitTunnelBypass,
+        };
     }
 
     RouteTestResult {
@@ -459,6 +496,8 @@ mod tests {
             &[],
             &["adblock".into()],
             &[],
+            AppSplitMode::AllApps,
+            &[],
         );
         assert_eq!(res_ad.action, RuleAction::Block);
 
@@ -473,6 +512,8 @@ mod tests {
             &[],
             &["adblock".into()],
             &[],
+            AppSplitMode::AllApps,
+            &[],
         );
         assert_eq!(res_ir_ad.action, RuleAction::Block);
 
@@ -486,6 +527,8 @@ mod tests {
             RulePriority::AfterIran,
             &[],
             &[],
+            &[],
+            AppSplitMode::AllApps,
             &[],
         );
         assert_eq!(res_v6.action, RuleAction::Block);
@@ -502,6 +545,8 @@ mod tests {
             &[],
             &[],
             &[],
+            AppSplitMode::AllApps,
+            &[],
         );
         assert_eq!(res_ll.action, RuleAction::Direct);
         assert_eq!(res_ll.reason, RouteMatchReason::PrivateIp);
@@ -517,6 +562,8 @@ mod tests {
             &[],
             &[],
             &["valorant.exe".into()],
+            AppSplitMode::AllApps,
+            &[],
         );
         assert_eq!(res_game_vpn.action, RuleAction::Proxy);
 
@@ -530,6 +577,8 @@ mod tests {
             &[],
             &[],
             &["valorant.exe".into()],
+            AppSplitMode::AllApps,
+            &[],
         );
         assert_eq!(res_game.action, RuleAction::Direct);
         assert_eq!(
@@ -547,6 +596,8 @@ mod tests {
             &[],
             &[],
             &[],
+            AppSplitMode::AllApps,
+            &[],
         );
         assert_eq!(res_ir_tld.action, RuleAction::Direct);
         assert_eq!(res_ir_tld.reason, RouteMatchReason::IranTld);
@@ -561,6 +612,8 @@ mod tests {
             RulePriority::AfterIran,
             &[],
             &["iran_apps".into()],
+            &[],
+            AppSplitMode::AllApps,
             &[],
         );
         assert_eq!(res_ir_com.action, RuleAction::Direct);
@@ -582,6 +635,8 @@ mod tests {
             &[],
             &["iran_apps".into()],
             &[],
+            AppSplitMode::AllApps,
+            &[],
         );
         assert_eq!(res_ir_proc.action, RuleAction::Direct);
         assert_eq!(
@@ -591,5 +646,42 @@ mod tests {
                 value: "eitaa.exe".into()
             }
         );
+
+        // Per-App Split Tunneling Whitelist mode: selected app -> Proxy, other apps -> Direct!
+        let split_apps = vec!["chrome.exe".into(), "telegram.exe".into()];
+        let res_split_in = evaluate_route(
+            "youtube.com",
+            Some("chrome.exe"),
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &[],
+            &[],
+            AppSplitMode::OnlySelected,
+            &split_apps,
+        );
+        assert_eq!(res_split_in.action, RuleAction::Proxy);
+        assert_eq!(
+            res_split_in.reason,
+            RouteMatchReason::SplitTunnelProxy("chrome.exe".into())
+        );
+
+        let res_split_out = evaluate_route(
+            "youtube.com",
+            Some("steam.exe"),
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &[],
+            &[],
+            AppSplitMode::OnlySelected,
+            &split_apps,
+        );
+        assert_eq!(res_split_out.action, RuleAction::Direct);
+        assert_eq!(res_split_out.reason, RouteMatchReason::SplitTunnelBypass);
     }
 }

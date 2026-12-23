@@ -4,12 +4,15 @@
 
 use crate::service::AppSnapshot;
 use crate::state::packs::{evaluate_route, RouteMatchReason, BUILTIN_PACKS};
-use crate::state::{new_id, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority};
+use crate::state::{
+    new_id, AppSplitMode, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority,
+};
 use crate::ui::components::{
     action_color, action_label, card_fill, card_header, hairline, inset, page_banner, pill,
     reconnect_banner, rtl_dialog_actions, static_page, status_dot, v_hairline,
 };
-use crate::ui::locale::{is_rtl, rtl_right_align};
+use crate::ui::dashboard::app_process_badge;
+use crate::ui::locale::{is_rtl, normalize_search, rtl_right_align};
 use crate::ui::{theme, LoneShieldApp};
 use cpui::{t, IconName, TableColumn, Ui};
 
@@ -18,12 +21,34 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
     let running = snap.tunnel.state.is_active();
     let rtl = is_rtl();
 
+    let mut open_split_picker = false;
+    let split_active_count = if snap.persisted.settings.app_split_mode == AppSplitMode::OnlySelected
+    {
+        snap.persisted.settings.split_tunnel_apps.len()
+    } else {
+        0
+    };
+
     static_page(ui, |ui| {
         page_banner(
             ui,
             t!("rules-title").to_string(),
             t!("rules-subtitle").to_string(),
             |ui| {
+                let split_btn_lbl = if split_active_count > 0 {
+                    t!("rules-split-btn-active", count = split_active_count).to_string()
+                } else {
+                    t!("rules-split-btn").to_string()
+                };
+                let split_btn = ui.button(&split_btn_lbl).icon(IconName::Layers).small();
+                let split_resp = if split_active_count > 0 {
+                    split_btn.primary()
+                } else {
+                    split_btn.outline()
+                };
+                if split_resp.clicked() {
+                    open_split_picker = true;
+                }
                 if snap.datasets.ready {
                     pill(ui, t!("rules-datasets-ready").to_string(), pal.success);
                 } else {
@@ -367,6 +392,8 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                             &snap.persisted.rules,
                                             &s.enabled_packs,
                                             &s.games,
+                                            s.app_split_mode,
+                                            &s.split_tunnel_apps,
                                         );
                                         let reason_text = format_route_reason(&res.reason);
                                         inset(ui, |ui| {
@@ -701,6 +728,15 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
         }
     });
 
+    if open_split_picker {
+        app.refresh_split_apps();
+        app.split_search.clear();
+        app.split_custom_exe.clear();
+        ui.open_dialog("split-tunnel");
+    }
+
+    render_split_tunnel_dialog(ui, app, snap);
+
     // Import rules JSON dialog
     let mut do_import = false;
     ui.dialog("import-rules")
@@ -778,7 +814,362 @@ fn format_route_reason(reason: &RouteMatchReason) -> String {
             t!("route-reason-custom", value = val.as_str()).to_string()
         }
         RouteMatchReason::IranTld => t!("route-reason-iran").to_string(),
+        RouteMatchReason::SplitTunnelProxy(app) => {
+            t!("route-reason-split-proxy", app = app.as_str()).to_string()
+        }
+        RouteMatchReason::SplitTunnelBypass => t!("route-reason-split-bypass").to_string(),
         RouteMatchReason::GlobalDefault => t!("route-reason-global").to_string(),
         RouteMatchReason::SmartDefault => t!("route-reason-smart").to_string(),
+    }
+}
+
+/// Visual Per-App Split Tunneling Dialog:
+/// - **All Apps (with exceptions):** 1-click Direct / Proxy / Default rule per Windows app.
+/// - **Only Selected Apps (Whitelist):** ONLY toggled apps go through VPN; the rest of Windows stays Direct.
+fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {
+    if !ui.is_dialog_open("split-tunnel") {
+        return;
+    }
+
+    let pal = theme::palette();
+    let rtl = is_rtl();
+    let s = &snap.persisted.settings;
+    let cur_mode = s.app_split_mode;
+    let selected_apps = s.split_tunnel_apps.clone();
+    let proc_rules: std::collections::HashMap<String, RuleAction> = snap
+        .persisted
+        .rules
+        .iter()
+        .filter(|r| r.enabled && r.kind == RuleKind::ProcessName)
+        .map(|r| (r.value.to_ascii_lowercase(), r.action))
+        .collect();
+
+    let mut next_mode: Option<AppSplitMode> = None;
+    let mut toggle_whitelist: Option<(String, bool)> = None;
+    let mut set_exception: Option<(String, Option<RuleAction>)> = None;
+    let mut do_add_custom = false;
+    let mut do_refresh = false;
+    let mut do_close = false;
+
+    // Merge discovered catalog + any custom user-selected/ruled apps so nothing is ever hidden.
+    let mut catalog = app.split_apps_catalog.clone();
+    for exe in &selected_apps {
+        if !catalog.iter().any(|a| a.exe.eq_ignore_ascii_case(exe)) {
+            catalog.push(crate::win::autostart::RunningApp {
+                exe: exe.clone(),
+                title: exe.clone(),
+            });
+        }
+    }
+    for exe in proc_rules.keys() {
+        if !catalog.iter().any(|a| a.exe.eq_ignore_ascii_case(exe)) {
+            catalog.push(crate::win::autostart::RunningApp {
+                exe: exe.clone(),
+                title: exe.clone(),
+            });
+        }
+    }
+
+    let q = normalize_search(&app.split_search);
+    catalog.retain(|a| {
+        q.is_empty()
+            || normalize_search(&a.exe).contains(&q)
+            || normalize_search(&a.title).contains(&q)
+    });
+
+    // Float active/selected apps cleanly to the top!
+    catalog.sort_by(|a, b| {
+        let a_pin = match cur_mode {
+            AppSplitMode::OnlySelected => selected_apps.iter().any(|x| x.eq_ignore_ascii_case(&a.exe)),
+            AppSplitMode::AllApps => proc_rules.contains_key(&a.exe.to_ascii_lowercase()),
+        };
+        let b_pin = match cur_mode {
+            AppSplitMode::OnlySelected => selected_apps.iter().any(|x| x.eq_ignore_ascii_case(&b.exe)),
+            AppSplitMode::AllApps => proc_rules.contains_key(&b.exe.to_ascii_lowercase()),
+        };
+        b_pin.cmp(&a_pin).then_with(|| a.exe.cmp(&b.exe))
+    });
+
+    ui.dialog("split-tunnel")
+        .title(t!("split-dialog-title"))
+        .children(|ui| {
+            ui.column().w(540).gap(10).items_stretch().children(|ui| {
+                // 1. Mode Switcher (All Apps vs Only Selected Whitelist)
+                let mut mode_val = cur_mode;
+                if ui.segmented(&mut mode_val).w_fill().children(|g| {
+                    if rtl {
+                        g.item(AppSplitMode::OnlySelected, t!("split-mode-only-selected"));
+                        g.item(AppSplitMode::AllApps, t!("split-mode-all-apps"));
+                    } else {
+                        g.item(AppSplitMode::AllApps, t!("split-mode-all-apps"));
+                        g.item(AppSplitMode::OnlySelected, t!("split-mode-only-selected"));
+                    }
+                }) {
+                    next_mode = Some(mode_val);
+                }
+
+                let mode_desc = match cur_mode {
+                    AppSplitMode::AllApps => t!("split-mode-all-desc").to_string(),
+                    AppSplitMode::OnlySelected => t!("split-mode-only-desc").to_string(),
+                };
+                if rtl {
+                    ui.text(&mode_desc)
+                        .text_sm()
+                        .muted()
+                        .text_align(rtl_right_align(&mode_desc));
+                } else {
+                    ui.text(&mode_desc).text_sm().muted();
+                }
+
+                if cur_mode == AppSplitMode::OnlySelected && selected_apps.is_empty() {
+                    ui.alert(t!("split-empty-whitelist-warn")).warning();
+                }
+
+                // 2. Search + Refresh + Manual .exe Quick Add
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    let mut draw_refresh = |ui: &mut Ui<'_>| {
+                        if ui
+                            .button(t!("action-refresh"))
+                            .icon(IconName::Refresh)
+                            .icon_only()
+                            .outline()
+                            .small()
+                            .tooltip(t!("action-refresh"))
+                            .clicked()
+                        {
+                            do_refresh = true;
+                        }
+                    };
+                    let draw_search = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                        ui.text_input(&mut app.split_search)
+                            .placeholder(t!("split-search-placeholder"))
+                            .w_fill();
+                    };
+                    if rtl {
+                        draw_refresh(ui);
+                        draw_search(ui, app);
+                    } else {
+                        draw_search(ui, app);
+                        draw_refresh(ui);
+                    }
+                });
+
+                ui.row().w_fill().gap(6).items_center().children(|ui| {
+                    let mut draw_add = |ui: &mut Ui<'_>, app: &LoneShieldApp| {
+                        if ui
+                            .button(t!("action-add"))
+                            .icon(IconName::Plus)
+                            .outline()
+                            .small()
+                            .disabled(app.split_custom_exe.trim().is_empty())
+                            .clicked()
+                        {
+                            do_add_custom = true;
+                        }
+                    };
+                    let draw_in = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                        ui.text_input(&mut app.split_custom_exe)
+                            .placeholder(t!("split-custom-placeholder"))
+                            .mono()
+                            .w_fill();
+                    };
+                    if rtl {
+                        draw_add(ui, app);
+                        draw_in(ui, app);
+                    } else {
+                        draw_in(ui, app);
+                        draw_add(ui, app);
+                    }
+                });
+
+                hairline(ui);
+
+                // 3. Scrollable Visual App Catalog
+                ui.scroll().w_fill().h(260).children(|ui| {
+                    ui.column().w_fill().gap(5).items_stretch().children(|ui| {
+                        for item in &catalog {
+                            let (ico, ico_col) = app_process_badge(&item.exe);
+                            let exe_lower = item.exe.to_ascii_lowercase();
+                            let is_wl = selected_apps
+                                .iter()
+                                .any(|x| x.eq_ignore_ascii_case(&exe_lower));
+                            let cur_rule = proc_rules.get(&exe_lower).copied();
+
+                            ui.row()
+                                .w_fill()
+                                .px(10)
+                                .py(7)
+                                .gap(10)
+                                .bg(pal.surface_elevated)
+                                .border(
+                                    1,
+                                    if (cur_mode == AppSplitMode::OnlySelected && is_wl)
+                                        || (cur_mode == AppSplitMode::AllApps && cur_rule.is_some())
+                                    {
+                                        pal.primary.alpha(0.35)
+                                    } else {
+                                        pal.border
+                                    },
+                                )
+                                .rounded(9)
+                                .items_center()
+                                .justify_between()
+                                .children(|ui| {
+                                    let draw_app = |ui: &mut Ui<'_>| {
+                                        ui.row().items_center().gap(8).children(|ui| {
+                                            let draw_icon = |ui: &mut Ui<'_>| {
+                                                ui.row()
+                                                    .w(28)
+                                                    .h(28)
+                                                    .bg(ico_col.alpha(0.14))
+                                                    .rounded(7)
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .children(|ui| {
+                                                        ui.icon(ico).text_color(ico_col);
+                                                    });
+                                            };
+                                            let draw_names = |ui: &mut Ui<'_>| {
+                                                let col = ui.column().gap(1);
+                                                let col = if rtl {
+                                                    col.items_end()
+                                                } else {
+                                                    col.items_start()
+                                                };
+                                                col.children(|ui| {
+                                                    ui.text(&item.title)
+                                                        .text_sm()
+                                                        .font_semibold()
+                                                        .truncate();
+                                                    ui.text(&item.exe)
+                                                        .text_size(11)
+                                                        .mono()
+                                                        .muted()
+                                                        .truncate();
+                                                });
+                                            };
+                                            if rtl {
+                                                draw_names(ui);
+                                                draw_icon(ui);
+                                            } else {
+                                                draw_icon(ui);
+                                                draw_names(ui);
+                                            }
+                                        });
+                                    };
+
+                                    let mut draw_ctrl = |ui: &mut Ui<'_>| match cur_mode {
+                                        AppSplitMode::OnlySelected => {
+                                            let mut checked = is_wl;
+                                            if ui.switch(&mut checked, "").changed() {
+                                                toggle_whitelist = Some((item.exe.clone(), checked));
+                                            }
+                                        }
+                                        AppSplitMode::AllApps => {
+                                            ui.row().items_center().gap(3).children(|ui| {
+                                                let mut btn_state =
+                                                    |ui: &mut Ui<'_>,
+                                                     act: Option<RuleAction>,
+                                                     lbl: String| {
+                                                        let active = cur_rule == act;
+                                                        let b = ui.button(&lbl).small();
+                                                        let resp = if active {
+                                                            b.primary()
+                                                        } else {
+                                                            b.ghost()
+                                                        };
+                                                        if resp.clicked() && !active {
+                                                            set_exception =
+                                                                Some((item.exe.clone(), act));
+                                                        }
+                                                    };
+                                                if rtl {
+                                                    btn_state(
+                                                        ui,
+                                                        Some(RuleAction::Proxy),
+                                                        t!("rules-action-proxy").to_string(),
+                                                    );
+                                                    btn_state(
+                                                        ui,
+                                                        Some(RuleAction::Direct),
+                                                        t!("rules-action-direct").to_string(),
+                                                    );
+                                                    btn_state(
+                                                        ui,
+                                                        None,
+                                                        t!("servers-sort-default").to_string(),
+                                                    );
+                                                } else {
+                                                    btn_state(
+                                                        ui,
+                                                        None,
+                                                        t!("servers-sort-default").to_string(),
+                                                    );
+                                                    btn_state(
+                                                        ui,
+                                                        Some(RuleAction::Direct),
+                                                        t!("rules-action-direct").to_string(),
+                                                    );
+                                                    btn_state(
+                                                        ui,
+                                                        Some(RuleAction::Proxy),
+                                                        t!("rules-action-proxy").to_string(),
+                                                    );
+                                                }
+                                            });
+                                        }
+                                    };
+
+                                    if rtl {
+                                        draw_ctrl(ui);
+                                        draw_app(ui);
+                                    } else {
+                                        draw_app(ui);
+                                        draw_ctrl(ui);
+                                    }
+                                });
+                        }
+                    });
+                });
+
+                rtl_dialog_actions(ui, |ui| {
+                    if ui.button(t!("action-close")).primary().clicked() {
+                        do_close = true;
+                    }
+                });
+            });
+        });
+
+    if let Some(mode) = next_mode {
+        app.update_settings(|cfg| cfg.app_split_mode = mode);
+    }
+    if do_refresh {
+        app.refresh_split_apps();
+    }
+    if let Some((exe, enabled)) = toggle_whitelist {
+        if let Err(e) = app.ctrl.set_split_tunnel_app(&exe, enabled) {
+            ui.toast(e);
+        }
+    }
+    if let Some((exe, action)) = set_exception {
+        if let Err(e) = app.ctrl.set_app_rule(&exe, action) {
+            ui.toast(e);
+        }
+    }
+    if do_add_custom {
+        let raw = app.split_custom_exe.clone();
+        let res = match cur_mode {
+            AppSplitMode::OnlySelected => app.ctrl.set_split_tunnel_app(&raw, true),
+            AppSplitMode::AllApps => app.ctrl.set_app_rule(&raw, Some(RuleAction::Direct)),
+        };
+        match res {
+            Ok(()) => app.split_custom_exe.clear(),
+            Err(e) => {
+                ui.toast(e);
+            }
+        }
+    }
+    if do_close {
+        ui.close_dialog("split-tunnel");
     }
 }

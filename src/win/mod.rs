@@ -400,6 +400,28 @@ pub fn resolve_physical_dns(tun_name: &str) -> Option<String> {
     None
 }
 
+/// Fast (<0.4ms) native Win32 signature of the primary active physical network adapter
+/// (`interface|ipv4|dns`, excluding the LoneShield TUN adapter). Returns `None` when offline.
+pub fn physical_network_signature(tun_name: &str) -> Option<String> {
+    let adapters = enumerate_ipv4_adapters();
+    let ranked = ranked_default_route_ifindices(&adapters, tun_name);
+    let idx = ranked.into_iter().next()?;
+    let adapter = adapters.iter().find(|a| a.if_index == idx)?;
+    let ip = adapter
+        .unicast_v4
+        .iter()
+        .find(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    let dns = adapter
+        .dns_v4
+        .iter()
+        .find(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_link_local())
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    Some(format!("{}|{}|{}", adapter.friendly_name, ip, dns))
+}
+
 /// Detects the machine's physical LAN IPv4 address (e.g. `192.168.1.42`) for LAN sharing in <0.5ms.
 /// Avoids returning the LoneShield TUN subnet (`172.19.0.x`) or virtual adapters (WSL/Hyper-V/Docker).
 pub fn local_lan_ipv4(tun_name: &str) -> Option<String> {

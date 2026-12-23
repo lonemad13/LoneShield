@@ -285,6 +285,21 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                             );
                             hairline(ui);
 
+                            let mut auto_conn = snap.persisted.settings.auto_connect_on_startup;
+                            setting_row(
+                                ui,
+                                t!("settings-auto-connect-startup").to_string(),
+                                None,
+                                |ui| {
+                                    if ui.switch(&mut auto_conn, "").changed() {
+                                        app.update_settings(|s| {
+                                            s.auto_connect_on_startup = auto_conn
+                                        });
+                                    }
+                                },
+                            );
+                            hairline(ui);
+
                             let mut auto_ds = snap.persisted.settings.auto_update_datasets;
                             setting_row(
                                 ui,
@@ -402,6 +417,22 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                                 );
                                 hairline(ui);
                             }
+
+                            let mut auto_net =
+                                snap.persisted.settings.auto_reconnect_on_network_change;
+                            setting_row(
+                                ui,
+                                t!("settings-auto-reconnect-net").to_string(),
+                                None,
+                                |ui| {
+                                    if ui.switch(&mut auto_net, "").changed() {
+                                        app.update_settings(|s| {
+                                            s.auto_reconnect_on_network_change = auto_net
+                                        });
+                                    }
+                                },
+                            );
+                            hairline(ui);
 
                             let mut frag = snap.persisted.settings.tls_fragment_default;
                             setting_row(ui, t!("settings-tls-fragment").to_string(), None, |ui| {
