@@ -292,6 +292,7 @@ fn parse_vless(raw: &str) -> Result<ServerNode, String> {
         transport,
         tls,
         subscription_id: None,
+        favorite: false,
         created_at: now_ms(),
     })
 }
@@ -317,6 +318,7 @@ fn parse_trojan(raw: &str) -> Result<ServerNode, String> {
         transport,
         tls,
         subscription_id: None,
+        favorite: false,
         created_at: now_ms(),
     })
 }
@@ -471,6 +473,7 @@ fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
         transport,
         tls,
         subscription_id: None,
+        favorite: false,
         created_at: now_ms(),
     })
 }
@@ -548,6 +551,7 @@ fn parse_shadowsocks(raw: &str) -> Result<ServerNode, String> {
         transport: TransportConfig::Tcp,
         tls: TlsConfig::default(),
         subscription_id: None,
+        favorite: false,
         created_at: now_ms(),
     })
 }
@@ -597,6 +601,7 @@ fn parse_hysteria2(raw: &str) -> Result<ServerNode, String> {
         transport: TransportConfig::Tcp,
         tls,
         subscription_id: None,
+        favorite: false,
         created_at: now_ms(),
     })
 }
@@ -646,6 +651,7 @@ fn parse_tuic(raw: &str) -> Result<ServerNode, String> {
         transport: TransportConfig::Tcp,
         tls,
         subscription_id: None,
+        favorite: false,
         created_at: now_ms(),
     })
 }
@@ -730,6 +736,7 @@ fn parse_wireguard(raw: &str) -> Result<ServerNode, String> {
         transport: TransportConfig::Tcp,
         tls: TlsConfig::default(),
         subscription_id: None,
+        favorite: false,
         created_at: now_ms(),
     })
 }

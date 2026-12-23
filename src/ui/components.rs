@@ -120,7 +120,11 @@ pub fn hairline(ui: &mut Ui<'_>) {
 /// Subtle 1px vertical hairline divider for unified KPI strips and toolbars.
 pub fn v_hairline(ui: &mut Ui<'_>, height: f32) {
     let p = theme::palette();
-    ui.column().w(1).h(height).bg(p.border).children(|_| {});
+    ui.column()
+        .w(1)
+        .h(height)
+        .bg(p.border_strong.alpha(0.65))
+        .children(|_| {});
 }
 
 /// Small glowing status dot indicator (10×10).
@@ -236,13 +240,15 @@ pub fn sidebar_nav_item(
 
 pub type TabItem<T> = (T, IconName, String, Option<(String, Color)>);
 
-/// Sleek horizontal RTL-aware pill tab bar for Tools, Settings, and Home telemetry switching.
+/// Sleek horizontal RTL-aware pill tab bar for Tools & Settings where any status badge sits
+/// cleanly INSIDE its own tab container so badges never visually drift toward neighboring tabs.
 pub fn tab_bar<T: Copy + PartialEq>(
     ui: &mut Ui<'_>,
     current: &mut T,
     items: &[TabItem<T>],
 ) {
     let p = theme::palette();
+    let dark = theme::is_dark();
     let rtl = is_rtl();
     let mut clicked_tab: Option<T> = None;
 
@@ -250,7 +256,7 @@ pub fn tab_bar<T: Copy + PartialEq>(
         .row()
         .w_fill()
         .p(4)
-        .gap(8)
+        .gap(6)
         .bg(p.surface)
         .border(1, p.border)
         .rounded(12)
@@ -258,27 +264,98 @@ pub fn tab_bar<T: Copy + PartialEq>(
     let row = if rtl { row.justify_end() } else { row };
 
     row.children(|ui| {
-        let mut draw_one = |ui: &mut Ui<'_>, tab: T, icon: IconName, label: &str, badge: Option<&(String, Color)>| {
-            let active = *current == tab;
-            ui.row().items_center().gap(4).children(|ui| {
-                if rtl {
-                    if let Some((btxt, bcol)) = badge {
-                        pill(ui, btxt.clone(), *bcol);
-                    }
+        let mut draw_one =
+            |ui: &mut Ui<'_>, tab: T, icon: IconName, label: &str, badge: Option<&(String, Color)>| {
+                let active = *current == tab;
+                let bg = if active {
+                    p.primary
+                } else {
+                    Color::hex(0x000000).alpha(0.0)
+                };
+                let hover_bg = if active {
+                    p.primary_hover
+                } else {
+                    p.surface_elevated
+                };
+                let fg = if active {
+                    Color::hex(0xFFFFFF)
+                } else {
+                    p.text_secondary
+                };
+                let icon_fg = if active {
+                    Color::hex(0xFFFFFF)
+                } else {
+                    p.text_faint
+                };
+
+                let (_, resp) = ui
+                    .row()
+                    .h(30)
+                    .px(11)
+                    .gap(6)
+                    .bg(bg)
+                    .rounded(8)
+                    .items_center()
+                    .hover(move |s| s.bg(hover_bg))
+                    .children_with_response(|ui| {
+                        let draw_badge = |ui: &mut Ui<'_>| {
+                            if let Some((btxt, bcol)) = badge {
+                                if active {
+                                    ui.row()
+                                        .px(6)
+                                        .py(1)
+                                        .bg(Color::hex(0xFFFFFF).alpha(0.20))
+                                        .rounded(999)
+                                        .items_center()
+                                        .children(|ui| {
+                                            ui.text(btxt)
+                                                .text_size(10.5)
+                                                .font_semibold()
+                                                .text_color(Color::hex(0xFFFFFF));
+                                        });
+                                } else {
+                                    ui.row()
+                                        .px(6)
+                                        .py(1)
+                                        .bg(bcol.alpha(if dark { 0.16 } else { 0.12 }))
+                                        .rounded(999)
+                                        .items_center()
+                                        .children(|ui| {
+                                            ui.text(btxt)
+                                                .text_size(10.5)
+                                                .font_semibold()
+                                                .text_color(*bcol);
+                                        });
+                                }
+                            }
+                        };
+                        if rtl {
+                            draw_badge(ui);
+                            let t = ui.text(label).text_sm().text_color(fg);
+                            if active {
+                                t.font_semibold();
+                            } else {
+                                t.font_medium();
+                            }
+                            ui.icon(icon).text_color(icon_fg);
+                        } else {
+                            ui.icon(icon).text_color(icon_fg);
+                            let t = ui.text(label).text_sm().text_color(fg);
+                            if active {
+                                t.font_semibold();
+                            } else {
+                                t.font_medium();
+                            }
+                            draw_badge(ui);
+                        }
+                    });
+                if resp.hovered() {
+                    ui.set_cursor(CursorIcon::Pointer);
                 }
-                let btn = ui.button(label).small();
-                let btn = if rtl { btn.icon_end(icon) } else { btn.icon(icon) };
-                let resp = if active { btn.primary() } else { btn.ghost() };
                 if resp.clicked() {
                     clicked_tab = Some(tab);
                 }
-                if !rtl {
-                    if let Some((btxt, bcol)) = badge {
-                        pill(ui, btxt.clone(), *bcol);
-                    }
-                }
-            });
-        };
+            };
 
         if rtl {
             for (tab, icon, label, badge) in items.iter().rev() {

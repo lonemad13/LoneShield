@@ -320,9 +320,10 @@ pub fn render_sharing_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                         );
 
                         ui.row()
-                            .fill()
-                            .gap(10)
-                            .items_center()
+                            .w_fill()
+                            .pt(4)
+                            .gap(14)
+                            .items_start()
                             .children(|ui| {
                                 let draw_details = |ui: &mut Ui<'_>| {
                                     ui.column()

@@ -419,10 +419,10 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                                     .children(|ui| {
                                         if let Some(d) = &mut app.settings_draft {
                                             rtl_field(ui, t!("settings-direct-dns"), |ui| {
-                                                ui.text_input(&mut d.direct_dns).w_fill();
+                                                ui.text_input(&mut d.direct_dns).mono().w_fill();
                                             });
                                             rtl_field(ui, t!("settings-proxy-dns"), |ui| {
-                                                ui.text_input(&mut d.proxy_dns).w_fill();
+                                                ui.text_input(&mut d.proxy_dns).mono().w_fill();
                                             });
                                         }
                                         hairline(ui);
@@ -472,7 +472,7 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
 
                                         if let Some(d) = &mut app.settings_draft {
                                             rtl_field(ui, t!("settings-ping-url"), |ui| {
-                                                ui.text_input(&mut d.ping_test_url).w_fill();
+                                                ui.text_input(&mut d.ping_test_url).mono().w_fill();
                                             });
                                         }
                                     });
@@ -538,6 +538,7 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                                                             t!("settings-singbox-path"),
                                                             |ui| {
                                                                 ui.text_input(&mut d.singbox_path)
+                                                                    .mono()
                                                                     .w_fill();
                                                             },
                                                         );
@@ -549,6 +550,7 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                                                             t!("settings-singbox-path"),
                                                             |ui| {
                                                                 ui.text_input(&mut d.singbox_path)
+                                                                    .mono()
                                                                     .w_fill();
                                                             },
                                                         );
@@ -613,10 +615,10 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                                             );
                                             hairline(ui);
                                             rtl_field(ui, t!("settings-geoip-url"), |ui| {
-                                                ui.text_input(&mut d.geoip_url).w_fill();
+                                                ui.text_input(&mut d.geoip_url).mono().w_fill();
                                             });
                                             rtl_field(ui, t!("settings-geosite-url"), |ui| {
-                                                ui.text_input(&mut d.geosite_url).w_fill();
+                                                ui.text_input(&mut d.geosite_url).mono().w_fill();
                                             });
                                         }
                                     });

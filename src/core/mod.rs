@@ -1545,6 +1545,7 @@ mod tests {
             transport: crate::state::TransportConfig::Tcp,
             tls: crate::state::TlsConfig::default(),
             subscription_id: None,
+            favorite: false,
             created_at: 0,
         };
         let fp1 = compute_config_fingerprint(&s1, &[], Some(&node), &[], Some("ds1"));

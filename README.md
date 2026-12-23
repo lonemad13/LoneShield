@@ -10,8 +10,8 @@
 
 ## English
 
-**LoneShield v3.4** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
-Engineered for **sub-second native Win32 connect/disconnect** (zero PowerShell child processes, native IP Helper + COM Defender Firewall, adaptive loopback readiness probing) and an **ultra-low CPU & RAM footprint** (event-driven UI rendering, O(1) `Arc` snapshots, `GOGC`/`GOMEMLIMIT` core tuning, automatic tray working-set trimming). Designed with a **frameless integrated custom titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, an **animated dotted World Tunnel Map** (`IR ➔ Exit Node`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with 1-click Ping/Name sorting, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **vector country flags**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
+**LoneShield v3.5** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
+Engineered for **sub-second native Win32 connect/disconnect** (zero PowerShell child processes, native IP Helper + COM Defender Firewall, adaptive loopback readiness probing) and an **ultra-low CPU & RAM footprint** (event-driven UI rendering, O(1) `Arc` snapshots, `GOGC`/`GOMEMLIMIT` core tuning, automatic tray working-set trimming). Designed with a **whisper-clean frameless titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, a **geographically accurate WGS-84 World Tunnel Map** (`Iran ➔ Exact Destination Country`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with **1-click Clipboard Paste (`Ctrl+V`)**, **Subscription & Favorite (`★`) filter tabs**, **1-click Dead Server cleanup**, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **vector country flags**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
 
 ### Screenshots
 
@@ -58,15 +58,15 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=3.4.0 installer\loneshield.nsi
+makensis /DVERSION=3.5.0 installer\loneshield.nsi
 ```
 
 ---
 
 ## فارسی
 
-**LoneShield v3.4** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-نسخه ۳.۴ با **اتصال و قطع فوق‌سریع زیر یک ثانیه** (حذف کامل PowerShell و جایگزینی با APIهای بومی ویندوز شامل IP Helper و COM فایروال، حذف اجرای تکراری `sing-box check` و بررسی تطبیقی پورت) و **مصرف فوق‌العاده پایین CPU و رم** (رندر رویدادمحور بدون بازترسیم مداوم، کش `Arc` با پیچیدگی `O(1)`، بهینه‌سازی حافظه هسته با `GOGC`/`GOMEMLIMIT` و آزادسازی خودکار رم هنگام رفتن به System Tray) طراحی شده است. همچنین شامل رابط بدون قاب با جستجوی سریع **`Ctrl+K`**، **نقشه نقطه‌ای جهان**، و روتینگ فوق‌هوشمند ایران با دیتاست روزانه **`Chocolate4U/Iran-sing-box-rules`** است.
+**LoneShield v3.5** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
+نسخه ۳.۵ علاوه بر **اتصال و قطع فوق‌سریع زیر یک ثانیه** (APIهای بومی Win32 + فایروال COM بدون PowerShell) و **مصرف فوق‌العاده پایین CPU و رم**، شامل **نقشه جغرافیایی دقیق WGS-84** (با مبدأ ثابت ایران به مقصد دقیق کشور سرور)، **افزودن یک‌کلیک از کلیپ‌بورد (`Ctrl+V`)**، **تب‌های فیلتر اشتراک و علاقه‌مندی‌ها (`★`)**، **حذف یک‌کلیک سرورهای بدون پاسخ** و رابط کاربری کاملاً مرتب‌شده و یکدست در تمام صفحات است.
 
 ### امکانات کلیدی
 

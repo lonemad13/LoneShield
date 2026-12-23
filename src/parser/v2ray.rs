@@ -241,6 +241,7 @@ fn parse_outbound(
                     transport: transport.clone(),
                     tls: tls.clone(),
                     subscription_id: subscription_id.clone(),
+                    favorite: false,
                     created_at: now_ms(),
                 };
                 node.validate()?;
@@ -290,6 +291,7 @@ fn parse_outbound(
                     transport: transport.clone(),
                     tls: tls.clone(),
                     subscription_id: subscription_id.clone(),
+                    favorite: false,
                     created_at: now_ms(),
                 };
                 node.validate()?;
@@ -326,6 +328,7 @@ fn parse_outbound(
                     transport: transport.clone(),
                     tls: tls.clone(),
                     subscription_id: subscription_id.clone(),
+                    favorite: false,
                     created_at: now_ms(),
                 };
                 node.validate()?;
@@ -368,6 +371,7 @@ fn parse_outbound(
                     transport: TransportConfig::Tcp,
                     tls: TlsConfig::default(),
                     subscription_id: subscription_id.clone(),
+                    favorite: false,
                     created_at: now_ms(),
                 };
                 node.validate()?;

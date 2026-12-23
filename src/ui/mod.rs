@@ -92,6 +92,15 @@ pub enum ServerSortMode {
     Name,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ServerGroupFilter {
+    #[default]
+    All,
+    Favorites,
+    Manual,
+    Subscription(String),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SettingsTab {
     #[default]
@@ -190,6 +199,7 @@ pub struct LoneShieldApp {
 
     pub server_search: String,
     pub server_proto_filter: String,
+    pub server_group_filter: ServerGroupFilter,
     pub add_input: String,
     pub add_sub_name: String,
     pub add_sub_auto_update: bool,
@@ -198,6 +208,7 @@ pub struct LoneShieldApp {
     pub edit_server_draft: Option<(String, String, String, u16)>,
     pub share_server_node: Option<(String, String)>,
     pub pending_delete_server: Option<String>,
+    pub pending_delete_dead_ids: Vec<String>,
     pub pending_remove_sub: Option<String>,
 
     pub new_rule_kind: RuleKind,
@@ -330,6 +341,7 @@ impl LoneShieldApp {
             new_game_input: String::new(),
             server_search: String::new(),
             server_proto_filter: String::new(),
+            server_group_filter: ServerGroupFilter::All,
             add_input: String::new(),
             add_sub_name: String::new(),
             add_sub_auto_update: true,
@@ -338,6 +350,7 @@ impl LoneShieldApp {
             edit_server_draft: None,
             share_server_node: None,
             pending_delete_server: None,
+            pending_delete_dead_ids: Vec::new(),
             pending_remove_sub: None,
             new_rule_kind: RuleKind::DomainSuffix,
             new_rule_value: String::new(),
@@ -609,6 +622,48 @@ impl LoneShieldApp {
         });
     }
 
+    /// Adds a subscription URL directly (used by 1-click Clipboard Paste / `Ctrl+V`).
+    pub fn trigger_add_subscription_url(&mut self, url: String) {
+        let ctrl = Arc::clone(&self.ctrl);
+        self.spawn_job("add-sub", async move {
+            let res = ctrl
+                .add_subscription(url, String::new(), true)
+                .await
+                .map(|(sub, sum)| (sub.name, sum.total_in_feed));
+            BgResult::SubAdded(res)
+        });
+    }
+
+    /// Reads clipboard text and immediately imports either a subscription URL or proxy links /
+    /// Clash YAML / V2Ray JSON with instant toast feedback.
+    pub fn trigger_paste_import(&mut self, ui: &mut Ui<'_>) {
+        let Some(raw) = ui.clipboard_text() else {
+            ui.toast(t!("toast-clipboard-empty"));
+            return;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            ui.toast(t!("toast-clipboard-empty"));
+            return;
+        }
+        if crate::parser::looks_like_subscription_url(trimmed) {
+            self.trigger_add_subscription_url(trimmed.to_string());
+        } else {
+            match self.ctrl.import_links(trimmed) {
+                Ok((added, skipped, _)) => {
+                    ui.toast(t!(
+                        "servers-import-summary",
+                        added = added,
+                        skipped = skipped
+                    ));
+                }
+                Err(e) => {
+                    ui.toast(e);
+                }
+            }
+        }
+    }
+
     pub fn trigger_refresh_sub(&mut self, id: String) {
         let ctrl = Arc::clone(&self.ctrl);
         let key = format!("sub-{id}");
@@ -788,10 +843,15 @@ impl LoneShieldApp {
                 }
                 BgResult::DatasetsUpdated(Err(e)) => self.pending_toasts.push(e),
                 BgResult::SubAdded(Ok((name, count))) => {
-                    self.add_input.clear();
-                    self.add_sub_name.clear();
-                    self.add_feedback =
-                        Some(t!("servers-sub-added", name = name.as_str(), count = count).to_string());
+                    let msg =
+                        t!("servers-sub-added", name = name.as_str(), count = count).to_string();
+                    if self.page == Page::Add {
+                        self.add_input.clear();
+                        self.add_sub_name.clear();
+                        self.add_feedback = Some(msg);
+                    } else {
+                        self.pending_toasts.push(msg);
+                    }
                 }
                 BgResult::SubAdded(Err(e)) => self.pending_toasts.push(e),
                 BgResult::SubRefreshed(Ok((total, added, removed))) => {
@@ -1029,8 +1089,10 @@ impl LoneShieldApp {
                     .separator();
             }
             let active_id = snap.persisted.active_server_id.as_deref();
-            let mut shown: Vec<&crate::state::ServerNode> =
-                snap.persisted.servers.iter().take(12).collect();
+            let mut ordered: Vec<&crate::state::ServerNode> =
+                snap.persisted.servers.iter().collect();
+            ordered.sort_by_key(|n| !n.favorite);
+            let mut shown: Vec<&crate::state::ServerNode> = ordered.into_iter().take(12).collect();
             if let Some(aid) = active_id {
                 if !shown.iter().any(|n| n.id == aid) {
                     if let Some(act_node) = snap.persisted.servers.iter().find(|n| n.id == aid) {
@@ -1043,11 +1105,12 @@ impl LoneShieldApp {
             }
             for node in shown {
                 let is_sel = !s.auto_select_fastest && active_id == Some(node.id.as_str());
+                let star = if node.favorite { "★ " } else { "" };
                 srv_menu = srv_menu.item(
                     TrayItem::new(
                         format!("srv:{}", node.id),
                         format!(
-                            "{} ({})",
+                            "{star}{} ({})",
                             clean_server_label(&node.name),
                             node.protocol.protocol_label()
                         ),
@@ -1540,11 +1603,11 @@ impl LoneShieldApp {
         });
     }
 
-    /// Integrated Frameless Custom Titlebar (`h = 38px`):
-    /// Seamless with LoneShield's Obsidian/Pearl Violet sidebar, draggable via `.drag_window()`,
-    /// Windows 11 Snap Layouts support via `.maximize_button()`, and a Raycast/Linear-style
-    /// clickable `Ctrl+K` Command Palette search trigger right in the center.
-    fn render_titlebar(&mut self, ui: &mut Ui<'_>, snap: &AppSnapshot) {
+    /// Whisper-Clean Integrated Frameless Custom Titlebar (`h = 36px`):
+    /// Removes redundant logo/ping duplication (already displayed cleanly in the persistent Sidebar),
+    /// keeping only balanced drag regions, a centered `Ctrl+K` Command Palette pill, and native
+    /// Windows 11 Snap Layout window controls.
+    fn render_titlebar(&mut self, ui: &mut Ui<'_>, _snap: &AppSnapshot) {
         let pal = theme::palette();
         let rtl = locale::is_rtl();
         let maximized = ui.window_maximized();
@@ -1555,67 +1618,22 @@ impl LoneShieldApp {
 
         ui.row()
             .w_fill()
-            .h(38)
-            .px(12)
+            .h(36)
+            .px(10)
             .gap(10)
             .bg(pal.topbar)
             .items_center()
             .justify_between()
             .drag_window()
             .children(|ui| {
-                // Left drag region with subtle brand badge (mirrored internally in RTL)
-                ui.row()
-                    .w_fill()
-                    .h_fill()
-                    .items_center()
-                    .gap(7)
-                    .drag_window()
-                    .children(|ui| {
-                        let draw_logo = |ui: &mut Ui<'_>| {
-                            if let Some(icon) = self.brand_mark.as_ref() {
-                                ui.image(icon).w(18).h(18);
-                            }
-                        };
-                        let draw_name = |ui: &mut Ui<'_>| {
-                            ui.text("LoneShield").text_sm().font_semibold().muted();
-                        };
-                        let draw_live = |ui: &mut Ui<'_>| {
-                            if snap.tunnel.state == ConnectionState::Connected {
-                                if rtl {
-                                    if let Some(ms) = snap.tunnel.latency_ms {
-                                        ui.text(format!("{ms} ms"))
-                                            .text_size(11)
-                                            .text_color(theme::latency_color(ms))
-                                            .tabular_nums(true);
-                                    }
-                                    status_dot(ui, pal.success);
-                                } else {
-                                    status_dot(ui, pal.success);
-                                    if let Some(ms) = snap.tunnel.latency_ms {
-                                        ui.text(format!("{ms} ms"))
-                                            .text_size(11)
-                                            .text_color(theme::latency_color(ms))
-                                            .tabular_nums(true);
-                                    }
-                                }
-                            }
-                        };
-                        if rtl {
-                            draw_live(ui);
-                            draw_name(ui);
-                            draw_logo(ui);
-                        } else {
-                            draw_logo(ui);
-                            draw_name(ui);
-                            draw_live(ui);
-                        }
-                    });
+                // Balanced left drag spacer (keeps Ctrl+K search pill dead-center without duplicating sidebar brand)
+                ui.row().w_fill().h_fill().drag_window().children(|_| {});
 
                 // Center clickable Command Palette trigger pill (`Ctrl+K`)
                 let (_, pal_resp) = ui
                     .row()
-                    .w(300)
-                    .h(26)
+                    .w(320)
+                    .h(25)
                     .px(10)
                     .gap(8)
                     .bg(pal.surface)
@@ -1785,6 +1803,7 @@ impl LoneShieldApp {
         #[derive(Clone)]
         enum CmdAction {
             ToggleConnect,
+            PasteClipboard,
             TestAll,
             UseFastest,
             TogglePingMode,
@@ -1910,6 +1929,12 @@ impl LoneShieldApp {
                             CmdAction::ToggleLang,
                         ),
                         (
+                            IconName::Clipboard,
+                            t!("cmd-paste-import").to_string(),
+                            "Ctrl+V".into(),
+                            CmdAction::PasteClipboard,
+                        ),
+                        (
                             IconName::Plus,
                             t!("nav-add-connection").to_string(),
                             String::new(),
@@ -1950,7 +1975,7 @@ impl LoneShieldApp {
                         })
                         .collect();
 
-                    let matched_servers: Vec<_> = if transitioning {
+                    let mut matched_servers: Vec<_> = if transitioning {
                         Vec::new()
                     } else {
                         snap.persisted
@@ -1972,6 +1997,7 @@ impl LoneShieldApp {
                             })
                             .collect()
                     };
+                    matched_servers.sort_by_key(|srv| !srv.favorite);
 
                     let total_items = matched_actions.len() + matched_servers.len();
                     if total_items > 0 {
@@ -2135,7 +2161,15 @@ impl LoneShieldApp {
                                                     if let Some(c) = &cc {
                                                         country_flag_canvas(ui, c);
                                                     }
+                                                    if srv.favorite {
+                                                        ui.icon(IconName::Star)
+                                                            .text_color(pal.warning);
+                                                    }
                                                 } else {
+                                                    if srv.favorite {
+                                                        ui.icon(IconName::Star)
+                                                            .text_color(pal.warning);
+                                                    }
                                                     if let Some(c) = &cc {
                                                         country_flag_canvas(ui, c);
                                                     }
@@ -2198,6 +2232,7 @@ impl LoneShieldApp {
                         self.trigger_connect();
                     }
                 }
+                CmdAction::PasteClipboard => self.trigger_paste_import(ui),
                 CmdAction::TestAll => self.trigger_test_all(),
                 CmdAction::UseFastest => self.trigger_select_fastest(),
                 CmdAction::TogglePingMode => {
@@ -2332,6 +2367,25 @@ impl App for LoneShieldApp {
         });
 
         self.render_command_palette(ui, &snap);
+
+        // 1-click Ctrl+V direct clipboard import on Home & Servers (automatically suppressed when
+        // any text input has focus via CPUI's shortcut_claimed() or when a modal dialog is open).
+        if matches!(self.page, Page::Home | Page::Servers)
+            && !ui.is_dialog_open("command-palette")
+            && !ui.is_dialog_open("quit-confirm")
+            && !ui.is_dialog_open("edit-server")
+            && !ui.is_dialog_open("delete-server")
+            && !ui.is_dialog_open("delete-dead-servers")
+            && !ui.is_dialog_open("remove-sub")
+            && !ui.is_dialog_open("share-server")
+            && !ui.is_dialog_open("add-game")
+        {
+            if let Some(sc) = Shortcut::parse("ctrl-v") {
+                if ui.shortcut_pressed(sc) {
+                    self.trigger_paste_import(ui);
+                }
+            }
+        }
 
         // Apply deferred theme/language toggles at end of frame so the entire next frame renders consistently!
         if let Some(dark) = self.deferred_dark_mode.take() {
@@ -2565,14 +2619,19 @@ pub fn render_screenshots(
                 id: "demo-sub".into(),
                 name: "LoneShield Global".into(),
                 url: "https://sub.loneshield.example/feed".into(),
-                profile_count: 8,
+                profile_count: 6,
                 upload: Some(4 * 1024 * 1024 * 1024),
                 download: Some(28 * 1024 * 1024 * 1024),
                 total: Some(100 * 1024 * 1024 * 1024),
                 ..Default::default()
             });
-            if let Some(first) = g.servers.first_mut() {
-                first.subscription_id = Some("demo-sub".into());
+            for (idx, srv) in g.servers.iter_mut().enumerate() {
+                if idx < 6 {
+                    srv.subscription_id = Some("demo-sub".into());
+                }
+                if idx < 2 {
+                    srv.favorite = true;
+                }
             }
             g.traffic_history = vec![
                 crate::state::DayTraffic { day: "2026-12-10".into(), direct_up: 90_000_000, direct_down: 410_000_000, proxy_up: 140_000_000, proxy_down: 980_000_000 },

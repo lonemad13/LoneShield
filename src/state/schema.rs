@@ -338,6 +338,8 @@ pub struct ServerNode {
     #[serde(default)]
     pub subscription_id: Option<String>,
     #[serde(default)]
+    pub favorite: bool,
+    #[serde(default)]
     pub created_at: u64,
 }
 
@@ -965,6 +967,7 @@ mod tests {
                 ..Default::default()
             },
             subscription_id: None,
+            favorite: false,
             created_at: 100,
         };
         let mut b = a.clone();

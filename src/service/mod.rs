@@ -1183,6 +1183,84 @@ impl AppController {
         Ok(())
     }
 
+    /// Toggles the pinned/favorite (`★`) star on a server so it floats to the top of Servers,
+    /// Command Palette (`Ctrl+K`), and System Tray menus.
+    pub fn toggle_server_favorite(&self, id: &str) -> Result<bool, String> {
+        let next = {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let slot = g
+                .servers
+                .iter_mut()
+                .find(|s| s.id == id)
+                .ok_or_else(|| "Server not found".to_string())?;
+            slot.favorite = !slot.favorite;
+            slot.favorite
+        };
+        self.save()?;
+        self.wake_ui();
+        Ok(next)
+    }
+
+    /// Bulk-deletes unreachable/dead server IDs in a single encrypted save while refusing to
+    /// delete any server currently backing an active tunnel.
+    pub fn delete_servers_bulk(&self, ids: &[String]) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tun = self.supervisor.snapshot();
+        let running = tun.state.is_active();
+        if running && tun.auto_select_active {
+            return Err("Disconnect Auto (Fastest) before bulk-deleting servers".into());
+        }
+        let active_tun_id = running.then(|| tun.server_id.clone()).flatten();
+
+        let target: HashSet<&str> = ids
+            .iter()
+            .map(String::as_str)
+            .filter(|id| active_tun_id.as_deref() != Some(*id))
+            .collect();
+        if target.is_empty() {
+            return Ok(0);
+        }
+
+        let removed: Vec<String> = {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let mut deleted = Vec::new();
+            g.servers.retain(|s| {
+                if target.contains(s.id.as_str()) {
+                    deleted.push(s.id.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+            g.removed_server_ids
+                .retain(|rid| !target.contains(rid.as_str()));
+            if g.active_server_id
+                .as_deref()
+                .is_some_and(|aid| target.contains(aid))
+            {
+                g.active_server_id = g.servers.first().map(|s| s.id.clone());
+            }
+            deleted
+        };
+
+        if removed.is_empty() {
+            return Ok(0);
+        }
+        {
+            let mut lat = self.latencies.lock().unwrap_or_else(|e| e.into_inner());
+            let mut spd = self.speeds.lock().unwrap_or_else(|e| e.into_inner());
+            for id in &removed {
+                lat.remove(id);
+                spd.remove(id);
+            }
+        }
+        self.save()?;
+        self.wake_ui();
+        Ok(removed.len())
+    }
+
     // ─── Latency & Speed Probes ─────────────────────────────────────────────
 
     async fn resolve_probe_env(&self) -> Result<ProbeEnv, String> {

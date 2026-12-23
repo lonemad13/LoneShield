@@ -184,6 +184,7 @@ pub fn merge_subscription_servers(
             if let Some(old) = old_list.pop() {
                 node.id = old.id;
                 node.created_at = old.created_at;
+                node.favorite = old.favorite;
                 preserved_ids.insert(node.id.clone());
                 unchanged += 1;
             }
@@ -302,6 +303,7 @@ mod tests {
         assert_eq!(state.servers.len(), 1);
         assert_eq!(summary1.added, 1);
         let original_id = state.servers[0].id.clone();
+        state.servers[0].favorite = true;
 
         // Second refresh with identical server
         let node2 = parse_uri(link, Some("sub-a".into())).unwrap();
@@ -319,6 +321,7 @@ mod tests {
         );
         assert_eq!(state.servers.len(), 1, "unchanged servers must never duplicate");
         assert_eq!(state.servers[0].id, original_id);
+        assert!(state.servers[0].favorite, "favorite flag must survive subscription refresh");
         assert_eq!(summary2.added, 0);
         assert_eq!(summary2.unchanged, 1);
         assert_eq!(summary2.removed, 0);

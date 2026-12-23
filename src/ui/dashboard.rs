@@ -234,13 +234,23 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
         }
         None => (None, t!("dash-no-servers-short").to_string()),
     };
-    let map_target_cc = app
-        .public_ip_country
-        .clone()
-        .or_else(|| flag_code.clone())
+    // World Tunnel Map destination: origin is ALWAYS Iran (IR).
+    // When connected, prefer the live verified exit country (when != IR), falling back to the
+    // active server's flag; when disconnected, preview the selected server's destination country!
+    let live_exit_cc = if connected {
+        app.public_ip_country
+            .as_deref()
+            .filter(|c| !c.eq_ignore_ascii_case("IR"))
+            .map(|c| c.to_string())
+    } else {
+        None
+    };
+    let map_target_cc = live_exit_cc
+        .or_else(|| flag_code.clone().filter(|c| !c.eq_ignore_ascii_case("IR")))
         .or_else(|| {
             active_server
                 .and_then(|n| extract_country_and_clean_name(&n.name).0)
+                .filter(|c| !c.eq_ignore_ascii_case("IR"))
         });
 
     ui.column()
@@ -330,8 +340,8 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                     }
                 });
 
-            // 1.5 Dotted World Tunnel Map (IR -> Active Exit Node)
-            world_tunnel_map(ui, map_target_cc.as_deref(), tun.state, phase, 84.0);
+            // 1.5 Geographically Accurate Dotted World Tunnel Map (Origin: IR -> Exact Exit Node)
+            world_tunnel_map(ui, map_target_cc.as_deref(), tun.state, phase, 92.0);
 
             // 2. Center Hero Stage (Orb + Primary Button + Active Server Headline)
             let needs_stage_scroll = matches!(
@@ -654,10 +664,10 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
 
             hairline(ui);
 
-            // 5. Borderless Compact 2×2 Quick-Protection Strip (zero heavy boxes!)
-            ui.column().w_fill().gap(8).items_stretch().children(|ui| {
+            // 5. Symmetrical 2×2 Quick-Protection Grid (balanced widths, centered divider)
+            ui.column().w_fill().gap(6).items_stretch().children(|ui| {
                 // Row A: Smart Routing | Auto-Failover
-                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                ui.row().w_fill().h(26).gap(10).items_center().children(|ui| {
                     let is_smart = s.routing_mode == RoutingMode::Smart;
                     let mut smart_toggle = is_smart;
                     let smart_lbl = if is_smart {
@@ -665,151 +675,184 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                     } else {
                         t!("dash-global-short").to_string()
                     };
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(6)
-                        .children(|ui| {
-                            let mut draw_sw = |ui: &mut Ui<'_>| {
-                                if ui.switch(&mut smart_toggle, "").disabled(running).changed() {
-                                    app.update_settings(|cfg| {
-                                        cfg.routing_mode = if smart_toggle {
-                                            RoutingMode::Smart
-                                        } else {
-                                            RoutingMode::Global
-                                        };
-                                    });
+                    let mut draw_smart_cell = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(6)
+                            .children(|ui| {
+                                let mut draw_sw = |ui: &mut Ui<'_>| {
+                                    if ui.switch(&mut smart_toggle, "").disabled(running).changed() {
+                                        app.update_settings(|cfg| {
+                                            cfg.routing_mode = if smart_toggle {
+                                                RoutingMode::Smart
+                                            } else {
+                                                RoutingMode::Global
+                                            };
+                                        });
+                                    }
+                                };
+                                if rtl {
+                                    draw_sw(ui);
+                                    ui.text(&smart_lbl).text_sm().muted().truncate();
+                                } else {
+                                    ui.text(&smart_lbl).text_sm().muted().truncate();
+                                    draw_sw(ui);
                                 }
-                            };
-                            if rtl {
-                                draw_sw(ui);
-                                ui.text(&smart_lbl).text_sm().muted().truncate();
-                            } else {
-                                ui.text(&smart_lbl).text_sm().muted().truncate();
-                                draw_sw(ui);
-                            }
-                        });
-
-                    v_hairline(ui, 18.0);
+                            });
+                    };
 
                     let mut failover = s.auto_failover;
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(6)
-                        .children(|ui| {
-                            let mut draw_sw = |ui: &mut Ui<'_>| {
-                                if ui.switch(&mut failover, "").changed() {
-                                    app.update_settings(|cfg| cfg.auto_failover = failover);
+                    let mut draw_failover_cell = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(6)
+                            .children(|ui| {
+                                let mut draw_sw = |ui: &mut Ui<'_>| {
+                                    if ui.switch(&mut failover, "").changed() {
+                                        app.update_settings(|cfg| cfg.auto_failover = failover);
+                                    }
+                                };
+                                if rtl {
+                                    draw_sw(ui);
+                                    ui.text(t!("dash-failover-short")).text_sm().muted().truncate();
+                                } else {
+                                    ui.text(t!("dash-failover-short")).text_sm().muted().truncate();
+                                    draw_sw(ui);
                                 }
-                            };
-                            if rtl {
-                                draw_sw(ui);
-                                ui.text(t!("dash-failover-short")).text_sm().muted().truncate();
-                            } else {
-                                ui.text(t!("dash-failover-short")).text_sm().muted().truncate();
-                                draw_sw(ui);
-                            }
-                        });
+                            });
+                    };
+
+                    if rtl {
+                        draw_failover_cell(ui, app);
+                        v_hairline(ui, 16.0);
+                        draw_smart_cell(ui, app);
+                    } else {
+                        draw_smart_cell(ui, app);
+                        v_hairline(ui, 16.0);
+                        draw_failover_cell(ui, app);
+                    }
                 });
 
                 // Row B: Kill Switch | LAN Sharing
-                ui.row().w_fill().gap(10).items_center().children(|ui| {
+                ui.row().w_fill().h(26).gap(10).items_center().children(|ui| {
                     let mut ks = s.kill_switch;
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(6)
-                        .children(|ui| {
-                            let mut draw_sw = |ui: &mut Ui<'_>| {
-                                let sw = ui.switch(&mut ks, "").disabled(!snap.elevated);
-                                let resp = if !snap.elevated {
-                                    sw.tooltip(t!("settings-admin-required"))
-                                } else {
-                                    sw
-                                };
-                                if resp.changed() {
-                                    app.update_settings(|cfg| cfg.kill_switch = ks);
-                                }
-                            };
-                            if rtl {
-                                draw_sw(ui);
-                                ui.text(t!("dash-kill-switch-short"))
-                                    .text_sm()
-                                    .muted()
-                                    .truncate();
-                            } else {
-                                ui.text(t!("dash-kill-switch-short"))
-                                    .text_sm()
-                                    .muted()
-                                    .truncate();
-                                draw_sw(ui);
-                            }
-                        });
-
-                    v_hairline(ui, 18.0);
-
-                    ui.row()
-                        .w_fill()
-                        .items_center()
-                        .justify_between()
-                        .gap(6)
-                        .children(|ui| {
-                            let mut go_lan = false;
-                            let mut draw_btn = |ui: &mut Ui<'_>| {
-                                if ui
-                                    .button(if s.lan_share {
-                                        t!("dash-lan-on")
+                    let mut draw_ks_cell = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(6)
+                            .children(|ui| {
+                                let mut draw_sw = |ui: &mut Ui<'_>| {
+                                    let sw = ui.switch(&mut ks, "").disabled(!snap.elevated);
+                                    let resp = if !snap.elevated {
+                                        sw.tooltip(t!("settings-admin-required"))
                                     } else {
-                                        t!("dash-lan-setup")
-                                    })
-                                    .ghost()
-                                    .small()
-                                    .clicked()
-                                {
-                                    go_lan = true;
-                                }
-                            };
-                            let draw_lbl = |ui: &mut Ui<'_>| {
-                                ui.row().items_center().gap(5).children(|ui| {
-                                    if rtl {
-                                        ui.text(t!("dash-lan-short")).text_sm().muted().truncate();
-                                        status_dot(
-                                            ui,
-                                            if s.lan_share {
-                                                pal.success
-                                            } else {
-                                                pal.text_faint
-                                            },
-                                        );
-                                    } else {
-                                        status_dot(
-                                            ui,
-                                            if s.lan_share {
-                                                pal.success
-                                            } else {
-                                                pal.text_faint
-                                            },
-                                        );
-                                        ui.text(t!("dash-lan-short")).text_sm().muted().truncate();
+                                        sw
+                                    };
+                                    if resp.changed() {
+                                        app.update_settings(|cfg| cfg.kill_switch = ks);
                                     }
-                                });
-                            };
-                            if rtl {
-                                draw_btn(ui);
-                                draw_lbl(ui);
-                            } else {
-                                draw_lbl(ui);
-                                draw_btn(ui);
-                            }
-                            if go_lan {
-                                app.open_tool = ToolTab::Sharing;
-                                app.page = Page::Tools;
-                            }
-                        });
+                                };
+                                if rtl {
+                                    draw_sw(ui);
+                                    ui.text(t!("dash-kill-switch-short"))
+                                        .text_sm()
+                                        .muted()
+                                        .truncate();
+                                } else {
+                                    ui.text(t!("dash-kill-switch-short"))
+                                        .text_sm()
+                                        .muted()
+                                        .truncate();
+                                    draw_sw(ui);
+                                }
+                            });
+                    };
+
+                    let draw_lan_cell = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
+                        ui.row()
+                            .w_fill()
+                            .items_center()
+                            .justify_between()
+                            .gap(6)
+                            .children(|ui| {
+                                let mut go_lan = false;
+                                let mut draw_btn = |ui: &mut Ui<'_>| {
+                                    let btn = ui
+                                        .button(if s.lan_share {
+                                            t!("dash-lan-on")
+                                        } else {
+                                            t!("dash-lan-setup")
+                                        })
+                                        .small();
+                                    let resp = if s.lan_share {
+                                        btn.outline()
+                                    } else {
+                                        btn.ghost()
+                                    };
+                                    if resp.clicked() {
+                                        go_lan = true;
+                                    }
+                                };
+                                let draw_lbl = |ui: &mut Ui<'_>| {
+                                    ui.row().items_center().gap(5).children(|ui| {
+                                        if rtl {
+                                            ui.text(t!("dash-lan-short"))
+                                                .text_sm()
+                                                .muted()
+                                                .truncate();
+                                            status_dot(
+                                                ui,
+                                                if s.lan_share {
+                                                    pal.success
+                                                } else {
+                                                    pal.text_faint
+                                                },
+                                            );
+                                        } else {
+                                            status_dot(
+                                                ui,
+                                                if s.lan_share {
+                                                    pal.success
+                                                } else {
+                                                    pal.text_faint
+                                                },
+                                            );
+                                            ui.text(t!("dash-lan-short"))
+                                                .text_sm()
+                                                .muted()
+                                                .truncate();
+                                        }
+                                    });
+                                };
+                                if rtl {
+                                    draw_btn(ui);
+                                    draw_lbl(ui);
+                                } else {
+                                    draw_lbl(ui);
+                                    draw_btn(ui);
+                                }
+                                if go_lan {
+                                    app.open_tool = ToolTab::Sharing;
+                                    app.page = Page::Tools;
+                                }
+                            });
+                    };
+
+                    if rtl {
+                        draw_lan_cell(ui, app);
+                        v_hairline(ui, 16.0);
+                        draw_ks_cell(ui, app);
+                    } else {
+                        draw_ks_cell(ui, app);
+                        v_hairline(ui, 16.0);
+                        draw_lan_cell(ui, app);
+                    }
                 });
             });
         });
@@ -1027,20 +1070,30 @@ fn render_speed_waveform_card(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                         .font_semibold();
                 };
                 let draw_legend = |ui: &mut Ui<'_>| {
+                    let session_bytes = tun
+                        .proxy_down_total
+                        .saturating_add(tun.proxy_up_total)
+                        .saturating_add(tun.direct_down_total)
+                        .saturating_add(tun.direct_up_total);
                     ui.row().items_center().gap(12).children(|ui| {
+                        if session_bytes > 0 {
+                            let tot = format_bytes(session_bytes);
+                            ui.text(t!("dash-session-total", total = tot.as_str()))
+                                .text_sm()
+                                .muted()
+                                .tabular_nums(true);
+                        }
                         ui.row().items_center().gap(5).children(|ui| {
                             status_dot(ui, pal.route_proxy);
-                            ui.text(format!("↓ {}", format_speed(tun.down_speed_bps)))
-                                .text_sm()
-                                .text_color(pal.route_proxy)
-                                .tabular_nums(true);
+                            ui.text(t!("dash-dl-short"))
+                                .text_size(11.5)
+                                .text_color(pal.route_proxy);
                         });
                         ui.row().items_center().gap(5).children(|ui| {
                             status_dot(ui, pal.success);
-                            ui.text(format!("↑ {}", format_speed(tun.up_speed_bps)))
-                                .text_sm()
-                                .text_color(pal.success)
-                                .tabular_nums(true);
+                            ui.text(t!("dash-ul-short"))
+                                .text_size(11.5)
+                                .text_color(pal.success);
                         });
                     });
                 };

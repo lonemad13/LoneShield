@@ -363,6 +363,7 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
         transport,
         tls,
         subscription_id,
+        favorite: false,
         created_at: now_ms(),
     };
     node.validate()?;
