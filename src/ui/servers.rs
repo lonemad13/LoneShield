@@ -1363,137 +1363,143 @@ fn render_subscriptions_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                 continue;
             }
 
-            ui.row()
-                .w_fill()
-                .items_center()
-                .justify_between()
-                .gap(12)
-                .children(|ui| {
-                    let draw_meta = |ui: &mut Ui<'_>| {
-                        ui.row().items_center().gap(8).children(|ui| {
-                            let draw_name = |ui: &mut Ui<'_>| {
-                                ui.text(&sub.name).font_semibold().truncate();
-                            };
-                            let draw_badge = |ui: &mut Ui<'_>| {
-                                if let Some(err) = &sub.last_error {
-                                    let short = if err.chars().count() > 22 {
-                                        format!("{}…", err.chars().take(22).collect::<String>())
+            ui.column().w_fill().gap(6).items_stretch().children(|ui| {
+                ui.row()
+                    .w_fill()
+                    .items_center()
+                    .justify_between()
+                    .gap(12)
+                    .children(|ui| {
+                        let draw_meta = |ui: &mut Ui<'_>| {
+                            ui.row().items_center().gap(8).children(|ui| {
+                                let draw_name = |ui: &mut Ui<'_>| {
+                                    ui.text(&sub.name).font_semibold().truncate();
+                                };
+                                let draw_badge = |ui: &mut Ui<'_>| {
+                                    if let Some(err) = &sub.last_error {
+                                        let short = if err.chars().count() > 22 {
+                                            format!("{}…", err.chars().take(22).collect::<String>())
+                                        } else {
+                                            err.clone()
+                                        };
+                                        pill_with_tooltip(ui, short, pal.danger, err);
+                                    } else if sub.is_expired() {
+                                        pill(ui, t!("dash-sub-expired").to_string(), pal.danger);
+                                    } else if sub.is_low_data() {
+                                        pill(ui, t!("dash-sub-low").to_string(), pal.warning);
                                     } else {
-                                        err.clone()
-                                    };
-                                    pill_with_tooltip(ui, short, pal.danger, err);
-                                } else if sub.is_expired() {
-                                    pill(ui, t!("dash-sub-expired").to_string(), pal.danger);
-                                } else if sub.is_low_data() {
-                                    pill(ui, t!("dash-sub-low").to_string(), pal.warning);
-                                } else {
-                                    pill(ui, t!("dash-sub-active").to_string(), pal.success);
-                                }
-                            };
-                            if rtl {
-                                draw_badge(ui);
-                                draw_name(ui);
-                            } else {
-                                draw_name(ui);
-                                draw_badge(ui);
-                            }
-                        });
-                    };
-
-                    let draw_quota = |ui: &mut Ui<'_>| {
-                        if let Some(total) = sub.total.filter(|t| *t > 0) {
-                            let used = sub.used_bytes();
-                            let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
-                            let qtxt = format!(
-                                "{} / {} · {} {}",
-                                format_bytes(used),
-                                format_bytes(total),
-                                sub.profile_count,
-                                t!("subs-col-count")
-                            );
-                            ui.row().w_fill().items_center().gap(10).children(|ui| {
+                                        pill(ui, t!("dash-sub-active").to_string(), pal.success);
+                                    }
+                                };
                                 if rtl {
-                                    ui.text(&qtxt).text_sm().muted().tabular_nums(true);
-                                    ui.progress(Some(frac)).w_fill();
+                                    draw_badge(ui);
+                                    draw_name(ui);
                                 } else {
-                                    ui.progress(Some(frac)).w_fill();
-                                    ui.text(&qtxt).text_sm().muted().tabular_nums(true);
+                                    draw_name(ui);
+                                    draw_badge(ui);
                                 }
                             });
-                        } else {
-                            ui.text(format!(
-                                "{} {}",
-                                sub.profile_count,
-                                t!("subs-col-count")
-                            ))
-                            .text_sm()
-                            .muted();
-                        }
-                    };
+                        };
 
-                    let mut draw_ops = |ui: &mut Ui<'_>| {
-                        ui.row().items_center().gap(3).children(|ui| {
-                            let mut draw_ref = |ui: &mut Ui<'_>| {
-                                if ui
-                                    .button(t!("action-refresh"))
-                                    .icon(IconName::Refresh)
-                                    .ghost()
-                                    .small()
-                                    .loading(app.is_busy(&format!("sub-{}", sub.id)))
-                                    .clicked()
-                                {
-                                    *refresh_sub = Some(sub.id.clone());
-                                }
-                            };
-                            let mut draw_ed = |ui: &mut Ui<'_>| {
-                                if ui
-                                    .button(t!("action-edit"))
-                                    .icon(IconName::Edit)
-                                    .icon_only()
-                                    .ghost()
-                                    .small()
-                                    .tooltip(t!("action-edit"))
-                                    .clicked()
-                                {
-                                    *start_rename = Some((sub.id.clone(), sub.name.clone()));
-                                }
-                            };
-                            let mut draw_del = |ui: &mut Ui<'_>| {
-                                if ui
-                                    .button(t!("action-delete"))
-                                    .icon(IconName::Trash)
-                                    .icon_only()
-                                    .ghost()
-                                    .small()
-                                    .disabled(sub_holds_running)
-                                    .tooltip(t!("action-delete"))
-                                    .clicked()
-                                {
-                                    *ask_remove_sub = Some(sub.id.clone());
-                                }
-                            };
-                            if rtl {
-                                draw_del(ui);
-                                draw_ed(ui);
-                                draw_ref(ui);
+                        let draw_quota = |ui: &mut Ui<'_>| {
+                            if let Some(total) = sub.total.filter(|t| *t > 0) {
+                                let used = sub.used_bytes();
+                                let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
+                                let qtxt = format!(
+                                    "{} / {} · {} {}",
+                                    format_bytes(used),
+                                    format_bytes(total),
+                                    sub.profile_count,
+                                    t!("subs-col-count")
+                                );
+                                ui.row().w_fill().items_center().gap(10).children(|ui| {
+                                    if rtl {
+                                        ui.text(&qtxt).text_sm().muted().tabular_nums(true);
+                                        ui.progress(Some(frac)).w_fill();
+                                    } else {
+                                        ui.progress(Some(frac)).w_fill();
+                                        ui.text(&qtxt).text_sm().muted().tabular_nums(true);
+                                    }
+                                });
                             } else {
-                                draw_ref(ui);
-                                draw_ed(ui);
-                                draw_del(ui);
+                                ui.text(format!(
+                                    "{} {}",
+                                    sub.profile_count,
+                                    t!("subs-col-count")
+                                ))
+                                .text_sm()
+                                .muted();
                             }
-                        });
-                    };
+                        };
 
-                    if rtl {
-                        draw_ops(ui);
-                        draw_quota(ui);
-                        draw_meta(ui);
-                    } else {
-                        draw_meta(ui);
-                        draw_quota(ui);
-                        draw_ops(ui);
-                    }
-                });
+                        let mut draw_ops = |ui: &mut Ui<'_>| {
+                            ui.row().items_center().gap(3).children(|ui| {
+                                let mut draw_ref = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .button(t!("action-refresh"))
+                                        .icon(IconName::Refresh)
+                                        .ghost()
+                                        .small()
+                                        .loading(app.is_busy(&format!("sub-{}", sub.id)))
+                                        .clicked()
+                                    {
+                                        *refresh_sub = Some(sub.id.clone());
+                                    }
+                                };
+                                let mut draw_ed = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .button(t!("action-edit"))
+                                        .icon(IconName::Edit)
+                                        .icon_only()
+                                        .ghost()
+                                        .small()
+                                        .tooltip(t!("action-edit"))
+                                        .clicked()
+                                    {
+                                        *start_rename = Some((sub.id.clone(), sub.name.clone()));
+                                    }
+                                };
+                                let mut draw_del = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .button(t!("action-delete"))
+                                        .icon(IconName::Trash)
+                                        .icon_only()
+                                        .ghost()
+                                        .small()
+                                        .disabled(sub_holds_running)
+                                        .tooltip(t!("action-delete"))
+                                        .clicked()
+                                    {
+                                        *ask_remove_sub = Some(sub.id.clone());
+                                    }
+                                };
+                                if rtl {
+                                    draw_del(ui);
+                                    draw_ed(ui);
+                                    draw_ref(ui);
+                                } else {
+                                    draw_ref(ui);
+                                    draw_ed(ui);
+                                    draw_del(ui);
+                                }
+                            });
+                        };
+
+                        if rtl {
+                            draw_ops(ui);
+                            draw_quota(ui);
+                            draw_meta(ui);
+                        } else {
+                            draw_meta(ui);
+                            draw_quota(ui);
+                            draw_ops(ui);
+                        }
+                    });
+
+                if !sub.info_notices.is_empty() {
+                    render_subscription_notices_row(ui, &sub.info_notices, rtl);
+                }
+            });
         }
     };
 
@@ -1507,8 +1513,16 @@ fn render_subscriptions_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
         .rounded(12)
         .items_stretch()
         .children(|ui| {
+            let any_notices = snap
+                .persisted
+                .subscriptions
+                .iter()
+                .any(|s| !s.info_notices.is_empty());
             if snap.persisted.subscriptions.len() > 2 {
-                ui.scroll().w_fill().h(96).children(|ui| {
+                ui.scroll()
+                    .w_fill()
+                    .h(if any_notices { 126 } else { 96 })
+                    .children(|ui| {
                     ui.column().w_fill().gap(8).items_stretch().children(|ui| {
                         draw_sub_rows(
                             ui,
@@ -1558,6 +1572,87 @@ fn render_subscriptions_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
         app.pending_remove_sub = Some(id);
         ui.open_dialog("remove-sub");
     }
+}
+
+/// Highlights subscription version/update notices (e.g. `v3.3.1 | آپدیت کنید`) in warm amber
+/// so users spot provider version alerts immediately.
+pub fn is_update_or_version_notice(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if [
+        "آپدیت",
+        "اپدیت",
+        "بروزرسانی",
+        "نسخه",
+        "update",
+        "upgrade",
+        "version",
+        "منقضی",
+        "تمام شد",
+        "expired",
+    ]
+    .iter()
+    .any(|kw| lower.contains(kw))
+    {
+        return true;
+    }
+    let bytes = lower.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'v' {
+            let prev_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            if prev_ok && bytes.get(i + 1).is_some_and(u8::is_ascii_digit) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Renders extracted subscription info/version/expiry notices as crisp, non-overflowing pills
+/// (grouped into rows of up to 3 items with full-text tooltips).
+pub fn render_subscription_notices_row(ui: &mut Ui<'_>, notices: &[String], rtl: bool) {
+    let pal = theme::palette();
+    ui.column().w_fill().gap(4).items_stretch().children(|ui| {
+        for (chunk_idx, chunk) in notices.chunks(3).enumerate() {
+            let r = ui.row().w_fill().items_center().gap(6);
+            let r = if rtl { r.justify_end() } else { r };
+            r.children(|ui| {
+                let draw_icon = |ui: &mut Ui<'_>| {
+                    if chunk_idx == 0 {
+                        let has_alert = notices.iter().any(|n| is_update_or_version_notice(n));
+                        ui.icon(IconName::Info).text_color(if has_alert {
+                            pal.warning
+                        } else {
+                            pal.route_direct
+                        });
+                    }
+                };
+                let draw_pill = |ui: &mut Ui<'_>, notice: &String| {
+                    let accent = if is_update_or_version_notice(notice) {
+                        pal.warning
+                    } else {
+                        pal.route_direct
+                    };
+                    let short = if notice.chars().count() > 38 {
+                        format!("{}…", notice.chars().take(38).collect::<String>())
+                    } else {
+                        notice.clone()
+                    };
+                    pill_with_tooltip(ui, short, accent, notice);
+                };
+                if rtl {
+                    for notice in chunk.iter().rev() {
+                        draw_pill(ui, notice);
+                    }
+                    draw_icon(ui);
+                } else {
+                    draw_icon(ui);
+                    for notice in chunk {
+                        draw_pill(ui, notice);
+                    }
+                }
+            });
+        }
+    });
 }
 
 fn render_server_dialogs(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot) {

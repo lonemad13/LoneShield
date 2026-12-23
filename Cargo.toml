@@ -1,6 +1,6 @@
 [package]
 name = "loneshield"
-version = "3.5.1"
+version = "3.5.2"
 edition = "2021"
 rust-version = "1.89"
 authors = ["Emad Hosseini <lonemad13@users.noreply.github.com>"]

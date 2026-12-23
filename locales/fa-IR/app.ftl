@@ -369,6 +369,7 @@ settings-ping-url = نشانی تست پینگ (HTTP 204)
 settings-geoip-url = نشانی GeoIP ایران (HTTPS)
 settings-geosite-url = نشانی GeoSite ایران (HTTPS)
 settings-auto-datasets = بروزرسانی روزانه دیتاست ایران
+settings-startup-sub-ping = بروزرسانی خودکار اشتراک و تست پینگ هنگام اجرا
 settings-sub-interval = دوره بروزرسانی خودکار اشتراک‌ها
 interval-30m = هر ۳۰ دقیقه
 interval-1h = هر ۱ ساعت

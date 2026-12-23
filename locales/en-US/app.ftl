@@ -369,6 +369,7 @@ settings-ping-url = Ping test URL (HTTP 204)
 settings-geoip-url = GeoIP IR URL (HTTPS)
 settings-geosite-url = GeoSite IR URL (HTTPS)
 settings-auto-datasets = Update Iranian datasets daily
+settings-startup-sub-ping = Refresh subscriptions & ping on startup
 settings-sub-interval = Subscription refresh cadence
 interval-30m = 30 minutes
 interval-1h = 1 hour

@@ -1,7 +1,7 @@
 //! Safe streaming HTTP(S) subscription fetcher and deduplicating server merge logic.
 
 use crate::parser::uri::decode_base64_string;
-use crate::parser::{parse_import_text, ImportReport};
+use crate::parser::{parse_import_text, push_unique_notice, ImportReport};
 use crate::state::{now_ms, PersistedState, ServerNode};
 use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
@@ -18,6 +18,7 @@ pub struct FetchedSubscription {
     pub download: Option<u64>,
     pub total: Option<u64>,
     pub expire: Option<u64>,
+    pub info_notices: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -60,7 +61,7 @@ pub fn parse_userinfo_header(header: &str) -> (Option<u64>, Option<u64>, Option<
     (upload, download, total, expire)
 }
 
-fn parse_profile_title(header: &str) -> Option<String> {
+pub fn parse_encoded_header(header: &str) -> Option<String> {
     let trimmed = header.trim();
     if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("base64:") {
         decode_base64_string(&trimmed[7..])
@@ -71,6 +72,42 @@ fn parse_profile_title(header: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// Extracts a clean subscription name from a provider notice such as `"نام سرویس: LoneShield_Special1"`
+/// when the HTTP response did not include a `profile-title` header.
+fn derive_name_from_notices(notices: &[String]) -> Option<String> {
+    const PERSIAN_PREFIXES: &[&str] = &[
+        "نام سرویس:",
+        "نام سرويس:",
+        "سرویس:",
+        "سرويس:",
+        "نام اشتراک:",
+    ];
+    const ASCII_PREFIXES: &[&str] = &["service:", "service name:", "account:", "profile:"];
+    for notice in notices {
+        let trimmed = notice.trim();
+        for prefix in PERSIAN_PREFIXES {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let name = rest.trim();
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
+            }
+        }
+        for prefix in ASCII_PREFIXES {
+            if trimmed.len() >= prefix.len()
+                && trimmed.is_char_boundary(prefix.len())
+                && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+            {
+                let name = trimmed[prefix.len()..].trim();
+                if !name.is_empty() {
+                    return Some(name.to_string());
+                }
+            }
+        }
+    }
+    None
 }
 
 pub async fn fetch_subscription(
@@ -100,18 +137,24 @@ pub async fn fetch_subscription(
         }
     }
 
-    let (upload, download, total, expire) = resp
+    let (h_upload, h_download, h_total, h_expire) = resp
         .headers()
         .get("subscription-userinfo")
         .and_then(|h| h.to_str().ok())
         .map(parse_userinfo_header)
         .unwrap_or((None, None, None, None));
 
-    let title = resp
+    let h_title = resp
         .headers()
         .get("profile-title")
         .map(|h| String::from_utf8_lossy(h.as_bytes()).into_owned())
-        .and_then(|s| parse_profile_title(&s));
+        .and_then(|s| parse_encoded_header(&s));
+
+    let h_announce = resp
+        .headers()
+        .get("announce")
+        .map(|h| String::from_utf8_lossy(h.as_bytes()).into_owned())
+        .and_then(|s| parse_encoded_header(&s));
 
     // Stream chunks with strict memory ceiling so chunked responses cannot OOM the app.
     let mut buf = Vec::new();
@@ -126,13 +169,29 @@ pub async fn fetch_subscription(
 
     let text = String::from_utf8_lossy(&buf);
     let report = parse_import_text(&text, Some(subscription_id));
-    if report.nodes.is_empty() {
+    let mut info_notices = Vec::new();
+    if let Some(ann) = h_announce {
+        for part in ann.lines() {
+            push_unique_notice(&mut info_notices, part);
+        }
+    }
+    for notice in &report.info_notices {
+        push_unique_notice(&mut info_notices, notice);
+    }
+
+    if report.nodes.is_empty() && info_notices.is_empty() {
         return Err(if report.errors.is_empty() {
             "No valid servers found in subscription".into()
         } else {
             format!("No valid servers found ({})", report.errors[0])
         });
     }
+
+    let title = h_title.or_else(|| report.title.clone());
+    let upload = h_upload.or(report.upload);
+    let download = h_download.or(report.download);
+    let total = h_total.or(report.total);
+    let expire = h_expire.or(report.expire);
 
     Ok(FetchedSubscription {
         report,
@@ -141,6 +200,7 @@ pub async fn fetch_subscription(
         download,
         total,
         expire,
+        info_notices,
     })
 }
 
@@ -241,6 +301,14 @@ pub fn merge_subscription_servers(
             .or_else(|| state.servers.first().map(|s| s.id.clone()));
     }
 
+    let mut merged_notices = Vec::new();
+    for n in &fetched.info_notices {
+        push_unique_notice(&mut merged_notices, n);
+    }
+    for n in &fetched.report.info_notices {
+        push_unique_notice(&mut merged_notices, n);
+    }
+
     if let Some(sub) = state.subscriptions.iter_mut().find(|s| s.id == sub_id) {
         sub.last_updated = Some(now_ms());
         sub.profile_count = total_in_feed;
@@ -251,8 +319,12 @@ pub fn merge_subscription_servers(
         sub.expire = fetched.expire;
         sub.failed_updates = 0;
         sub.retry_after = None;
+        sub.info_notices = merged_notices.clone();
         if sub.auto_name {
-            if let Some(title) = fetched.title {
+            if let Some(title) = fetched
+                .title
+                .or_else(|| derive_name_from_notices(&merged_notices))
+            {
                 sub.name = title;
                 sub.auto_name = false;
             }
@@ -294,7 +366,7 @@ mod tests {
             FetchedSubscription {
                 report: ImportReport {
                     nodes: vec![node1],
-                    errors: vec![],
+                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -313,7 +385,7 @@ mod tests {
             FetchedSubscription {
                 report: ImportReport {
                     nodes: vec![node2],
-                    errors: vec![],
+                    ..Default::default()
                 },
                 ..Default::default()
             },
@@ -325,5 +397,82 @@ mod tests {
         assert_eq!(summary2.added, 0);
         assert_eq!(summary2.unchanged, 1);
         assert_eq!(summary2.removed, 0);
+    }
+
+    #[test]
+    fn extracts_all_placeholder_info_notices_without_dedup_loss_or_fake_servers() {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine;
+
+        let make_info_vmess = |ps: &str, port: u16, id: &str| {
+            let json = serde_json::json!({
+                "v": "2",
+                "ps": ps,
+                "add": "0",
+                "port": port,
+                "id": id,
+                "aid": "0",
+                "net": "tcp",
+                "type": "none",
+                "tls": ""
+            });
+            format!("vmess://{}", STANDARD.encode(json.to_string()))
+        };
+
+        let same_uuid = "11111111-2222-3333-4444-555555555555";
+        let feed = [
+            "#announce: base64:2LPZhNin2YUg2K/ZiNiz2KrYp9mG",
+            &make_info_vmess("v3.3.1 | آپدیت کنید", 100, same_uuid),
+            &make_info_vmess("477.65 GB / 500.0 GB - 8m 25d", 100, same_uuid),
+            &make_info_vmess("نام سرویس: LoneShield_Special1", 100, same_uuid),
+            &make_info_vmess("نسخه پشتیبان v3.3.1", 0, "0"),
+            "vless://0@0:100#پشتیبانی%20تلگرام",
+            "vless://11111111-2222-3333-4444-555555555555@de1.example.com:443?security=reality&pbk=PubKey123&sni=www.cloudflare.com#DE1",
+            "trojan://secret@nl1.example.com:443?sni=nl1.example.com#NL1",
+        ]
+        .join("\n");
+
+        let report = parse_import_text(&feed, Some("sub-ls".into()));
+        assert_eq!(report.nodes.len(), 2, "only real servers must enter state.servers");
+        assert!(report.errors.is_empty(), "placeholder info URIs must not be errors: {:?}", report.errors);
+        assert_eq!(
+            report.info_notices,
+            vec![
+                "سلام دوستان",
+                "v3.3.1 | آپدیت کنید",
+                "477.65 GB / 500.0 GB - 8m 25d",
+                "نام سرویس: LoneShield_Special1",
+                "نسخه پشتیبان v3.3.1",
+                "پشتیبانی تلگرام",
+            ]
+        );
+
+        let mut state = PersistedState::default();
+        state.subscriptions.push(Subscription {
+            id: "sub-ls".into(),
+            name: "Subscription 1".into(),
+            auto_name: true,
+            url: "https://example.com/sub".into(),
+            ..Default::default()
+        });
+
+        let summary = merge_subscription_servers(
+            &mut state,
+            "sub-ls",
+            FetchedSubscription {
+                info_notices: report.info_notices.clone(),
+                report,
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(summary.total_in_feed, 2);
+        assert_eq!(state.servers.len(), 2);
+        assert_eq!(state.subscriptions[0].name, "LoneShield_Special1");
+        assert_eq!(state.subscriptions[0].info_notices.len(), 6);
+        assert_eq!(state.subscriptions[0].info_notices[1], "v3.3.1 | آپدیت کنید");
+        let active_id = state.active_server_id.as_deref().unwrap();
+        let active_srv = state.servers.iter().find(|s| s.id == active_id).unwrap();
+        assert_eq!(active_srv.server, "de1.example.com");
     }
 }

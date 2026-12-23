@@ -1653,8 +1653,11 @@ fn render_subscription_meter_inline(ui: &mut Ui<'_>, snap: &AppSnapshot) {
     let Some(sub) = sub else {
         return;
     };
-    if sub.total.is_none() && sub.upload.is_none() && sub.download.is_none() && sub.expire.is_none()
-    {
+    let has_usage = sub.total.is_some()
+        || sub.upload.is_some()
+        || sub.download.is_some()
+        || sub.expire.is_some();
+    if !has_usage && sub.info_notices.is_empty() {
         return;
     }
 
@@ -1665,54 +1668,61 @@ fn render_subscription_meter_inline(ui: &mut Ui<'_>, snap: &AppSnapshot) {
     };
 
     hairline(ui);
-    ui.row()
-        .w_fill()
-        .items_center()
-        .justify_between()
-        .gap(6)
-        .children(|ui| {
-            let draw_name = |ui: &mut Ui<'_>| {
-                ui.text(&sub.name).text_sm().font_semibold().truncate();
-            };
-            let draw_right = |ui: &mut Ui<'_>| {
-                ui.row().items_center().gap(6).children(|ui| {
-                    let draw_txt = |ui: &mut Ui<'_>| {
-                        ui.text(&usage_txt)
-                            .text_sm()
-                            .muted()
-                            .tabular_nums(true)
-                            .truncate();
-                    };
-                    let draw_badge = |ui: &mut Ui<'_>| {
-                        if sub.is_expired() {
-                            pill(ui, t!("dash-sub-expired").to_string(), pal.danger);
-                        } else if sub.is_low_data() {
-                            pill(ui, t!("dash-sub-low").to_string(), pal.warning);
+    if has_usage {
+        ui.row()
+            .w_fill()
+            .items_center()
+            .justify_between()
+            .gap(6)
+            .children(|ui| {
+                let draw_name = |ui: &mut Ui<'_>| {
+                    ui.text(&sub.name).text_sm().font_semibold().truncate();
+                };
+                let draw_right = |ui: &mut Ui<'_>| {
+                    ui.row().items_center().gap(6).children(|ui| {
+                        let draw_txt = |ui: &mut Ui<'_>| {
+                            ui.text(&usage_txt)
+                                .text_sm()
+                                .muted()
+                                .tabular_nums(true)
+                                .truncate();
+                        };
+                        let draw_badge = |ui: &mut Ui<'_>| {
+                            if sub.is_expired() {
+                                pill(ui, t!("dash-sub-expired").to_string(), pal.danger);
+                            } else if sub.is_low_data() {
+                                pill(ui, t!("dash-sub-low").to_string(), pal.warning);
+                            } else {
+                                pill(ui, t!("dash-sub-active").to_string(), pal.success);
+                            }
+                        };
+                        if rtl {
+                            draw_badge(ui);
+                            draw_txt(ui);
                         } else {
-                            pill(ui, t!("dash-sub-active").to_string(), pal.success);
+                            draw_txt(ui);
+                            draw_badge(ui);
                         }
-                    };
-                    if rtl {
-                        draw_badge(ui);
-                        draw_txt(ui);
-                    } else {
-                        draw_txt(ui);
-                        draw_badge(ui);
-                    }
-                });
-            };
-            if rtl {
-                draw_right(ui);
-                draw_name(ui);
-            } else {
-                draw_name(ui);
-                draw_right(ui);
-            }
-        });
+                    });
+                };
+                if rtl {
+                    draw_right(ui);
+                    draw_name(ui);
+                } else {
+                    draw_name(ui);
+                    draw_right(ui);
+                }
+            });
 
-    if let Some(total) = sub.total.filter(|&t| t > 0) {
-        let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
-        ui.progress(Some(frac)).w_fill();
+        if let Some(total) = sub.total.filter(|&t| t > 0) {
+            let frac = (used as f64 / total as f64).clamp(0.0, 1.0);
+            ui.progress(Some(frac)).w_fill();
+        }
+    }
+
+    if !sub.info_notices.is_empty() {
+        let preview: Vec<String> = sub.info_notices.iter().take(2).cloned().collect();
+        crate::ui::servers::render_subscription_notices_row(ui, &preview, rtl);
     }
 }
 

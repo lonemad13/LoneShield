@@ -1,11 +1,11 @@
 ; LoneShield Windows Installer (NSIS Modern UI 2)
-; Usage: makensis /DVERSION=3.5.1 /DVI_VERSION=3.5.1 installer\loneshield.nsi
+; Usage: makensis /DVERSION=3.5.2 /DVI_VERSION=3.5.2 installer\loneshield.nsi
 
 Unicode true
 !include "MUI2.nsh"
 
 !ifndef VERSION
-  !define VERSION "3.5.1"
+  !define VERSION "3.5.2"
 !endif
 !ifndef VI_VERSION
   !define VI_VERSION "${VERSION}"

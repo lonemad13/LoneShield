@@ -269,6 +269,22 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                             });
                             hairline(ui);
 
+                            let mut auto_startup_sub =
+                                snap.persisted.settings.auto_refresh_on_startup;
+                            setting_row(
+                                ui,
+                                t!("settings-startup-sub-ping").to_string(),
+                                None,
+                                |ui| {
+                                    if ui.switch(&mut auto_startup_sub, "").changed() {
+                                        app.update_settings(|s| {
+                                            s.auto_refresh_on_startup = auto_startup_sub
+                                        });
+                                    }
+                                },
+                            );
+                            hairline(ui);
+
                             let mut auto_ds = snap.persisted.settings.auto_update_datasets;
                             setting_row(
                                 ui,

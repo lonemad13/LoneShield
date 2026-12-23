@@ -1141,6 +1141,145 @@ pub fn encode_uri(node: &ServerNode) -> String {
     }
 }
 
+/// Returns true when `host` is a non-routable / panel-info placeholder (e.g. `0`, `0.0.0.0`,
+/// `::`, or — inside remote HTTP subscriptions — `127.0.0.1`, `localhost`, or bare single-word labels).
+pub fn is_placeholder_host(host: &str, is_subscription: bool) -> bool {
+    let h = host.trim().trim_matches(['[', ']']).to_ascii_lowercase();
+    if h.is_empty() || h == "0" || h == "0.0.0.0" || h == "::" || h == "::0" {
+        return true;
+    }
+    if let Ok(ip) = h.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_unspecified() || v4.octets()[0] == 0 || (is_subscription && v4.is_loopback())
+            }
+            std::net::IpAddr::V6(v6) => v6.is_unspecified() || (is_subscription && v6.is_loopback()),
+        };
+    }
+    is_subscription && (h == "localhost" || !h.contains('.'))
+}
+
+/// Detects non-connectable panel informational nodes (such as Marzban/X-UI `0:100` version, quota,
+/// expiry, or service-name banners) so they are shown cleanly as subscription notices instead of
+/// colliding on deduplication or failing latency probes.
+pub fn is_placeholder_info_node(node: &ServerNode, is_subscription: bool) -> bool {
+    if node.port == 0 || is_placeholder_host(&node.server, is_subscription) {
+        return true;
+    }
+    if is_subscription {
+        let host = node.server.trim();
+        let zero_uuid = match &node.protocol {
+            ProtocolConfig::Vless { uuid, .. }
+            | ProtocolConfig::Vmess { uuid, .. }
+            | ProtocolConfig::Tuic { uuid, .. } => {
+                uuid.trim() == "00000000-0000-0000-0000-000000000000"
+            }
+            _ => false,
+        };
+        if zero_uuid && (matches!(node.port, 0 | 1 | 100) || host == "1.1.1.1" || host == "8.8.8.8")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the human-readable notice text from a placeholder node, ignoring auto-generated
+/// fallback labels like `"VMess 0:100"`.
+pub fn extract_meaningful_notice_name(node: &ServerNode) -> Option<String> {
+    let trimmed = node.name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let fallback = format!("{} {}", node.protocol.protocol_label(), node.address_display());
+    if trimmed.eq_ignore_ascii_case(&fallback) {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Fallback extractor for panel info URIs that failed strict proxy validation (e.g. `port: 0`,
+/// empty/dummy UUID `"0"`, or `vless://0@0:100#v3.3.1 | ...`), recovering their display remark.
+pub fn extract_placeholder_remark(line: &str, is_subscription: bool) -> Option<String> {
+    let trimmed = line.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("vmess://") {
+        let raw_body = &trimmed["vmess://".len()..];
+        let (body, frag_name) = match raw_body.split_once('#') {
+            Some((b, f)) => {
+                let decoded_f = pct_decode(f).trim().to_string();
+                (b, (!decoded_f.is_empty()).then_some(decoded_f))
+            }
+            None => (raw_body, None),
+        };
+        let decoded = decode_base64_string(body)?;
+        let v: Value = serde_json::from_str(&decoded).ok()?;
+        let add = v
+            .get("add")
+            .and_then(|x| x.as_str())
+            .map(str::trim)
+            .unwrap_or("");
+        let port_zero = match v.get("port") {
+            Some(Value::Number(n)) => n.as_u64() == Some(0),
+            Some(Value::String(s)) => s.trim().is_empty() || s.trim() == "0",
+            None | Some(Value::Null) => true,
+            _ => false,
+        };
+        let bad_id = match v.get("id").and_then(|x| x.as_str()).map(str::trim) {
+            None | Some("") | Some("0") | Some("00000000-0000-0000-0000-000000000000") => true,
+            Some(id) => !crate::state::is_valid_uuid(id),
+        };
+        if is_placeholder_host(add, is_subscription) || port_zero || bad_id {
+            return v
+                .get("ps")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .or(frag_name);
+        }
+        return None;
+    }
+
+    let known_scheme = [
+        "vless://",
+        "trojan://",
+        "ss://",
+        "hysteria2://",
+        "hy2://",
+        "tuic://",
+        "wireguard://",
+        "wg://",
+    ]
+    .iter()
+    .any(|p| lower.starts_with(p));
+    if !known_scheme {
+        return None;
+    }
+    let (before_frag, frag) = trimmed.split_once('#')?;
+    let remark = pct_decode(frag).trim().to_string();
+    if remark.is_empty() {
+        return None;
+    }
+    if let Ok(u) = Url::parse(before_frag) {
+        let host = u.host_str().unwrap_or("");
+        let port_zero = u.port() == Some(0);
+        let invalid_uuid_user = (lower.starts_with("vless://") || lower.starts_with("tuic://"))
+            && !crate::state::is_valid_uuid(&pct_decode(u.username()));
+        if is_placeholder_host(host, is_subscription) || port_zero || invalid_uuid_user {
+            return Some(remark);
+        }
+    } else if before_frag.contains("@0:")
+        || before_frag.contains("@0.0.0.0:")
+        || before_frag.contains("@127.0.0.1:")
+        || before_frag.ends_with(":0")
+        || before_frag.contains(":0?")
+    {
+        return Some(remark);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

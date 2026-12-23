@@ -128,8 +128,10 @@ enum BgResult {
     SubAdded(Result<(String, usize), String>),
     SubRefreshed(Result<(usize, usize, usize), String>),
     SubsRefreshedAll(usize, usize),
+    StartupSubsRefreshed(usize, usize),
     ServerTested(String, Result<u64, String>),
     AllTested(usize),
+    AllTestedSilent(usize),
     SpeedTested(String, Result<(f64, f64), String>),
     FastestSelected(Result<(String, u64), String>),
     PublicIp(Option<(String, Option<String>)>),
@@ -159,6 +161,7 @@ pub struct LoneShieldApp {
     pub start_hidden: bool,
     window_open: bool,
     started: bool,
+    startup_sync_done: bool,
     instance: Option<SingleInstance>,
     tray: Option<Tray>,
     tray_key: Option<(u64, ConnectionState, bool, bool)>,
@@ -306,6 +309,7 @@ impl LoneShieldApp {
             start_hidden,
             window_open: !start_hidden,
             started: false,
+            startup_sync_done: false,
             instance,
             tray: None,
             tray_key: None,
@@ -436,6 +440,7 @@ impl LoneShieldApp {
                     d.auto_update = updated.auto_update;
                     d.auto_failover = updated.auto_failover;
                     d.subscription_refresh = updated.subscription_refresh;
+                    d.auto_refresh_on_startup = updated.auto_refresh_on_startup;
                     d.games = updated.games;
                     d.tls_fragment_default = updated.tls_fragment_default;
                     d.auto_select_fastest = updated.auto_select_fastest;
@@ -715,6 +720,50 @@ impl LoneShieldApp {
         });
     }
 
+    /// Runs batch ping quietly in the background (used automatically on startup & after subscription refresh).
+    pub fn trigger_test_all_silent(&mut self) {
+        let has_servers = !self
+            .ctrl
+            .data
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .servers
+            .is_empty();
+        if !has_servers {
+            return;
+        }
+        let ctrl = Arc::clone(&self.ctrl);
+        self.spawn_job("test-all", async move {
+            let ok = ctrl.test_all_servers().await;
+            BgResult::AllTestedSilent(ok)
+        });
+    }
+
+    /// Runs once when the app window opens: refreshes auto-update subscriptions first, then pings all servers.
+    fn trigger_startup_sync(&mut self, snap: &AppSnapshot) {
+        let has_auto_subs = snap
+            .persisted
+            .subscriptions
+            .iter()
+            .any(|s| s.auto_update);
+        if has_auto_subs {
+            let ctrl = Arc::clone(&self.ctrl);
+            self.spawn_job("refresh-all", async move {
+                // Brief grace window so stale-session recovery settles before initial network calls.
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let (ok, fail) = ctrl.refresh_auto_subscriptions().await;
+                BgResult::StartupSubsRefreshed(ok, fail)
+            });
+        } else if !snap.persisted.servers.is_empty() {
+            let ctrl = Arc::clone(&self.ctrl);
+            self.spawn_job("test-all", async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                let ok = ctrl.test_all_servers().await;
+                BgResult::AllTestedSilent(ok)
+            });
+        }
+    }
+
     pub fn trigger_select_fastest(&mut self) {
         if self.is_tunnel_busy() {
             return;
@@ -852,6 +901,9 @@ impl LoneShieldApp {
                     } else {
                         self.pending_toasts.push(msg);
                     }
+                    if count > 0 {
+                        self.trigger_test_all_silent();
+                    }
                 }
                 BgResult::SubAdded(Err(e)) => self.pending_toasts.push(e),
                 BgResult::SubRefreshed(Ok((total, added, removed))) => {
@@ -864,11 +916,20 @@ impl LoneShieldApp {
                         )
                         .to_string(),
                     );
+                    if total > 0 {
+                        self.trigger_test_all_silent();
+                    }
                 }
                 BgResult::SubRefreshed(Err(e)) => self.pending_toasts.push(e),
                 BgResult::SubsRefreshedAll(ok, fail) => {
                     self.pending_toasts
                         .push(t!("toast-subs-refreshed", ok = ok, fail = fail).to_string());
+                    if ok > 0 {
+                        self.trigger_test_all_silent();
+                    }
+                }
+                BgResult::StartupSubsRefreshed(_ok, _fail) => {
+                    self.trigger_test_all_silent();
                 }
                 BgResult::ServerTested(_id, Ok(ms)) => {
                     self.pending_toasts
@@ -879,6 +940,7 @@ impl LoneShieldApp {
                     self.pending_toasts
                         .push(t!("toast-all-tested", count = ok).to_string());
                 }
+                BgResult::AllTestedSilent(_ok) => {}
                 BgResult::SpeedTested(_id, Ok((dl, ul))) => {
                     let dl_s = format!("{dl:.1}");
                     let ul_s = format!("{ul:.1}");
@@ -2551,6 +2613,12 @@ impl App for LoneShieldApp {
         }
 
         let snap = self.ctrl.snapshot();
+        if self.window_open && !self.splash.is_visible() && !self.startup_sync_done {
+            self.startup_sync_done = true;
+            if snap.persisted.settings.auto_refresh_on_startup {
+                self.trigger_startup_sync(&snap);
+            }
+        }
         self.sync_hotkey(snap.persisted.settings.global_hotkey_enabled);
         self.sync_tray(&snap);
 
@@ -2623,6 +2691,11 @@ pub fn render_screenshots(
                 upload: Some(4 * 1024 * 1024 * 1024),
                 download: Some(28 * 1024 * 1024 * 1024),
                 total: Some(100 * 1024 * 1024 * 1024),
+                info_notices: vec![
+                    "v3.5.2 | آپدیت کنید".into(),
+                    "68.0 GB / 100.0 GB - 25d".into(),
+                    "نام سرویس: LoneShield_Global".into(),
+                ],
                 ..Default::default()
             });
             for (idx, srv) in g.servers.iter_mut().enumerate() {

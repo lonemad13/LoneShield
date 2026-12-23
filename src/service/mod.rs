@@ -1076,6 +1076,34 @@ impl AppController {
         (ok, fail)
     }
 
+    /// Refreshes all subscriptions that have `auto_update` enabled (used immediately on startup).
+    pub async fn refresh_auto_subscriptions(&self) -> (usize, usize) {
+        let ids: Vec<String> = {
+            let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            g.subscriptions
+                .iter()
+                .filter(|s| s.auto_update)
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        if ids.is_empty() {
+            return (0, 0);
+        }
+        let mut ok = 0usize;
+        let mut fail = 0usize;
+        for id in ids {
+            match self.refresh_subscription(&id).await {
+                Ok(_) => ok += 1,
+                Err(_) => fail += 1,
+            }
+        }
+        self.logbook.push_system(
+            "info",
+            format!("Startup subscription refresh completed: {ok} ok, {fail} failed"),
+        );
+        (ok, fail)
+    }
+
     pub fn rename_subscription(&self, sub_id: &str, new_name: &str) -> Result<(), String> {
         let trimmed = new_name.trim();
         if trimmed.is_empty() {

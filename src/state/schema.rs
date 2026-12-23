@@ -468,6 +468,9 @@ pub struct Subscription {
     /// Unix timestamp in ms before next automatic retry.
     #[serde(default)]
     pub retry_after: Option<u64>,
+    /// Provider info/version/expiry notices extracted from subscription headers or placeholder nodes (e.g. `0:100`).
+    #[serde(default)]
+    pub info_notices: Vec<String>,
 }
 
 impl Subscription {
@@ -762,6 +765,9 @@ pub struct AppSettings {
     #[serde(default = "default_failover_threshold")]
     pub failover_threshold: u32,
     pub subscription_refresh: RefreshInterval,
+    /// Automatically refresh subscriptions and ping all servers when LoneShield opens.
+    #[serde(default = "default_true")]
+    pub auto_refresh_on_startup: bool,
     /// Executables bypassed before sniffing/DNS hijack in Gaming mode.
     pub games: Vec<String>,
     /// Enable TLS fragmentation globally for TLS-based proxies if not explicitly configured on node.
@@ -862,6 +868,7 @@ impl Default for AppSettings {
             auto_failover: true,
             failover_threshold: 3,
             subscription_refresh: RefreshInterval::Hours6,
+            auto_refresh_on_startup: true,
             games: Vec::new(),
             tls_fragment_default: false,
             auto_select_fastest: false,

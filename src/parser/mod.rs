@@ -10,24 +10,120 @@ use crate::state::ServerNode;
 #[derive(Clone, Debug, Default)]
 pub struct ImportReport {
     pub nodes: Vec<ServerNode>,
+    pub info_notices: Vec<String>,
+    pub title: Option<String>,
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expire: Option<u64>,
     pub errors: Vec<String>,
 }
 
+pub fn push_unique_notice(notices: &mut Vec<String>, text: &str) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if !notices.iter().any(|existing| existing == trimmed) {
+        notices.push(trimmed.to_string());
+    }
+}
+
+fn partition_placeholder_nodes(
+    nodes: Vec<ServerNode>,
+    is_subscription: bool,
+    notices: &mut Vec<String>,
+) -> Vec<ServerNode> {
+    let mut real = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        if uri::is_placeholder_info_node(&node, is_subscription) {
+            if let Some(remark) = uri::extract_meaningful_notice_name(&node) {
+                push_unique_notice(notices, &remark);
+            }
+        } else {
+            real.push(node);
+        }
+    }
+    real
+}
+
+fn parse_comment_directives(text: &str, report: &mut ImportReport) {
+    for line in text.lines() {
+        let l = line.trim();
+        let Some(body) = l.strip_prefix('#').map(str::trim) else {
+            continue;
+        };
+        let Some((key, val)) = body.split_once(':') else {
+            continue;
+        };
+        let k = key.trim().to_ascii_lowercase();
+        let v = val.trim();
+        match k.as_str() {
+            "profile-title" => {
+                if report.title.is_none() {
+                    report.title = subscription::parse_encoded_header(v);
+                }
+            }
+            "announce" => {
+                if let Some(msg) = subscription::parse_encoded_header(v) {
+                    for part in msg.lines() {
+                        push_unique_notice(&mut report.info_notices, part);
+                    }
+                }
+            }
+            "subscription-userinfo" => {
+                let (up, down, tot, exp) = subscription::parse_userinfo_header(v);
+                if report.upload.is_none() {
+                    report.upload = up;
+                }
+                if report.download.is_none() {
+                    report.download = down;
+                }
+                if report.total.is_none() {
+                    report.total = tot;
+                }
+                if report.expire.is_none() {
+                    report.expire = exp;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn finalize_parsed_nodes(
+    raw_text: &str,
+    nodes: Vec<ServerNode>,
+    errors: Vec<String>,
+    is_subscription: bool,
+) -> ImportReport {
+    let mut report = ImportReport {
+        errors,
+        ..Default::default()
+    };
+    parse_comment_directives(raw_text, &mut report);
+    report.nodes = if is_subscription {
+        partition_placeholder_nodes(nodes, true, &mut report.info_notices)
+    } else {
+        nodes
+    };
+    report
+}
+
 /// Auto-detects the input format (V2Ray/Xray JSON, Clash/Mihomo YAML, URI list, or Base64 body)
-/// and returns all parsed & validated `ServerNode` entries along with per-item parse diagnostics.
+/// and returns all parsed & validated `ServerNode` entries along with extracted panel info notices
+/// and per-item parse diagnostics.
 pub fn parse_import_text(raw: &str, subscription_id: Option<String>) -> ImportReport {
     let trimmed = raw.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return ImportReport::default();
     }
+    let is_subscription = subscription_id.is_some();
 
     // 1. V2Ray / Xray JSON
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         if let Some(out) = v2ray::parse_v2ray_json(trimmed, subscription_id.clone()) {
-            return ImportReport {
-                nodes: out.nodes,
-                errors: out.errors,
-            };
+            return finalize_parsed_nodes(trimmed, out.nodes, out.errors, is_subscription);
         }
     }
 
@@ -35,10 +131,7 @@ pub fn parse_import_text(raw: &str, subscription_id: Option<String>) -> ImportRe
     if trimmed.contains("proxies:") {
         if let Some(out) = clash::parse_clash_yaml(trimmed, subscription_id.clone()) {
             if !out.nodes.is_empty() || !out.errors.is_empty() {
-                return ImportReport {
-                    nodes: out.nodes,
-                    errors: out.errors,
-                };
+                return finalize_parsed_nodes(trimmed, out.nodes, out.errors, is_subscription);
             }
         }
     }
@@ -53,47 +146,59 @@ pub fn parse_import_text(raw: &str, subscription_id: Option<String>) -> ImportRe
         let dec = decoded.trim_start_matches('\u{feff}').trim();
         if dec.starts_with('{') || dec.starts_with('[') {
             if let Some(out) = v2ray::parse_v2ray_json(dec, subscription_id.clone()) {
-                return ImportReport {
-                    nodes: out.nodes,
-                    errors: out.errors,
-                };
+                return finalize_parsed_nodes(dec, out.nodes, out.errors, is_subscription);
             }
         }
         if dec.contains("proxies:") {
             if let Some(out) = clash::parse_clash_yaml(dec, subscription_id.clone()) {
                 if !out.nodes.is_empty() || !out.errors.is_empty() {
-                    return ImportReport {
-                        nodes: out.nodes,
-                        errors: out.errors,
-                    };
+                    return finalize_parsed_nodes(dec, out.nodes, out.errors, is_subscription);
                 }
             }
         }
-        if dec.contains("://") {
+        if dec.contains("://") || dec.contains("#announce:") || dec.contains("#profile-title:") {
             return parse_uri_lines(dec, subscription_id);
         }
     }
 
     ImportReport {
-        nodes: Vec::new(),
         errors: vec!["Input does not match any supported server link, JSON, YAML, or base64 format".into()],
+        ..Default::default()
     }
 }
 
 fn parse_uri_lines(text: &str, subscription_id: Option<String>) -> ImportReport {
-    let mut nodes = Vec::new();
-    let mut errors = Vec::new();
+    let is_subscription = subscription_id.is_some();
+    let mut report = ImportReport::default();
+    parse_comment_directives(text, &mut report);
+
     for (idx, line) in text.lines().enumerate() {
         let l = line.trim();
         if l.is_empty() || l.starts_with('#') || l.starts_with("//") {
             continue;
         }
         match uri::parse_uri(l, subscription_id.clone()) {
-            Ok(n) => nodes.push(n),
-            Err(e) => errors.push(format!("Line {}: {e}", idx + 1)),
+            Ok(n) => {
+                if is_subscription && uri::is_placeholder_info_node(&n, true) {
+                    if let Some(remark) = uri::extract_meaningful_notice_name(&n) {
+                        push_unique_notice(&mut report.info_notices, &remark);
+                    }
+                } else {
+                    report.nodes.push(n);
+                }
+            }
+            Err(e) => {
+                if is_subscription {
+                    if let Some(remark) = uri::extract_placeholder_remark(l, true) {
+                        push_unique_notice(&mut report.info_notices, &remark);
+                        continue;
+                    }
+                }
+                report.errors.push(format!("Line {}: {e}", idx + 1));
+            }
         }
     }
-    ImportReport { nodes, errors }
+    report
 }
 
 pub fn looks_like_subscription_url(input: &str) -> bool {

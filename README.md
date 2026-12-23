@@ -32,6 +32,7 @@ Engineered for **sub-second native Win32 connect/disconnect** (zero PowerShell c
   - Persistent **RTL/LTR Sidebar Rail** with live always-visible connection status pill and 1-click connect/disconnect toggle from any page.
   - Atmospheric **Dotted World Tunnel Map** (`IR ➔ Active Exit Node`) + breathing **Power Shield Orb**, unified 4-metric KPI strip with live **Exit Country Flag**, smooth **cubic Bezier Download/Upload sparkline**, and 2-tab **Active Apps (with smart categorized icons) / Usage & Subscription** panel.
   - **Dual Server Views (Calm Cards & Compact v2rayN-style List)** with 1-click **Default / Ping ↑ / Name sorting**, crisp vector country flags, dual **HTTP Real Delay** (raw SOCKS5 keep-alive 1-RTT) & **TCPing** latency modes with configurable test URL, signal bars, protocol chips, and 1-click Share/QR modal.
+- **Smart Subscriptions (Auto-Refresh + Auto-Ping & Info Notices):** Automatically refreshes subscriptions and pings all servers on startup, and cleanly extracts & displays provider version/expiry/service-name notices (e.g. `0:100` panel info nodes and `announce` headers) without polluting the selectable server list.
 - **7 Modern Protocols & Multi-Format Importer:**
   - Share links & **Share/QR export** for `vless://` (REALITY, uTLS, Vision, WebSocket early-data, gRPC, HTTPUpgrade, TLS Fragment), `vmess://`, `trojan://`, `ss://` (SIP002 + legacy + UoT), `hysteria2://` / `hy2://`, `tuic://`, and `wireguard://` / `wg://`.
   - **Clash / Mihomo YAML**, **V2Ray / Xray JSON**, Base64 subscriptions, and drag-and-drop link import.
@@ -58,7 +59,7 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=3.5.1 installer\loneshield.nsi
+makensis /DVERSION=3.5.2 installer\loneshield.nsi
 ```
 
 ---
