@@ -11,7 +11,7 @@
 ## English
 
 **LoneShield v3.5** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
-Engineered for **sub-second native Win32 connect/disconnect** (zero PowerShell child processes, native IP Helper + COM Defender Firewall, adaptive loopback readiness probing) and an **ultra-low CPU & RAM footprint** (event-driven UI rendering, O(1) `Arc` snapshots, `GOGC`/`GOMEMLIMIT` core tuning, automatic tray working-set trimming). Designed with a **whisper-clean frameless titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, a **geographically accurate WGS-84 World Tunnel Map** (`Iran ➔ Exact Destination Country`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with **1-click Clipboard Paste (`Ctrl+V`)**, **Subscription & Favorite (`★`) filter tabs**, **1-click Dead Server cleanup**, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **vector country flags**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
+Engineered for **sub-second native Win32 connect/disconnect** (zero PowerShell child processes, native IP Helper + COM Defender Firewall, adaptive loopback readiness probing) and an **ultra-low CPU & RAM footprint** (event-driven UI rendering, O(1) `Arc` snapshots, `GOGC`/`GOMEMLIMIT` core tuning, automatic tray working-set trimming). Designed with a **whisper-clean frameless titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, a **geographically accurate WGS-84 World Tunnel Map** (`Iran ➔ Exact Destination Country`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with **1-click Clipboard Paste (`Ctrl+V`)**, **Subscription & Favorite (`★`) filter tabs**, **1-click Dead Server cleanup**, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **official HiDPI country flags (83 nations)**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
 
 ### Screenshots
 
@@ -58,7 +58,7 @@ Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Bu
 cargo test --release
 cargo build --release
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=3.5.0 installer\loneshield.nsi
+makensis /DVERSION=3.5.1 installer\loneshield.nsi
 ```
 
 ---

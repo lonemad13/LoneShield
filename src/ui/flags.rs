@@ -1,11 +1,12 @@
-//! Country detection & crisp custom vector flag rendering for Windows.
-//! Windows intentionally omits color flag emojis from Segoe UI Emoji (rendering raw
-//! regional indicator letter pairs like `DEDE¹` / `GBUK`). This module decodes flag
-//! emojis or country names/codes into ISO 3166-1 alpha-2 codes, strips broken raw
-//! indicator glyphs from displayed names, and paints crisp 24×16 vector flags via CPUI.
+//! Country detection & authentic high-DPI (3× Retina 72×48) official country flag rendering.
+//! Windows intentionally omits color flag emojis from Segoe UI Emoji (rendering raw regional
+//! indicator letter pairs like `DEDE¹` / `GBUK`). This module decodes flag emojis or country
+//! names/codes into ISO 3166-1 alpha-2 codes, strips broken raw indicator glyphs from displayed
+//! names, and renders authentic antialiased official PNG flags lazily decoded once per country.
 
 use crate::ui::theme;
-use cpui::{Color, FillRule, Font, Path, Rect, Ui};
+use cpui::{Bitmap, Font, Rect, Ui};
+use std::sync::OnceLock;
 
 fn regional_indicator_letter(ch: char) -> Option<char> {
     let code = ch as u32;
@@ -472,299 +473,70 @@ pub fn country_display_name(code: &str, persian: bool) -> &'static str {
     }
 }
 
-fn fill_circle(p: &mut cpui::Painter<'_>, cx: f32, cy: f32, r: f32, color: Color) {
-    let mut path = Path::default();
-    path.arc((cx, cy), r, 0.0, std::f32::consts::TAU);
-    path.close();
-    p.fill_path(&path, FillRule::NonZero, color);
-}
+macro_rules! embedded_flags {
+    ($($code:literal => $file:literal),* $(,)?) => {
+        #[cfg(test)]
+        const ALL_EMBEDDED_FLAG_CODES: &[&str] = &[$($code),*];
 
-fn fill_triangle(
-    p: &mut cpui::Painter<'_>,
-    a: (f32, f32),
-    b: (f32, f32),
-    c: (f32, f32),
-    color: Color,
-) {
-    let mut path = Path::default();
-    path.move_to(a.0, a.1);
-    path.line_to(b.0, b.1);
-    path.line_to(c.0, c.1);
-    path.close();
-    p.fill_path(&path, FillRule::NonZero, color);
-}
-
-fn draw_h_tricolor(p: &mut cpui::Painter<'_>, w: f32, h: f32, top: Color, mid: Color, bot: Color) {
-    let s = h / 3.0;
-    p.rect(Rect::new(0.0, 0.0, w, s + 0.5), top);
-    p.rect(Rect::new(0.0, s, w, s + 0.5), mid);
-    p.rect(Rect::new(0.0, s * 2.0, w, h - s * 2.0), bot);
-}
-
-fn draw_v_tricolor(
-    p: &mut cpui::Painter<'_>,
-    w: f32,
-    h: f32,
-    left: Color,
-    mid: Color,
-    right: Color,
-) {
-    let s = w / 3.0;
-    p.rect(Rect::new(0.0, 0.0, s + 0.5, h), left);
-    p.rect(Rect::new(s, 0.0, s + 0.5, h), mid);
-    p.rect(Rect::new(s * 2.0, 0.0, w - s * 2.0, h), right);
-}
-
-fn draw_nordic_cross(
-    p: &mut cpui::Painter<'_>,
-    w: f32,
-    h: f32,
-    bg: Color,
-    cross: Color,
-    inner: Option<Color>,
-) {
-    p.rect(Rect::new(0.0, 0.0, w, h), bg);
-    let cx = w * 0.34;
-    let cy = h * 0.5;
-    let bw = h * 0.24;
-    p.rect(Rect::new(cx - bw * 0.5, 0.0, bw, h), cross);
-    p.rect(Rect::new(0.0, cy - bw * 0.5, w, bw), cross);
-    if let Some(ic) = inner {
-        let ibw = bw * 0.52;
-        p.rect(Rect::new(cx - ibw * 0.5, 0.0, ibw, h), ic);
-        p.rect(Rect::new(0.0, cy - ibw * 0.5, w, ibw), ic);
-    }
-}
-
-/// Renders a crisp 24×16 rounded vector country flag (or a styled 2-letter ISO pill if unlisted).
-pub fn country_flag_canvas(ui: &mut Ui<'_>, code: &str) {
-    let pal = theme::palette();
-    let cc = code.trim().to_ascii_uppercase();
-
-    ui.canvas(24, 16).rounded(3).paint(move |p| {
-        let (w, h) = p.size();
-        let white = Color::hex(0xFFFFFF);
-        let black = Color::hex(0x111827);
-        let red = Color::hex(0xDC2626);
-        let crimson = Color::hex(0xB91C1C);
-        let blue = Color::hex(0x1D4ED8);
-        let navy = Color::hex(0x1E3A8A);
-        let sky = Color::hex(0x0EA5E9);
-        let yellow = Color::hex(0xFACC15);
-        let gold = Color::hex(0xF59E0B);
-        let green = Color::hex(0x16A34A);
-        let dark_green = Color::hex(0x15803D);
-
-        match cc.as_str() {
-            "DE" => draw_h_tricolor(p, w, h, black, Color::hex(0xDD0000), Color::hex(0xFFCE00)),
-            "NL" => draw_h_tricolor(p, w, h, Color::hex(0xAE1C28), white, Color::hex(0x21468B)),
-            "LU" => draw_h_tricolor(p, w, h, Color::hex(0xEA141D), white, Color::hex(0x51ADDA)),
-            "AT" => draw_h_tricolor(p, w, h, Color::hex(0xED2939), white, Color::hex(0xED2939)),
-            "RU" => draw_h_tricolor(p, w, h, white, Color::hex(0x0039A6), Color::hex(0xD52B1E)),
-            "BG" => draw_h_tricolor(p, w, h, white, Color::hex(0x00966E), Color::hex(0xD62612)),
-            "HU" => draw_h_tricolor(p, w, h, Color::hex(0xCD2A3E), white, Color::hex(0x436F4D)),
-            "EE" => draw_h_tricolor(p, w, h, Color::hex(0x0072CE), black, white),
-            "LT" => draw_h_tricolor(p, w, h, Color::hex(0xFDB913), Color::hex(0x006A44), Color::hex(0xC1272D)),
-            "AM" => draw_h_tricolor(p, w, h, Color::hex(0xD90012), Color::hex(0x0033A0), Color::hex(0xF2A800)),
-            "AZ" => {
-                draw_h_tricolor(p, w, h, Color::hex(0x00B5E2), Color::hex(0xEF3340), Color::hex(0x509E2F));
-                fill_circle(p, w * 0.5, h * 0.5, 2.0, white);
-            }
-            "IR" => {
-                draw_h_tricolor(p, w, h, Color::hex(0x239F40), white, Color::hex(0xDA0000));
-                fill_circle(p, w * 0.5, h * 0.5, 1.8, Color::hex(0xDA0000));
-            }
-            "IN" => {
-                draw_h_tricolor(p, w, h, Color::hex(0xFF9933), white, Color::hex(0x138808));
-                fill_circle(p, w * 0.5, h * 0.5, 1.8, navy);
-            }
-            "ES" => {
-                p.rect(Rect::new(0.0, 0.0, w, h * 0.25), Color::hex(0xAA151B));
-                p.rect(Rect::new(0.0, h * 0.25, w, h * 0.50), Color::hex(0xF1BF00));
-                p.rect(Rect::new(0.0, h * 0.75, w, h * 0.25), Color::hex(0xAA151B));
-                p.rect(Rect::new(w * 0.24, h * 0.36, 3.0, 4.5), Color::hex(0xAA151B));
-            }
-            "LV" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), Color::hex(0x9E3039));
-                p.rect(Rect::new(0.0, h * 0.4, w, h * 0.2), white);
-            }
-            "PL" => {
-                p.rect(Rect::new(0.0, 0.0, w, h * 0.5), white);
-                p.rect(Rect::new(0.0, h * 0.5, w, h * 0.5), Color::hex(0xDC143C));
-            }
-            "UA" => {
-                p.rect(Rect::new(0.0, 0.0, w, h * 0.5), Color::hex(0x0057B7));
-                p.rect(Rect::new(0.0, h * 0.5, w, h * 0.5), Color::hex(0xFFD700));
-            }
-            "SG" => {
-                p.rect(Rect::new(0.0, 0.0, w, h * 0.5), Color::hex(0xEF3340));
-                p.rect(Rect::new(0.0, h * 0.5, w, h * 0.5), white);
-                fill_circle(p, 5.5, 4.0, 2.6, white);
-                fill_circle(p, 6.7, 4.0, 2.2, Color::hex(0xEF3340));
-            }
-            "FR" => draw_v_tricolor(p, w, h, Color::hex(0x002395), white, Color::hex(0xED2939)),
-            "IT" => draw_v_tricolor(p, w, h, Color::hex(0x009246), white, Color::hex(0xCE2B37)),
-            "BE" => draw_v_tricolor(p, w, h, black, Color::hex(0xFDDA24), Color::hex(0xEF3340)),
-            "IE" => draw_v_tricolor(p, w, h, Color::hex(0x169B62), white, Color::hex(0xFF883E)),
-            "RO" => draw_v_tricolor(p, w, h, Color::hex(0x002B7F), Color::hex(0xFCD116), Color::hex(0xCE1126)),
-            "MD" => {
-                draw_v_tricolor(p, w, h, Color::hex(0x0046AE), Color::hex(0xFFD200), Color::hex(0xCC092F));
-                p.rect(Rect::new(w * 0.44, h * 0.34, 2.8, 5.0), Color::hex(0x92400E));
-            }
-            "CA" => {
-                p.rect(Rect::new(0.0, 0.0, w * 0.25, h), red);
-                p.rect(Rect::new(w * 0.25, 0.0, w * 0.50, h), white);
-                p.rect(Rect::new(w * 0.75, 0.0, w * 0.25, h), red);
-                fill_circle(p, w * 0.5, h * 0.48, 3.0, red);
-                p.rect(Rect::new(w * 0.5 - 0.6, h * 0.62, 1.2, 3.2), red);
-            }
-            "SE" => draw_nordic_cross(p, w, h, Color::hex(0x006AA7), Color::hex(0xFECC00), None),
-            "FI" => draw_nordic_cross(p, w, h, white, Color::hex(0x003580), None),
-            "DK" => draw_nordic_cross(p, w, h, Color::hex(0xC60C30), white, None),
-            "NO" => draw_nordic_cross(p, w, h, Color::hex(0xBA0C2F), white, Some(Color::hex(0x00205B))),
-            "CH" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), Color::hex(0xD52B1E));
-                p.rect(Rect::new(w * 0.5 - 1.6, h * 0.20, 3.2, h * 0.60), white);
-                p.rect(Rect::new(w * 0.5 - 4.8, h * 0.5 - 1.6, 9.6, 3.2), white);
-            }
-            "GB" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), Color::hex(0x012169));
-                p.line((0.0, 0.0), (w, h), 3.4, white);
-                p.line((w, 0.0), (0.0, h), 3.4, white);
-                p.line((0.0, 0.0), (w, h), 1.4, Color::hex(0xC8102E));
-                p.line((w, 0.0), (0.0, h), 1.4, Color::hex(0xC8102E));
-                p.rect(Rect::new(w * 0.5 - 2.4, 0.0, 4.8, h), white);
-                p.rect(Rect::new(0.0, h * 0.5 - 2.4, w, 4.8), white);
-                p.rect(Rect::new(w * 0.5 - 1.4, 0.0, 2.8, h), Color::hex(0xC8102E));
-                p.rect(Rect::new(0.0, h * 0.5 - 1.4, w, 2.8), Color::hex(0xC8102E));
-            }
-            "US" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), white);
-                let stripe_h = h / 7.0;
-                for i in 0..7 {
-                    if i % 2 == 0 {
-                        p.rect(
-                            Rect::new(0.0, i as f32 * stripe_h, w, stripe_h + 0.3),
-                            Color::hex(0xB22234),
-                        );
+        fn get_flag_bitmap(cc: &str) -> Option<&'static Bitmap> {
+            let norm = if cc == "UK" { "GB" } else { cc };
+            match norm {
+                $(
+                    $code => {
+                        static CELL: OnceLock<Option<Bitmap>> = OnceLock::new();
+                        CELL.get_or_init(|| {
+                            Bitmap::from_png(include_bytes!(concat!(
+                                "../../assets/flags/",
+                                $file
+                            )))
+                            .ok()
+                        })
+                        .as_ref()
                     }
-                }
-                p.rect(Rect::new(0.0, 0.0, w * 0.45, stripe_h * 4.0), Color::hex(0x3C3B6E));
-                for r in 0..3 {
-                    for c in 0..3 {
-                        p.rect(
-                            Rect::new(1.8 + c as f32 * 3.0, 1.6 + r as f32 * 2.6, 1.1, 1.1),
-                            white,
-                        );
-                    }
-                }
-            }
-            "TR" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), Color::hex(0xE30A17));
-                fill_circle(p, w * 0.40, h * 0.5, 4.2, white);
-                fill_circle(p, w * 0.47, h * 0.5, 3.4, Color::hex(0xE30A17));
-                fill_circle(p, w * 0.63, h * 0.5, 1.5, white);
-            }
-            "JP" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), white);
-                fill_circle(p, w * 0.5, h * 0.5, 4.5, Color::hex(0xBC002D));
-            }
-            "KR" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), white);
-                fill_circle(p, w * 0.5, h * 0.5, 4.2, Color::hex(0xCD2E3A));
-                p.rect(Rect::new(w * 0.5 - 4.2, h * 0.5, 8.4, 4.2), Color::hex(0x0047A0));
-                fill_circle(p, w * 0.5 - 2.0, h * 0.5, 2.0, Color::hex(0xCD2E3A));
-                fill_circle(p, w * 0.5 + 2.0, h * 0.5, 2.0, Color::hex(0x0047A0));
-            }
-            "HK" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), Color::hex(0xDE2910));
-                fill_circle(p, w * 0.5, h * 0.5, 3.4, white);
-                fill_circle(p, w * 0.5, h * 0.5, 1.2, Color::hex(0xDE2910));
-            }
-            "TW" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), Color::hex(0xFE0000));
-                p.rect(Rect::new(0.0, 0.0, w * 0.5, h * 0.52), Color::hex(0x000095));
-                fill_circle(p, w * 0.25, h * 0.26, 2.4, white);
-            }
-            "AE" => {
-                draw_h_tricolor(p, w, h, Color::hex(0x00732F), white, black);
-                p.rect(Rect::new(0.0, 0.0, w * 0.26, h), Color::hex(0xFF0000));
-            }
-            "CZ" => {
-                p.rect(Rect::new(0.0, 0.0, w, h * 0.5), white);
-                p.rect(Rect::new(0.0, h * 0.5, w, h * 0.5), Color::hex(0xD7141A));
-                fill_triangle(p, (0.0, 0.0), (w * 0.5, h * 0.5), (0.0, h), Color::hex(0x11457E));
-            }
-            "GR" => {
-                let sh = h / 7.0;
-                p.rect(Rect::new(0.0, 0.0, w, h), white);
-                for i in 0..7 {
-                    if i % 2 == 0 {
-                        p.rect(Rect::new(0.0, i as f32 * sh, w, sh + 0.3), Color::hex(0x0D5EAF));
-                    }
-                }
-                p.rect(Rect::new(0.0, 0.0, w * 0.42, sh * 4.0), Color::hex(0x0D5EAF));
-                p.rect(Rect::new(w * 0.17, 0.0, 2.0, sh * 4.0), white);
-                p.rect(Rect::new(0.0, sh * 1.6, w * 0.42, 2.0), white);
-            }
-            "PT" => {
-                p.rect(Rect::new(0.0, 0.0, w * 0.4, h), Color::hex(0x006600));
-                p.rect(Rect::new(w * 0.4, 0.0, w * 0.6, h), Color::hex(0xFF0000));
-                fill_circle(p, w * 0.4, h * 0.5, 3.0, gold);
-            }
-            "GE" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), white);
-                p.rect(Rect::new(w * 0.5 - 1.5, 0.0, 3.0, h), red);
-                p.rect(Rect::new(0.0, h * 0.5 - 1.5, w, 3.0), red);
-                for (qx, qy) in [(5.0, 3.5), (19.0, 3.5), (5.0, 12.5), (19.0, 12.5)] {
-                    p.rect(Rect::new(qx - 1.0, qy - 1.0, 2.0, 2.0), red);
-                }
-            }
-            "KZ" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), sky);
-                fill_circle(p, w * 0.52, h * 0.48, 3.2, yellow);
-                p.rect(Rect::new(2.0, 2.0, 1.5, h - 4.0), yellow);
-            }
-            "BR" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), dark_green);
-                let mut diamond = Path::default();
-                diamond.move_to(w * 0.5, 2.0);
-                diamond.line_to(w - 3.0, h * 0.5);
-                diamond.line_to(w * 0.5, h - 2.0);
-                diamond.line_to(3.0, h * 0.5);
-                diamond.close();
-                p.fill_path(&diamond, FillRule::NonZero, yellow);
-                fill_circle(p, w * 0.5, h * 0.5, 3.0, blue);
-            }
-            "AU" => {
-                p.rect(Rect::new(0.0, 0.0, w, h), Color::hex(0x00008B));
-                p.rect(Rect::new(0.0, 0.0, w * 0.48, h * 0.52), Color::hex(0x012169));
-                p.rect(Rect::new(w * 0.21, 0.0, 1.8, h * 0.52), white);
-                p.rect(Rect::new(0.0, h * 0.21, w * 0.48, 1.8), white);
-                p.rect(Rect::new(w * 0.23, 0.0, 1.0, h * 0.52), crimson);
-                p.rect(Rect::new(0.0, h * 0.23, w * 0.48, 1.0), crimson);
-                for (sx, sy) in [(17.5, 4.5), (19.5, 8.5), (15.5, 11.5), (6.0, 11.5)] {
-                    p.rect(Rect::new(sx, sy, 1.5, 1.5), white);
-                }
-            }
-            "ZA" => {
-                p.rect(Rect::new(0.0, 0.0, w, h * 0.5), Color::hex(0xDE3831));
-                p.rect(Rect::new(0.0, h * 0.5, w, h * 0.5), Color::hex(0x002395));
-                p.rect(Rect::new(0.0, h * 0.36, w, h * 0.28), green);
-                fill_triangle(p, (0.0, 0.0), (w * 0.45, h * 0.5), (0.0, h), green);
-                fill_triangle(p, (0.0, 2.5), (w * 0.28, h * 0.5), (0.0, h - 2.5), black);
-            }
-            _ => {
-                // Sleek ISO code badge fallback for any less common country code
-                p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, pal.surface_elevated);
-                let font = Font::ui(9.0);
-                let label: String = cc.chars().take(2).collect();
-                let tw = p.measure(font, &label);
-                p.text(font, ((w - tw) * 0.5, 3.0), &label, pal.text);
+                )*
+                _ => None,
             }
         }
+    };
+}
 
-        // Crisp subtle hairline border so dark-top/white-top flags stay sharply framed in both themes
+embedded_flags! {
+    "IR" => "ir.png", "DE" => "de.png", "NL" => "nl.png", "BE" => "be.png", "LU" => "lu.png",
+    "GB" => "gb.png", "IE" => "ie.png", "FR" => "fr.png", "CH" => "ch.png", "AT" => "at.png",
+    "IT" => "it.png", "ES" => "es.png", "PT" => "pt.png", "PL" => "pl.png", "CZ" => "cz.png",
+    "SK" => "sk.png", "HU" => "hu.png", "SI" => "si.png", "HR" => "hr.png", "RS" => "rs.png",
+    "BA" => "ba.png", "AL" => "al.png", "MK" => "mk.png", "IS" => "is.png", "NO" => "no.png",
+    "SE" => "se.png", "FI" => "fi.png", "DK" => "dk.png", "EE" => "ee.png", "LV" => "lv.png",
+    "LT" => "lt.png", "RO" => "ro.png", "BG" => "bg.png", "GR" => "gr.png", "CY" => "cy.png",
+    "MD" => "md.png", "UA" => "ua.png", "BY" => "by.png", "RU" => "ru.png", "TR" => "tr.png",
+    "AM" => "am.png", "GE" => "ge.png", "AZ" => "az.png", "AE" => "ae.png", "QA" => "qa.png",
+    "BH" => "bh.png", "KW" => "kw.png", "OM" => "om.png", "SA" => "sa.png", "IQ" => "iq.png",
+    "IL" => "il.png", "JO" => "jo.png", "KZ" => "kz.png", "UZ" => "uz.png", "PK" => "pk.png",
+    "IN" => "in.png", "BD" => "bd.png", "TH" => "th.png", "MY" => "my.png", "SG" => "sg.png",
+    "VN" => "vn.png", "ID" => "id.png", "PH" => "ph.png", "HK" => "hk.png", "MO" => "mo.png",
+    "TW" => "tw.png", "CN" => "cn.png", "KR" => "kr.png", "JP" => "jp.png", "AU" => "au.png",
+    "NZ" => "nz.png", "US" => "us.png", "CA" => "ca.png", "MX" => "mx.png", "CO" => "co.png",
+    "BR" => "br.png", "CL" => "cl.png", "AR" => "ar.png", "EG" => "eg.png", "MA" => "ma.png",
+    "NG" => "ng.png", "KE" => "ke.png", "ZA" => "za.png",
+}
+
+/// Renders an authentic 24×16 rounded HiDPI (3× 72×48) official country flag image (lazily decoded
+/// once per country with CPUI mipmap caching), or a crisp 2-letter ISO pill for unlisted codes.
+pub fn country_flag_canvas(ui: &mut Ui<'_>, code: &str) {
+    let cc = code.trim().to_ascii_uppercase();
+    if let Some(bmp) = get_flag_bitmap(&cc) {
+        ui.image(bmp).size(24, 16);
+        return;
+    }
+
+    let pal = theme::palette();
+    ui.canvas(24, 16).rounded(3).paint(move |p| {
+        let (w, h) = p.size();
+        p.rounded(Rect::new(0.0, 0.0, w, h), 3.0, pal.surface_elevated);
+        let font = Font::ui(9.0);
+        let label: String = cc.chars().take(2).collect();
+        let tw = p.measure(font, &label);
+        p.text(font, ((w - tw) * 0.5, 3.0), &label, pal.text);
         let frame = pal.border_strong.alpha(0.55);
         p.line((0.0, 0.5), (w, 0.5), 1.0, frame);
         p.line((0.0, h - 0.5), (w, h - 0.5), 1.0, frame);
@@ -836,5 +608,16 @@ mod tests {
             extract_country_and_clean_name("fast server in europe at night"),
             (None, "fast server in europe at night".into())
         );
+    }
+
+    #[test]
+    fn all_embedded_official_flags_decode_at_72x48() {
+        assert_eq!(ALL_EMBEDDED_FLAG_CODES.len(), 83);
+        for &cc in ALL_EMBEDDED_FLAG_CODES {
+            let bmp = get_flag_bitmap(cc).unwrap_or_else(|| panic!("missing flag bitmap for {cc}"));
+            assert_eq!(bmp.size(), (72, 48), "unexpected size for {cc}");
+        }
+        assert!(get_flag_bitmap("UK").is_some(), "UK alias must resolve to GB");
+        assert!(get_flag_bitmap("ZZ").is_none());
     }
 }
