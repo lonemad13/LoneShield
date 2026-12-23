@@ -10,22 +10,61 @@ use serde_yaml::Value;
 
 pub struct ClashParseOutput {
     pub nodes: Vec<ServerNode>,
+    pub info_notices: Vec<String>,
     pub errors: Vec<String>,
 }
 
 pub fn parse_clash_yaml(text: &str, subscription_id: Option<String>) -> Option<ClashParseOutput> {
     let doc: Value = serde_yaml::from_str(text).ok()?;
     let proxies = doc.get("proxies")?.as_sequence()?;
+    let is_subscription = subscription_id.is_some();
     let mut nodes = Vec::new();
+    let mut info_notices = Vec::new();
     let mut errors = Vec::new();
 
     for (idx, item) in proxies.iter().enumerate() {
         match parse_clash_proxy(item, subscription_id.clone()) {
-            Ok(node) => nodes.push(node),
-            Err(e) => errors.push(format!("Clash proxy #{}: {e}", idx + 1)),
+            Ok(node) => {
+                if crate::parser::uri::is_placeholder_host(&node.server, is_subscription) {
+                    crate::parser::push_unique_notice(&mut info_notices, &node.name);
+                } else {
+                    nodes.push(node);
+                }
+            }
+            Err(e) => {
+                if let Some(notice) = extract_clash_placeholder_notice(item, is_subscription) {
+                    crate::parser::push_unique_notice(&mut info_notices, &notice);
+                } else {
+                    errors.push(format!("Clash proxy #{}: {e}", idx + 1));
+                }
+            }
         }
     }
-    Some(ClashParseOutput { nodes, errors })
+    Some(ClashParseOutput {
+        nodes,
+        info_notices,
+        errors,
+    })
+}
+
+fn extract_clash_placeholder_notice(v: &Value, is_subscription: bool) -> Option<String> {
+    let name = s(v, "name")?;
+    let server = s(v, "server").unwrap_or_default();
+    let port = u16_field(v, "port");
+    let dummy_uuid = matches!(
+        s(v, "uuid").as_deref(),
+        Some("") | Some("0") | Some("00000000-0000-0000-0000-000000000000")
+    );
+    if crate::parser::uri::is_placeholder_host(&server, is_subscription)
+        || matches!(port, None | Some(0))
+        || (is_subscription
+            && dummy_uuid
+            && (matches!(port, Some(1 | 100)) || server == "1.1.1.1" || server == "8.8.8.8"))
+    {
+        Some(name)
+    } else {
+        None
+    }
 }
 
 /// Coerces YAML scalars (String, Number, Bool) to trimmed non-empty strings so unquoted
@@ -100,19 +139,23 @@ fn parse_mbps_field(v: &Value, key: &str) -> Option<u32> {
 }
 
 fn str_list(v: &Value, key: &str) -> Vec<String> {
-    v.get(key)
-        .and_then(|x| x.as_sequence())
-        .map(|seq| {
-            seq.iter()
-                .filter_map(|i| match i {
-                    Value::String(st) => Some(st.trim().to_string()),
-                    Value::Number(n) => Some(n.to_string()),
-                    _ => None,
-                })
-                .filter(|st| !st.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
+    match v.get(key) {
+        Some(Value::Sequence(seq)) => seq
+            .iter()
+            .filter_map(|i| match i {
+                Value::String(st) => Some(st.trim().to_string()),
+                Value::Number(n) => Some(n.to_string()),
+                _ => None,
+            })
+            .filter(|st| !st.is_empty())
+            .collect(),
+        Some(Value::String(st)) => st
+            .split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 fn parse_clash_transport(v: &Value) -> Result<TransportConfig, String> {
@@ -139,7 +182,8 @@ fn parse_clash_transport(v: &Value) -> Result<TransportConfig, String> {
                 max_early_data = opts
                     .and_then(|o| o.get("max-early-data"))
                     .and_then(|n| n.as_u64())
-                    .map(|n| n as u32);
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|&n| n > 0);
             }
             if early_data_header_name.is_none() {
                 early_data_header_name = opts.and_then(|o| s(o, "early-data-header-name"));
@@ -150,6 +194,17 @@ fn parse_clash_transport(v: &Value) -> Result<TransportConfig, String> {
                 max_early_data,
                 early_data_header_name,
             })
+        }
+        "httpupgrade" => {
+            let opts = v.get("httpupgrade-opts").or_else(|| v.get("ws-opts"));
+            let path = opts.and_then(|o| s(o, "path"));
+            let host = opts.and_then(|o| {
+                s(o, "host").or_else(|| {
+                    o.get("headers")
+                        .and_then(|h| s(h, "Host").or_else(|| s(h, "host")))
+                })
+            });
+            Ok(TransportConfig::HttpUpgrade { path, host })
         }
         "grpc" => {
             let service_name = v
@@ -229,15 +284,22 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
     let name = s(v, "name").unwrap_or_else(|| format!("{kind} {server}:{port}"));
 
     let (protocol, transport, tls) = match kind.as_str() {
-        "vless" => (
-            ProtocolConfig::Vless {
-                uuid: s(v, "uuid").ok_or_else(|| "missing uuid".to_string())?,
-                flow: s(v, "flow"),
-                packet_encoding: s(v, "packet-encoding"),
-            },
-            parse_clash_transport(v)?,
-            parse_clash_tls(v, false),
-        ),
+        "vless" => {
+            if let Some(enc) = s(v, "encryption") {
+                if !enc.eq_ignore_ascii_case("none") {
+                    return Err(format!("Unsupported VLESS encryption: {enc}"));
+                }
+            }
+            (
+                ProtocolConfig::Vless {
+                    uuid: s(v, "uuid").ok_or_else(|| "missing uuid".to_string())?,
+                    flow: s(v, "flow"),
+                    packet_encoding: s(v, "packet-encoding"),
+                },
+                parse_clash_transport(v)?,
+                parse_clash_tls(v, false),
+            )
+        }
         "vmess" => (
             ProtocolConfig::Vmess {
                 uuid: s(v, "uuid").ok_or_else(|| "missing uuid".to_string())?,
@@ -324,12 +386,24 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
                     Some(out)
                 }
                 Some(Value::String(st)) => {
-                    let bytes = crate::parser::uri::decode_base64_flex(st.trim())
-                        .ok_or_else(|| "Invalid Base64 WireGuard reserved string".to_string())?;
-                    if bytes.len() != 3 {
-                        return Err("WireGuard reserved Base64 must decode to 3 bytes".into());
+                    let trimmed = st.trim();
+                    if trimmed.contains(',') {
+                        let nums: Result<Vec<u8>, _> =
+                            trimmed.split(',').map(|x| x.trim().parse::<u8>()).collect();
+                        let bytes = nums
+                            .map_err(|_| "Invalid CSV WireGuard reserved bytes".to_string())?;
+                        if bytes.len() != 3 {
+                            return Err("WireGuard reserved CSV must contain 3 bytes".into());
+                        }
+                        Some(bytes)
+                    } else {
+                        let bytes = crate::parser::uri::decode_base64_flex(trimmed)
+                            .ok_or_else(|| "Invalid Base64 WireGuard reserved string".to_string())?;
+                        if bytes.len() != 3 {
+                            return Err("WireGuard reserved Base64 must decode to 3 bytes".into());
+                        }
+                        Some(bytes)
                     }
-                    Some(bytes)
                 }
                 Some(_) => {
                     return Err("WireGuard reserved must be a 3-byte array or Base64 string".into());
@@ -345,7 +419,11 @@ fn parse_clash_proxy(v: &Value, subscription_id: Option<String>) -> Result<Serve
                     pre_shared_key: s(v, "pre-shared-key"),
                     local_addresses: addrs,
                     reserved,
-                    mtu: v.get("mtu").and_then(|x| x.as_u64()).map(|n| n as u32),
+                    mtu: v
+                        .get("mtu")
+                        .and_then(|x| x.as_u64())
+                        .and_then(|n| u32::try_from(n).ok())
+                        .filter(|&n| n > 0),
                 },
                 TransportConfig::Tcp,
                 TlsConfig::default(),
@@ -440,5 +518,48 @@ proxies:
             out.nodes[2].transport,
             TransportConfig::HttpUpgrade { .. }
         ));
+    }
+
+    #[test]
+    fn clash_extracts_placeholder_notices_httpupgrade_and_csv_fields() {
+        let yaml = r#"
+proxies:
+  - name: "v3.7.0 | آپدیت کنید"
+    type: trojan
+    server: "0"
+    port: 100
+    password: x
+  - name: "HTTPUpgrade Node"
+    type: vless
+    server: up.example.com
+    port: 443
+    uuid: 11111111-2222-3333-4444-555555555555
+    tls: true
+    servername: up.example.com
+    alpn: "h2, http/1.1"
+    network: httpupgrade
+    ws-opts:
+      path: /hu
+      headers:
+        Host: cdn.example.com
+  - name: "WG CSV Reserved"
+    type: wireguard
+    server: wg.example.com
+    port: 51820
+    ip: 172.16.0.2
+    private-key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
+    public-key: AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
+    reserved: "1, 2, 3"
+"#;
+        let out = parse_clash_yaml(yaml, None).unwrap();
+        assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
+        assert_eq!(out.info_notices, vec!["v3.7.0 | آپدیت کنید"]);
+        assert_eq!(out.nodes.len(), 2);
+        assert!(matches!(out.nodes[0].transport, TransportConfig::HttpUpgrade { .. }));
+        assert_eq!(out.nodes[0].tls.alpn, vec!["h2", "http/1.1"]);
+        match &out.nodes[1].protocol {
+            ProtocolConfig::WireGuard { reserved, .. } => assert_eq!(*reserved, Some(vec![1, 2, 3])),
+            _ => panic!("expected wg"),
+        }
     }
 }

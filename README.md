@@ -1,85 +1,157 @@
-# LoneShield
+<div align="center">
 
-<p align="center">
-  <img src="assets/loneshield-social-preview.jpg" alt="LoneShield" width="640" />
+<img src="assets/loneshield-social-preview.jpg" alt="LoneShield" width="520" />
+
+<h1>LoneShield</h1>
+
+<p>
+  <strong>Fast, lightweight, native Windows proxy manager built on sing-box with smart Iran routing.</strong><br/>
+  مدیر هوشمند، سریع و سبک پروکسی برای ویندوز با مسیریابی خودکار ایران و رابط دوزبانه فارسی/انگلیسی
 </p>
 
-[English](#english) · [فارسی](#فارسی)
+<p>
+  <a href="https://github.com/lonemad13/LoneShield/releases/latest">
+    <img src="https://img.shields.io/github/v/release/lonemad13/LoneShield?style=for-the-badge&color=7c3aed&label=Download" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0ea5e9?style=for-the-badge&logo=windows" alt="Windows x64" />
+  <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20sing--box-f97316?style=for-the-badge&logo=rust" alt="Rust + sing-box" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT License" />
+  </a>
+</p>
+
+<p>
+  <a href="https://github.com/lonemad13/LoneShield/releases/latest">Download Installer</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#فارسی">راهنمای فارسی</a>
+</p>
+
+</div>
 
 ---
 
-## English
+## Screenshots
 
-**LoneShield v3.6** is an original, native Windows proxy manager written in **Rust** with [CPUI](https://cpui.io) (`0.3.0`) and powered by [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`).
-Engineered for **sub-second native Win32 connect/disconnect** (zero PowerShell child processes, native IP Helper + COM Defender Firewall, adaptive loopback readiness probing) and an **ultra-low CPU & RAM footprint** (event-driven UI rendering, O(1) `Arc` snapshots, `GOGC`/`GOMEMLIMIT` core tuning, automatic tray working-set trimming). Designed with a **whisper-clean frameless titlebar** (with native Windows 11 Snap Layouts and a `Ctrl+K` Quick Command Palette), a **persistent RTL/LTR sidebar shell**, a **geographically accurate WGS-84 World Tunnel Map** (`Iran ➔ Exact Destination Country`) with breathing Power Shield Orb, **smooth cubic Bezier throughput sparklines**, **dual Grid & v2rayN-style List server views** with **1-click Clipboard Paste (`Ctrl+V`)**, **Subscription & Favorite (`★`) filter tabs**, **1-click Dead Server cleanup**, **dual HTTP 1-RTT (raw SOCKS5) & TCPing latency engine**, crisp **official HiDPI country flags (83 nations)**, embedded **Vazirmatn** Persian typography, and zero WebView overhead.
+| Home — English (Dark) | خانه — فارسی (RTL) |
+| :---: | :---: |
+| ![LoneShield Dashboard EN](docs/screenshots/dashboard-en.png) | ![LoneShield Dashboard FA](docs/screenshots/dashboard-fa.png) |
+| **Servers & Subscriptions** | **Smart Routing & Rule Packs** |
+| ![LoneShield Servers](docs/screenshots/servers-en.png) | ![LoneShield Rules](docs/screenshots/rules-en.png) |
 
-### Screenshots
+<details>
+<summary><strong>More screenshots (Light theme, Server List, LAN Sharing, Diagnostics, Settings)</strong></summary>
+<br/>
 
-| Home Bento (Dark — English) | خانه (تاریک — فارسی RTL) |
-|---|---|
-| ![LoneShield Home Dark EN](docs/screenshots/dashboard-en.png) | ![LoneShield Home Dark FA](docs/screenshots/dashboard-fa.png) |
-| **Servers (Card View)** | **Servers (Compact v2rayN List — FA)** |
-| ![LoneShield Servers](docs/screenshots/servers-en.png) | ![LoneShield Servers List FA](docs/screenshots/servers-list-fa.png) |
-| **Rules, 1-Click Packs & Route Tester** | **LAN Sharing & Mobile QR** |
-| ![LoneShield Rules](docs/screenshots/rules-en.png) | ![LoneShield LAN Sharing](docs/screenshots/sharing-en.png) |
-| **Quick Diagnostics & DNS Leak Check (FA)** | **Settings & Encrypted Backup (FA)** |
-| ![LoneShield Diagnostics FA](docs/screenshots/diagnostics-fa.png) | ![LoneShield Settings FA](docs/screenshots/settings-fa.png) |
+| Home — Light Theme | Servers — Compact List (FA) |
+| :---: | :---: |
+| ![LoneShield Light EN](docs/screenshots/dashboard-light-en.png) | ![LoneShield Server List FA](docs/screenshots/servers-list-fa.png) |
+| **LAN Sharing & Mobile QR** | **Quick Diagnostics & DNS Check** |
+| ![LoneShield LAN Sharing](docs/screenshots/sharing-en.png) | ![LoneShield Diagnostics FA](docs/screenshots/diagnostics-fa.png) |
+| **Settings & Encrypted Backup** | |
+| ![LoneShield Settings FA](docs/screenshots/settings-fa.png) | |
 
-### Key Features
+</details>
 
-- **Flagship v3.1 Desktop UI & Dual Dark/Light Themes:**
-  - **Frameless Integrated Titlebar** with native OS drag, Windows 11 Snap Layouts, and a Raycast-style **`Ctrl+K` Quick Command Palette** to switch servers or run actions in milliseconds.
-  - Persistent **RTL/LTR Sidebar Rail** with live always-visible connection status pill and 1-click connect/disconnect toggle from any page.
-  - Atmospheric **Dotted World Tunnel Map** (`IR ➔ Active Exit Node`) + breathing **Power Shield Orb**, unified 4-metric KPI strip with live **Exit Country Flag**, smooth **cubic Bezier Download/Upload sparkline**, and 2-tab **Active Apps (with smart categorized icons) / Usage & Subscription** panel.
-  - **Dual Server Views (Calm Cards & Compact v2rayN-style List)** with 1-click **Default / Ping ↑ / Name sorting**, crisp vector country flags, dual **HTTP Real Delay** (raw SOCKS5 keep-alive 1-RTT) & **TCPing** latency modes with configurable test URL, signal bars, protocol chips, and 1-click Share/QR modal.
-- **Smart Subscriptions (Auto-Refresh + Auto-Ping & Info Notices):** Automatically refreshes subscriptions and pings all servers on startup with a live progress bar, optionally auto-connects to the fastest server, cleanly extracts & displays provider version/expiry/service-name notices (e.g. `0:100` panel info nodes and `announce` headers) on Servers & Home, and automatically reconnects cleanly after Windows Sleep/Wake or Wi-Fi/Ethernet network switches.
-- **Visual Per-App Split Tunneling (Blacklist & Whitelist Modes):** 1-click searchable Windows app selector to bypass specific apps OR route **only selected apps** (both connections and DNS) through the encrypted proxy while keeping the rest of Windows direct.
-- **Dynamic Status System Tray Icon:** Live color-coded taskbar status indicator (Purple = Disconnected, Emerald = Connected, Amber = Reconnecting, Rose = Error) with full server/mode submenus.
-- **7 Modern Protocols & Multi-Format Importer:**
-  - Share links & **Share/QR export** for `vless://` (REALITY, uTLS, Vision, WebSocket early-data, gRPC, HTTPUpgrade, TLS Fragment), `vmess://`, `trojan://`, `ss://` (SIP002 + legacy + UoT), `hysteria2://` / `hy2://`, `tuic://`, and `wireguard://` / `wg://`.
-  - **Clash / Mihomo YAML**, **V2Ray / Xray JSON**, Base64 subscriptions, and drag-and-drop link import.
-- **Seamless Server Switching & Native `urltest` Auto-Select:**
-  - Switch servers in one click while connected from Home, Servers, or the System Tray submenu.
-  - Enable **Auto (Fastest)** to emit native `sing-box` `urltest` across all valid servers with automatic low-latency selection.
-- **Smart Routing, Built-in Rule Packs & Route Tester:**
-  - Clean 2-way **Smart (Iran Direct)** vs **Global (All via Proxy)** routing backed by daily **`Chocolate4U/Iran-sing-box-rules`** (`300 KB+` `geosite-ir.srs` + `geoip-ir.srs`) covering `.ir` and tens of thousands of Iran-hosted `.com`/`.net`/`.org` domains, plus automatic **`action: resolve`** before `geoip-ir` in Proxy & LAN Sharing modes.
-  - **5 Built-in 1-click Rule Packs:** **Iranian Apps & Services (Direct — enabled by default)** for Windows desktop apps (`Eitaa`, `Bale`, `Rubika`, `Shad`, `SoroushPlus`, `Skyroom`, exchanges, etc.) & major non-`.ir` sites, Ad & Tracker Blocker, AI Services (OpenAI/Claude/Gemini/Cursor), Developer Platforms (GitHub/Docker/npm/crates.io/PyPI), and Gaming Stores (Steam/Epic/Battle.net/Riot/EA).
-  - **Instant Route Tester** to preview whether any domain, IP, or executable goes Direct, Proxy, or Block.
-- **Tools Hub (LAN Sharing · Quick Diagnostics · Live Logs):**
-  - **LAN Sharing:** Share your encrypted tunnel with phones, tablets, and consoles on the same Wi-Fi over HTTP/SOCKS5 (`0.0.0.0`), with optional auth, automatic `LocalSubnet`-only Windows Firewall rules, and scannable mobile QR code.
-  - **Quick Diagnostics:** 5-check one-click diagnostics covering Domestic Iran HTTPS, International HTTPS, DNS poisoning (`10.10.34.x` sinkhole detection) & Public Exit IP, Active Proxy Relay latency, and Core/Dataset/Privilege health.
-- **Security, Encrypted Backups & Desktop Integration:**
-  - Windows DPAPI encrypted state storage (`%APPDATA%\LoneShield\state.ls`) + **IPv6 leak protection** in TUN mode.
-  - **Encrypted Backup & Restore (`.lsbackup`):** Argon2id + XChaCha20-Poly1305 authenticated backups of all servers, subscriptions, rules, and settings.
-  - Idempotent Windows Defender Firewall **Kill Switch**, automatic **Failover**, SHA-256 verified auto-updater, System Tray submenus, and global shortcut **`Ctrl+Alt+L`**.
+---
+
+## Overview
+
+**LoneShield** is a native Windows desktop proxy client written in Rust (no Electron or WebView) powered by `sing-box`. It connects in under a second, uses minimal RAM and CPU, and routes Iranian sites and apps directly while sending international traffic through your selected proxy.
+
+### Download & Install
+
+1. Download the latest **`LoneShield_1.0.0_x64-setup.exe`** from [GitHub Releases](https://github.com/lonemad13/LoneShield/releases/latest).
+2. Run the installer (`sing-box` is bundled automatically — no separate files needed).
+3. Paste your subscription link or server links with **`Ctrl+V`**, pick a server, and click **Connect**.
+
+> Every release includes a `.sha256` checksum file for verification.
+
+### Features
+
+- **3 Connection Modes:**
+  - **VPN (TUN):** System-wide encrypted tunnel for all Windows apps.
+  - **Gaming:** System-wide tunnel that bypasses selected games directly for lowest ping.
+  - **Local Proxy:** Local SOCKS5/HTTP proxy with optional Windows System Proxy auto-configuration.
+- **Smart Iran Routing & Split Tunneling:**
+  - Automatically routes `.ir` domains, Iran-hosted `.com`/`.net` sites, and Iranian desktop apps directly using daily updated rule-sets.
+  - **5 One-Click Rule Packs:** Iranian Apps (Direct), Ad & Tracker Blocker, AI Services, Developer Platforms, and Gaming Stores.
+  - **Per-App Split Tunneling:** Choose to tunnel all apps (with exceptions) or **only selected apps**.
+- **Broad Protocol & Import Support:**
+  - `VLESS` (REALITY, Vision, uTLS, TLS Fragment), `VMess`, `Trojan`, `Shadowsocks`, `Hysteria2`, `TUIC`, and `WireGuard`.
+  - Import from subscription URLs, `Ctrl+V` clipboard paste, Base64 lists, Clash/Mihomo YAML, and V2Ray/Xray JSON, or share any server via QR code.
+- **Accurate Ping, Speed Test & Failover:**
+  - Dual **Real Delay** (HTTP 204 through proxy) and **TCPing** modes, built-in download/upload speed test, native `urltest` Auto-Fastest mode, and automatic server failover.
+- **Built-in Network Tools:**
+  - **LAN Sharing:** Share your connection with phones, tablets, or consoles on the same Wi-Fi with a scannable QR code.
+  - **Quick Diagnostics:** Check Iranian connectivity, international access, DNS poisoning, exit IP, and tunnel health in one click.
+  - **Live Logs & Active Apps:** Inspect per-app connections and set Always Direct / Always Proxy rules instantly.
+- **Security & Reliability:**
+  - Kernel-level **WFP Kill Switch**, IPv6 leak protection, Windows DPAPI encrypted local storage, and password-protected `.lsbackup` backups (`Argon2id + XChaCha20-Poly1305`).
+  - Auto-reconnects after Windows Sleep/Wake or Wi-Fi/Ethernet switches, and runs quietly in the System Tray.
+
+### Keyboard Shortcuts
+
+| Shortcut | Action |
+| :--- | :--- |
+| `Ctrl+K` | Open Quick Command Palette (switch servers or run actions) |
+| `Ctrl+V` | Import server links or subscription URL from clipboard |
+| `Ctrl+Alt+L` | Global toggle Connect / Disconnect |
 
 ### Build from Source
 
-Requirements: Windows 10/11 x64, Rust `1.89+` (MSVC toolchain), Visual Studio Build Tools (C++ workload), and NSIS for packaging.
+Requires Windows 10/11 x64, Rust `1.89+` (MSVC), Visual Studio C++ Build Tools, and NSIS (optional, for installer packaging).
 
 ```powershell
-cargo test --release
-cargo build --release
+cargo test --release --locked
+cargo build --release --locked
 pwsh ./scripts/fetch-singbox.ps1 -Dest dist/bin
-makensis /DVERSION=3.6.0 installer\loneshield.nsi
+makensis /DVERSION=1.0.0 /DVI_VERSION=1.0.0 installer\loneshield.nsi
 ```
 
 ---
 
+<div dir="rtl" id="فارسی">
+
 ## فارسی
 
-**LoneShield v3.6** یک مدیر هوشمند و بومی پروکسی برای ویندوز است که کاملاً از صفر با **Rust** و فریم‌ورک سریع [CPUI](https://cpui.io) (`0.3.0`) روی هسته [sing-box](https://github.com/SagerNet/sing-box) (`1.14.x`) ساخته شده است.
-نسخه ۳.۶ علاوه بر **اتصال و قطع فوق‌سریع زیر یک ثانیه**، **مصرف فوق‌العاده پایین CPU و رم** و **۸۳ پرچم رسمی HiDPI**، شامل **تفکیک گرافیکی برنامه‌ها (Split Tunneling با حالت فقط برنامه‌های انتخابی)**، **اتصال خودکار به سریع‌ترین سرور هنگام اجرا**، **بازیابی خودکار تونل پس از Sleep و تغییر شبکه**، **آیکون پویا در System Tray**، **نوار پیشرفت زنده تست پینگ**، **بروزرسانی و پینگ خودکار اشتراک‌ها با نمایش پیام‌های نسخه/حجم** و **نقشه جغرافیایی دقیق WGS-84 (ایران ← مقصد)** است.
+**LoneShield** یک اپلیکیشن بومی، سبک و سریع مدیریت پروکسی برای ویندوز است که با **Rust** و بر پایه هسته **sing-box** ساخته شده است. بدون نیاز به WebView یا مرورگر داخلی اجرا می‌شود، زیر یک ثانیه متصل می‌شود و سایت‌ها و برنامه‌های ایرانی را به‌صورت هوشمند و مستقیم عبور می‌دهد.
 
-### امکانات کلیدی
+### دانلود و نصب
 
-- **رابط کاربری حرفه‌ای v3.1 با تم تاریک و روشن:** نوار عنوان یکپارچه با میانبر **`Ctrl+K`**، نقشه نقطه‌ای جهان با مسیر زنده تونل، گوی تعاملی اتصال با هاله تنفسی، نمودار منحنی نرم دانلود/آپلود، آیکون هوشمند برنامه‌های فعال، و نمای دوحالته سرورها (کارتی و جدولی شبیه v2rayN) با مرتب‌سازی خودکار بر اساس سریع‌ترین پینگ.
-- **پشتیبانی از ۷ پروتکل مدرن + اشتراک‌گذاری با QR کد:** `VLESS` (همراه با REALITY، uTLS، Vision و TLS Fragment)، `VMess`، `Trojan`، `Shadowsocks`، `Hysteria2`، `TUIC` و `WireGuard` به‌اضافه درون‌ریزی مستقیم **Clash/Mihomo YAML**، **V2Ray/Xray JSON** و اشتراک‌های Base64.
-- **تعویض یک‌کلیک سرور در حالت متصل و انتخاب خودکار سریع‌ترین سرور (`urltest`):** تغییر سرور بدون قطع دستی از صفحه اصلی، لیست سرورها یا منوی System Tray.
-- **مسیریابی فوق‌هوشمند ایران، ۵ پک آماده قوانین و تستر مسیر:** دیتاست کامل روزانه **`Iran-sing-box-rules`** برای همه دامنه‌های `.ir` و غیر `.ir` ایرانی + `resolve` خودکار پیش از `geoip-ir` در حالت پروکسی محلی و اشتراک LAN + ۵ پک یک‌کلیک (اپلیکیشن‌ها و سرویس‌های ایرانی، مسدودساز تبلیغات، هوش مصنوعی، برنامه‌نویسی و فروشگاه‌های بازی) و تست آنی مسیر دامنه/آی‌پی/برنامه.
-- **مرکز ابزارها (اشتراک LAN، عیب‌یابی سریع، گزارش زنده):** اشتراک اتصال با موبایل و کنسول روی وای‌فای همراه با QR کد و فایروال امن `LocalSubnet`، به‌علاوه ۵ تست سریع برای تشخیص مسمومیت DNS (`10.10.34.x`) و آی‌پی خروجی.
-- **امنیت و پشتیبان‌گیری رمزنگاری‌شده (`.lsbackup`):** ذخیره‌سازی امن با Windows DPAPI، پشتیبان‌گیری و بازیابی با استاندارد **Argon2id + XChaCha20-Poly1305**، مسدودسازی نشت **IPv6** در حالت TUN، کیل‌سوئیچ امن فایروال ویندوز، کلید میانبر سراسری **`Ctrl+Alt+L`** و آپدیتر خودکار با بررسی SHA-256.
+1. فایل نصاب **`LoneShield_1.0.0_x64-setup.exe`** را از صفحه [Releases](https://github.com/lonemad13/LoneShield/releases/latest) دانلود و نصب کنید.
+2. هسته `sing-box` همراه نصاب نصب می‌شود و نیازی به تنظیم اضافه ندارید.
+3. لینک اشتراک (Subscription) یا کانفیگ‌های خود را با **`Ctrl+V`** داخل برنامه پیست کنید و دکمه **اتصال** را بزنید.
+
+### امکانات کاربردی
+
+- **۳ حالت اتصال:** حالت **VPN (TUN)** برای کل سیستم، حالت **گیمینگ** (عبور مستقیم بازی‌ها برای کمترین پینگ) و حالت **پروکسی محلی** (SOCKS5/HTTP).
+- **مسیریابی هوشمند ایران و تفکیک برنامه‌ها (Split Tunneling):**
+  - عبور مستقیم سایت‌های `.ir`، سایت‌های ایرانی با دامنه غیر `.ir` و اپلیکیشن‌های ایرانی با آپدیت روزانه دیتاست.
+  - **۵ پک آماده یک‌کلیک:** اپلیکیشن‌های ایرانی (مستقیم)، مسدودساز تبلیغات، سرویس‌های هوش مصنوعی، ابزارهای برنامه‌نویسی و فروشگاه‌های بازی.
+  - امکان انتخاب اینکه همه برنامه‌ها از تونل رد شوند یا **فقط برنامه‌های انتخاب‌شده**.
+- **پشتیبانی از پروتکل‌های رایج و مدیریت اشتراک:**
+  - پشتیبانی از `VLESS` (REALITY / Vision / TLS Fragment)، `VMess`، `Trojan`، `Shadowsocks`، `Hysteria2`، `TUIC` و `WireGuard`.
+  - درون‌ریزی مستقیم لینک اشتراک، Clash YAML، V2Ray JSON و Base64، آپدیت و پینگ خودکار هنگام اجرا، نمایش وضعیت حجم و پیام‌های نسخه اشتراک، و اشتراک‌گذاری سرور با QR کد.
+- **تست پینگ دقیق، تست سرعت و تعویض خودکار سرور:**
+  - تست پینگ واقعی (Real Delay) و TCPing، تست سرعت دانلود/آپلود، انتخاب خودکار سریع‌ترین سرور (`urltest`) و تعویض خودکار سرور هنگام قطعی.
+- **ابزارهای شبکه داخلی:**
+  - **اشتراک شبکه محلی (LAN):** به اشتراک گذاشتن اینترنت تونل با گوشی، تبلت و کنسول روی همان وای‌فای همراه با QR کد.
+  - **عیب‌یابی سریع:** بررسی یک‌کلیک اینترنت داخلی، بین‌المللی، مسمومیت DNS و نمایش آی‌پی خروجی.
+  - **برنامه‌های فعال و گزارش زنده:** مشاهده ترافیک هر برنامه و تعیین مسیر مستقیم یا پروکسی با یک کلیک.
+- **امنیت و پایداری:**
+  - کیل‌سوئیچ سطح کرنل ویندوز (WFP)، جلوگیری از نشت IPv6، ذخیره‌سازی امن با Windows DPAPI، پشتیبان‌گیری رمزنگاری‌شده (`.lsbackup`) و اتصال مجدد خودکار پس از Sleep یا تغییر شبکه.
+
+### کلیدهای میانبر
+
+| کلید میانبر | عملکرد |
+| :--- | :--- |
+| `Ctrl+K` | باز کردن منوی سریع (تعویض فوری سرور یا اجرای دستورات) |
+| `Ctrl+V` | افزودن سریع لینک سرور یا اشتراک از کلیپ‌بورد |
+| `Ctrl+Alt+L` | اتصال یا قطع سریع تونل از هر جای ویندوز |
 
 ### مجوز
 
-کد اصلی LoneShield تحت مجوز **MIT** منتشر شده است. جزئیات مجوز وابستگی‌های متن‌باز (`sing-box`، `CPUI`، `Vazirmatn` و `Iran-sing-box-rules`) در فایل [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) درج شده است.
+LoneShield تحت مجوز **MIT** منتشر شده است. اطلاعات مجوز کتابخانه‌ها و ابزارهای متن‌باز مورد استفاده در فایل [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) درج شده است.
+
+</div>

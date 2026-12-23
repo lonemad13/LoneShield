@@ -121,25 +121,31 @@ pub fn render_logs_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSna
                 .py(2)
                 .gap(10)
                 .children(|ui| {
-                    let draw_h = |ui: &mut Ui<'_>, txt: &str, w: Option<f32>| {
-                        let t = ui.text(txt).text_sm().muted();
-                        let t = if let Some(px) = w { t.w(px) } else { t.w_fill() };
+                    let draw_h_fixed = |ui: &mut Ui<'_>, txt: &str, w: f32, align_end: bool| {
+                        let r = ui.row().w(w).items_center();
+                        let r = if align_end { r.justify_end() } else { r.justify_start() };
+                        r.children(|ui| {
+                            ui.text(txt).text_sm().muted().truncate();
+                        });
+                    };
+                    let draw_h_fill = |ui: &mut Ui<'_>, txt: &str| {
+                        let t = ui.text(txt).text_sm().muted().w_fill().truncate();
                         if rtl {
                             t.text_align(rtl_right_align(txt));
                         }
                     };
                     if rtl {
-                        draw_h(ui, &h_dur, Some(70.0));
-                        draw_h(ui, &h_target, None);
-                        draw_h(ui, &h_proc, Some(116.0));
-                        draw_h(ui, &h_route, Some(84.0));
-                        draw_h(ui, &h_time, Some(68.0));
+                        draw_h_fixed(ui, &h_dur, 70.0, false);
+                        draw_h_fill(ui, &h_target);
+                        draw_h_fixed(ui, &h_proc, 116.0, true);
+                        draw_h_fixed(ui, &h_route, 84.0, true);
+                        draw_h_fixed(ui, &h_time, 68.0, true);
                     } else {
-                        draw_h(ui, &h_time, Some(68.0));
-                        draw_h(ui, &h_route, Some(84.0));
-                        draw_h(ui, &h_proc, Some(116.0));
-                        draw_h(ui, &h_target, None);
-                        draw_h(ui, &h_dur, Some(70.0));
+                        draw_h_fixed(ui, &h_time, 68.0, false);
+                        draw_h_fixed(ui, &h_route, 84.0, false);
+                        draw_h_fixed(ui, &h_proc, 116.0, false);
+                        draw_h_fill(ui, &h_target);
+                        draw_h_fixed(ui, &h_dur, 70.0, true);
                     }
                 });
             hairline(ui);
@@ -204,35 +210,52 @@ pub fn render_logs_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, _snap: &AppSna
                         .hover(|s| s.bg(pal.surface_elevated.alpha(0.60)))
                         .children_with_response(|ui| {
                             let draw_time = |ui: &mut Ui<'_>| {
-                                ui.text(&time_str).text_sm().mono().muted().w(68);
+                                let r = ui.row().w(68).items_center();
+                                let r = if rtl { r.justify_end() } else { r.justify_start() };
+                                r.children(|ui| {
+                                    ui.text(&time_str).text_sm().mono().muted().tabular_nums(true);
+                                });
                             };
                             let draw_route_pill = |ui: &mut Ui<'_>| {
                                 let r = ui.row().w(84).items_center();
-                                let r = if rtl { r.justify_end() } else { r };
+                                let r = if rtl { r.justify_end() } else { r.justify_start() };
                                 r.children(|ui| {
                                     pill(ui, badge_text.clone(), route_color);
                                 });
                             };
                             let draw_proc = |ui: &mut Ui<'_>| {
-                                let t = ui.text(proc_str).text_sm().mono().truncate().w(116);
-                                if !e.process.is_empty() {
-                                    t.tooltip(&e.process);
-                                }
+                                let r = ui.row().w(116).items_center();
+                                let r = if rtl { r.justify_end() } else { r.justify_start() };
+                                r.children(|ui| {
+                                    let t = ui.text(proc_str).text_sm().mono().truncate();
+                                    if !e.process.is_empty() {
+                                        t.tooltip(&e.process);
+                                    }
+                                });
                             };
                             let draw_target = |ui: &mut Ui<'_>| {
-                                ui.text(&target_or_msg)
+                                let t = ui
+                                    .text(&target_or_msg)
                                     .text_sm()
                                     .mono()
                                     .truncate()
                                     .w_fill()
                                     .tooltip(&target_or_msg);
+                                if rtl {
+                                    t.text_align(rtl_right_align(&target_or_msg));
+                                }
                             };
                             let draw_dur = |ui: &mut Ui<'_>| {
-                                ui.text(&dur)
-                                    .text_sm()
-                                    .muted()
-                                    .tabular_nums(true)
-                                    .w(70);
+                                let r = ui.row().w(70).items_center();
+                                let r = if rtl { r.justify_start() } else { r.justify_end() };
+                                r.children(|ui| {
+                                    ui.text(&dur)
+                                        .text_sm()
+                                        .mono()
+                                        .muted()
+                                        .tabular_nums(true)
+                                        .truncate();
+                                });
                             };
                             if rtl {
                                 draw_dur(ui);

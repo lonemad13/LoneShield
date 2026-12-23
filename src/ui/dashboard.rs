@@ -42,7 +42,7 @@ pub fn render_home(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot)
             .children(|ui| {
                 let draw_stage = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                     ui.column()
-                        .w(320)
+                        .w(332)
                         .h_fill()
                         .items_stretch()
                         .children(|ui| {
@@ -256,8 +256,8 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
 
     ui.column()
         .fill()
-        .p(14)
-        .gap(10)
+        .p(12)
+        .gap(8)
         .bg_gradient(theme::hero_gradient(connected))
         .border(
             1,
@@ -342,13 +342,15 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                 });
 
             // 1.5 Geographically Accurate Dotted World Tunnel Map (Origin: IR -> Exact Exit Node)
-            world_tunnel_map(ui, map_target_cc.as_deref(), tun.state, phase, 92.0);
+            world_tunnel_map(ui, map_target_cc.as_deref(), tun.state, phase, 78.0);
 
             // 2. Center Hero Stage (Orb + Primary Button + Active Server Headline)
             let needs_stage_scroll = matches!(
                 tun.state,
                 ConnectionState::Starting | ConnectionState::Error
-            ) || tun.error.is_some();
+            ) || tun.error.is_some()
+                || snap.config_diverged
+                || s.tunnel_mode != TunnelMode::Vpn;
             let draw_hero_inner = |ui: &mut Ui<'_>, trigger_toggle: &mut bool| {
                 let orb_resp = power_shield_orb(
                     ui,
@@ -784,13 +786,21 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                             .children(|ui| {
                                 let mut go_lan = false;
                                 let mut draw_btn = |ui: &mut Ui<'_>| {
+                                    let tip = if s.lan_share {
+                                        format!("{} — {}", t!("dash-lan-short"), t!("dash-lan-on"))
+                                    } else {
+                                        format!("{} — {}", t!("dash-lan-short"), t!("dash-lan-setup"))
+                                    };
                                     let btn = ui
-                                        .button(if s.lan_share {
-                                            t!("dash-lan-on")
+                                        .button(&tip)
+                                        .icon(if s.lan_share {
+                                            IconName::Wifi
                                         } else {
-                                            t!("dash-lan-setup")
+                                            IconName::Settings
                                         })
-                                        .small();
+                                        .icon_only()
+                                        .small()
+                                        .tooltip(&tip);
                                     let resp = if s.lan_share {
                                         btn.outline()
                                     } else {
@@ -894,8 +904,9 @@ fn render_home_subscription_alert(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap
     let dark = theme::is_dark();
     let rtl = is_rtl();
 
-    let alert_info: Option<(String, Color)> = if sub.is_expired() {
+    let alert_info: Option<(String, String, Color)> = if sub.is_expired() {
         Some((
+            format!("exp:{}", sub.id),
             format!("{} — {}", sub.name, t!("dash-sub-expired")),
             pal.danger,
         ))
@@ -904,9 +915,14 @@ fn render_home_subscription_alert(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap
         .iter()
         .find(|n| crate::ui::servers::is_update_or_version_notice(n))
     {
-        Some((format!("{} · {}", sub.name, notice), pal.warning))
+        Some((
+            format!("notice:{}:{}", sub.id, notice),
+            format!("{} · {}", sub.name, notice),
+            pal.warning,
+        ))
     } else if sub.is_low_data() {
         Some((
+            format!("low:{}", sub.id),
             format!("{} — {}", sub.name, t!("dash-sub-low")),
             pal.warning,
         ))
@@ -914,10 +930,10 @@ fn render_home_subscription_alert(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap
         None
     };
 
-    let Some((msg, accent)) = alert_info else {
+    let Some((dismiss_key, msg, accent)) = alert_info else {
         return;
     };
-    if app.dismissed_home_notice.as_deref() == Some(msg.as_str()) {
+    if app.dismissed_home_notice.as_deref() == Some(dismiss_key.as_str()) {
         return;
     }
 
@@ -935,13 +951,14 @@ fn render_home_subscription_alert(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap
         .justify_between()
         .children(|ui| {
             let draw_text = |ui: &mut Ui<'_>| {
-                ui.row().items_center().gap(7).children(|ui| {
+                ui.row().w_fill().items_center().gap(7).children(|ui| {
                     if rtl {
                         ui.text(&msg)
                             .text_sm()
                             .font_medium()
                             .text_color(accent)
-                            .truncate();
+                            .truncate()
+                            .tooltip(&msg);
                         ui.icon(IconName::Info).text_color(accent);
                     } else {
                         ui.icon(IconName::Info).text_color(accent);
@@ -949,7 +966,8 @@ fn render_home_subscription_alert(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap
                             .text_sm()
                             .font_medium()
                             .text_color(accent)
-                            .truncate();
+                            .truncate()
+                            .tooltip(&msg);
                     }
                 });
             };
@@ -995,7 +1013,7 @@ fn render_home_subscription_alert(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap
         app.page = Page::Servers;
     }
     if dismiss {
-        app.dismissed_home_notice = Some(msg);
+        app.dismissed_home_notice = Some(dismiss_key);
     }
 }
 
@@ -1051,7 +1069,7 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
                 );
             };
             let draw_ping = |ui: &mut Ui<'_>| {
-                ui.column().w(70).children(|ui| {
+                ui.column().w(80).children(|ui| {
                     kpi_cell(
                         ui,
                         IconName::Zap,
@@ -1064,7 +1082,7 @@ fn render_unified_kpi_strip(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &App
                 });
             };
             let mut draw_ip = |ui: &mut Ui<'_>| {
-                let col = ui.column().w(166).px(3).py(2).gap(4);
+                let col = ui.column().w(152).px(3).py(2).gap(4);
                 let col = if rtl { col.items_end() } else { col.items_start() };
                 col.children(|ui| {
                     ui.row()
@@ -1385,7 +1403,8 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                                         ui.text(&item.process)
                                                             .font_semibold()
                                                             .mono()
-                                                            .truncate();
+                                                            .truncate()
+                                                            .tooltip(&item.process);
                                                     };
                                                     let draw_tag = |ui: &mut Ui<'_>| {
                                                         if let Some(act) = active_override {
@@ -1546,23 +1565,23 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                         let col_actions = t!("servers-col-actions").to_string();
                                         let cols = if rtl {
                                             [
-                                                TableColumn::new(&col_actions).w(188),
-                                                TableColumn::new(&col_proxy).w(74),
-                                                TableColumn::new(&col_direct).w(74),
+                                                TableColumn::new(&col_actions).w(156),
+                                                TableColumn::new(&col_proxy).w(62),
+                                                TableColumn::new(&col_direct).w(62),
                                                 TableColumn::new(&col_host).w_fill(),
                                             ]
                                         } else {
                                             [
                                                 TableColumn::new(&col_host).w_fill(),
-                                                TableColumn::new(&col_direct).w(74),
-                                                TableColumn::new(&col_proxy).w(74),
-                                                TableColumn::new(&col_actions).w(188),
+                                                TableColumn::new(&col_direct).w(62),
+                                                TableColumn::new(&col_proxy).w(62),
+                                                TableColumn::new(&col_actions).w(156),
                                             ]
                                         };
                                         ui.table(&cols, item.hosts.len()).show(|row, idx| {
                                             let h = &item.hosts[idx];
                                             let mut draw_actions = |ui: &mut Ui<'_>| {
-                                                ui.row().gap(4).children(|ui| {
+                                                ui.row().gap(2).children(|ui| {
                                                     if ui
                                                         .button(t!("dash-direct-label"))
                                                         .ghost()
@@ -1589,8 +1608,11 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                                     }
                                                     if ui
                                                         .button(t!("dash-reset-rule"))
+                                                        .icon(IconName::RotateCcw)
+                                                        .icon_only()
                                                         .ghost()
                                                         .small()
+                                                        .tooltip(t!("dash-reset-rule"))
                                                         .clicked()
                                                     {
                                                         pending_site_rule = Some((
@@ -1601,13 +1623,20 @@ fn render_active_apps_tab(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
                                                     }
                                                 });
                                             };
+                                            let draw_host = |ui: &mut Ui<'_>| {
+                                                ui.text(&h.host)
+                                                    .text_sm()
+                                                    .mono()
+                                                    .truncate()
+                                                    .tooltip(&h.host);
+                                            };
                                             if rtl {
                                                 row.cell(|ui| draw_actions(ui));
                                                 row.text(format_bytes(h.proxy_bytes));
                                                 row.text(format_bytes(h.direct_bytes));
-                                                row.text(&h.host);
+                                                row.cell(|ui| draw_host(ui));
                                             } else {
-                                                row.text(&h.host);
+                                                row.cell(|ui| draw_host(ui));
                                                 row.text(format_bytes(h.direct_bytes));
                                                 row.text(format_bytes(h.proxy_bytes));
                                                 row.cell(|ui| draw_actions(ui));
@@ -1849,8 +1878,23 @@ fn render_subscription_meter_inline(ui: &mut Ui<'_>, snap: &AppSnapshot) {
     }
 
     if !sub.info_notices.is_empty() {
-        let preview: Vec<String> = sub.info_notices.iter().take(2).cloned().collect();
-        crate::ui::servers::render_subscription_notices_row(ui, &preview, rtl);
+        for notice in sub.info_notices.iter().take(2) {
+            let accent = if crate::ui::servers::is_update_or_version_notice(notice) {
+                pal.warning
+            } else {
+                pal.route_direct
+            };
+            let short = if notice.chars().count() > 28 {
+                format!("{}…", notice.chars().take(28).collect::<String>())
+            } else {
+                notice.clone()
+            };
+            let row = ui.row().w_fill().items_center();
+            let row = if rtl { row.justify_end() } else { row };
+            row.children(|ui| {
+                crate::ui::components::pill_with_tooltip(ui, short, accent, notice);
+            });
+        }
     }
 }
 
@@ -1876,27 +1920,37 @@ fn render_add_game_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSn
         .children(|ui| {
             ui.column().w(440).gap(12).items_stretch().children(|ui| {
                 ui.row().w_fill().gap(8).children(|ui| {
-                    let mut draw_btn = |ui: &mut Ui<'_>, app: &LoneShieldApp| {
+                    let mut submit_input = false;
+                    let draw_btn = |ui: &mut Ui<'_>, app: &LoneShieldApp, submit: &mut bool| {
                         if ui
                             .button(t!("action-add"))
                             .primary()
                             .disabled(app.new_game_input.trim().is_empty())
                             .clicked()
                         {
-                            add_exe = Some(app.new_game_input.clone());
+                            *submit = true;
                         }
                     };
-                    let draw_in = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
-                        ui.text_input(&mut app.new_game_input)
+                    let draw_in = |ui: &mut Ui<'_>, app: &mut LoneShieldApp, submit: &mut bool| {
+                        if ui
+                            .text_input(&mut app.new_game_input)
                             .placeholder(t!("dash-games-placeholder"))
-                            .w_fill();
+                            .w_fill()
+                            .submitted()
+                            && !app.new_game_input.trim().is_empty()
+                        {
+                            *submit = true;
+                        }
                     };
                     if rtl {
-                        draw_btn(ui, app);
-                        draw_in(ui, app);
+                        draw_btn(ui, app, &mut submit_input);
+                        draw_in(ui, app, &mut submit_input);
                     } else {
-                        draw_in(ui, app);
-                        draw_btn(ui, app);
+                        draw_in(ui, app, &mut submit_input);
+                        draw_btn(ui, app, &mut submit_input);
+                    }
+                    if submit_input {
+                        add_exe = Some(app.new_game_input.clone());
                     }
                 });
 

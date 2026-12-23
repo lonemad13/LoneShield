@@ -63,7 +63,10 @@ pub fn parse_userinfo_header(header: &str) -> (Option<u64>, Option<u64>, Option<
 
 pub fn parse_encoded_header(header: &str) -> Option<String> {
     let trimmed = header.trim();
-    if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("base64:") {
+    if trimmed
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("base64:"))
+    {
         decode_base64_string(&trimmed[7..])
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -116,8 +119,17 @@ pub async fn fetch_subscription(
     subscription_id: String,
 ) -> Result<FetchedSubscription, String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+    let parsed_url = url::Url::parse(trimmed)
+        .map_err(|_| "Subscription URL must be a valid http:// or https:// URL".to_string())?;
+    if !matches!(parsed_url.scheme(), "http" | "https") {
         return Err("Subscription URL must start with http:// or https://".into());
+    }
+    if let Some(host) = parsed_url.host_str() {
+        if crate::win::is_unsafe_redirect_host(host) {
+            return Err("Refusing subscription fetch from local/private network address".into());
+        }
+    } else {
+        return Err("Subscription URL is missing host".into());
     }
 
     let resp = client
@@ -168,6 +180,16 @@ pub async fn fetch_subscription(
     }
 
     let text = String::from_utf8_lossy(&buf);
+    let trimmed_body = text.trim_start_matches('\u{feff}').trim_start();
+    let lower_head: String = trimmed_body
+        .chars()
+        .take(32)
+        .collect::<String>()
+        .to_ascii_lowercase();
+    if lower_head.starts_with("<!doctype html") || lower_head.starts_with("<html") {
+        return Err("Subscription URL returned an HTML page instead of a server list".into());
+    }
+
     let report = parse_import_text(&text, Some(subscription_id));
     let mut info_notices = Vec::new();
     if let Some(ann) = h_announce {
@@ -179,7 +201,10 @@ pub async fn fetch_subscription(
         push_unique_notice(&mut info_notices, notice);
     }
 
-    if report.nodes.is_empty() && info_notices.is_empty() {
+    // Bug fix (TECH-05): Never treat a corrupt HTTP 200 payload with parse errors and 0 valid
+    // servers as success just because an `announce` header or placeholder existed — otherwise
+    // existing working servers would be wiped!
+    if report.nodes.is_empty() && (!report.errors.is_empty() || info_notices.is_empty()) {
         return Err(if report.errors.is_empty() {
             "No valid servers found in subscription".into()
         } else {
@@ -474,5 +499,16 @@ mod tests {
         let active_id = state.active_server_id.as_deref().unwrap();
         let active_srv = state.servers.iter().find(|s| s.id == active_id).unwrap();
         assert_eq!(active_srv.server, "de1.example.com");
+    }
+
+    #[test]
+    fn parse_encoded_header_handles_persian_utf8_without_char_boundary_panic() {
+        // Byte 7 lands inside a 2-byte Persian character in "سلام" / "سرویس" — must never panic!
+        assert_eq!(parse_encoded_header("سلام"), Some("سلام".to_string()));
+        assert_eq!(parse_encoded_header("سرویس تست"), Some("سرویس تست".to_string()));
+        assert_eq!(
+            parse_encoded_header("base64:2LPZhNin2YU="),
+            Some("سلام".to_string())
+        );
     }
 }

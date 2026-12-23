@@ -193,7 +193,106 @@ pub fn parse_proxy_dns(raw: &str, proto: DnsProtocol) -> Result<(String, u16, St
     Ok((host, port, path))
 }
 
-/// Validates a node for sing-box 1.14 compatibility (rejecting Xray-only transports and invalid fields).
+const VALID_UTLS_FINGERPRINTS: &[&str] = &[
+    "chrome",
+    "firefox",
+    "edge",
+    "safari",
+    "360",
+    "qq",
+    "ios",
+    "android",
+    "random",
+    "randomized",
+];
+
+fn decode_32byte_b64_key(s: &str) -> Option<[u8; 32]> {
+    let bytes = crate::parser::uri::decode_base64_flex(s.trim())?;
+    bytes.try_into().ok()
+}
+
+fn canonical_wg_key(s: &str) -> Result<String, String> {
+    use base64::Engine;
+    let raw = decode_32byte_b64_key(s)
+        .ok_or_else(|| "WireGuard key must be a valid 32-byte Base64 key".to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(raw))
+}
+
+fn canonical_reality_pbk(s: &str) -> Result<String, String> {
+    use base64::Engine;
+    let raw = decode_32byte_b64_key(s)
+        .ok_or_else(|| "REALITY public_key must be a valid 32-byte Base64 key".to_string())?;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw))
+}
+
+fn validate_ss2022_psk(password: &str, key_len: usize) -> Result<(), String> {
+    use base64::Engine;
+    let trimmed = password.trim();
+    if trimmed.is_empty() {
+        return Err(format!(
+            "Shadowsocks 2022 requires a {key_len}-byte Base64 pre-shared key"
+        ));
+    }
+    for part in trimmed.split(':') {
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(part.trim())
+            .ok();
+        if decoded.is_none_or(|b| b.len() != key_len) {
+            return Err(format!(
+                "Shadowsocks 2022 key segment must be valid standard Base64 encoding exactly {key_len} bytes"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_go_duration(s: &str) -> bool {
+    let mut rest = s.trim();
+    if rest.is_empty() {
+        return false;
+    }
+    let mut matched_any = false;
+    while !rest.is_empty() {
+        let mut num_len = 0usize;
+        let mut saw_digit = false;
+        let mut saw_dot = false;
+        for ch in rest.chars() {
+            if ch.is_ascii_digit() {
+                saw_digit = true;
+                num_len += ch.len_utf8();
+            } else if ch == '.' && !saw_dot {
+                saw_dot = true;
+                num_len += 1;
+            } else {
+                break;
+            }
+        }
+        if !saw_digit {
+            return false;
+        }
+        rest = &rest[num_len..];
+        let unit_len = if rest.starts_with("ns")
+            || rest.starts_with("us")
+            || rest.starts_with("ms")
+        {
+            2
+        } else if rest.starts_with("µs") || rest.starts_with("μs") {
+            rest.chars().take(2).map(char::len_utf8).sum()
+        } else if rest.starts_with('s') || rest.starts_with('m') || rest.starts_with('h') {
+            1
+        } else {
+            return false;
+        };
+        rest = &rest[unit_len..];
+        matched_any = true;
+    }
+    matched_any
+}
+
+/// Validates a node for sing-box 1.14 compatibility (rejecting Xray-only transports,
+/// invalid ciphers/security/QUIC options, malformed keys/PSKs, invalid uTLS fingerprints,
+/// invalid durations, and odd-length/invalid short IDs so one bad subscription entry can
+/// never crash a shared batch probe or urltest core).
 pub fn validate_node_for_singbox(node: &ServerNode) -> Result<(), String> {
     node.validate()?;
     if matches!(node.transport, TransportConfig::Xhttp { .. }) {
@@ -202,15 +301,148 @@ pub fn validate_node_for_singbox(node: &ServerNode) -> Result<(), String> {
                 .into(),
         );
     }
+    let mut is_quic = false;
     match &node.protocol {
-        ProtocolConfig::Vless { flow, .. } => {
-            normalize_vless_flow(flow.as_deref(), &node.transport, &node.tls)?;
-        }
-        ProtocolConfig::WireGuard {
-            local_addresses,
-            reserved,
+        ProtocolConfig::Vless {
+            flow,
+            packet_encoding,
             ..
         } => {
+            normalize_vless_flow(flow.as_deref(), &node.transport, &node.tls)?;
+            if let Some(pe) = packet_encoding
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let low = pe.to_ascii_lowercase();
+                if !matches!(low.as_str(), "packetaddr" | "xudp") {
+                    return Err(format!("Unsupported VLESS packet_encoding: {pe}"));
+                }
+            }
+        }
+        ProtocolConfig::Vmess { security, .. } => {
+            let sec = security.trim().to_ascii_lowercase();
+            if !matches!(
+                sec.as_str(),
+                "" | "auto" | "none" | "zero" | "aes-128-gcm" | "aes-128-cfb" | "chacha20-poly1305"
+            ) {
+                return Err(format!(
+                    "Unsupported VMess security cipher for sing-box: {security}"
+                ));
+            }
+        }
+        ProtocolConfig::Shadowsocks {
+            method, password, ..
+        } => {
+            let m = method.trim().to_ascii_lowercase();
+            match m.as_str() {
+                "2022-blake3-aes-128-gcm" => validate_ss2022_psk(password, 16)?,
+                "2022-blake3-aes-256-gcm" | "2022-blake3-chacha20-poly1305" => {
+                    validate_ss2022_psk(password, 32)?
+                }
+                "none"
+                | "aes-128-gcm"
+                | "aes-192-gcm"
+                | "aes-256-gcm"
+                | "chacha20-ietf-poly1305"
+                | "xchacha20-ietf-poly1305"
+                | "aes-128-ctr"
+                | "aes-192-ctr"
+                | "aes-256-ctr"
+                | "aes-128-cfb"
+                | "aes-192-cfb"
+                | "aes-256-cfb"
+                | "rc4-md5"
+                | "chacha20-ietf"
+                | "xchacha20" => {}
+                _ => return Err(format!("Unsupported Shadowsocks cipher method: {method}")),
+            }
+        }
+        ProtocolConfig::Hysteria2 {
+            obfs_type,
+            obfs_password,
+            ..
+        } => {
+            is_quic = true;
+            if !node.tls.enabled {
+                return Err("Hysteria2 requires TLS to be enabled".into());
+            }
+            if let Some(ot) = obfs_type
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !ot.eq_ignore_ascii_case("salamander") {
+                    return Err(format!("Unsupported Hysteria2 obfs type: {ot}"));
+                }
+                if obfs_password
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    return Err("Hysteria2 salamander obfs requires an obfs password".into());
+                }
+            }
+        }
+        ProtocolConfig::Tuic {
+            congestion_control,
+            udp_relay_mode,
+            ..
+        } => {
+            is_quic = true;
+            if !node.tls.enabled {
+                return Err("TUIC requires TLS to be enabled".into());
+            }
+            if let Some(cc) = congestion_control
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !matches!(
+                    cc.to_ascii_lowercase().as_str(),
+                    "cubic" | "new_reno" | "bbr"
+                ) {
+                    return Err(format!("Unsupported TUIC congestion_control: {cc}"));
+                }
+            }
+            if let Some(urm) = udp_relay_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !matches!(urm.to_ascii_lowercase().as_str(), "native" | "quic") {
+                    return Err(format!("Unsupported TUIC udp_relay_mode: {urm}"));
+                }
+            }
+        }
+        ProtocolConfig::WireGuard {
+            private_key,
+            peer_public_key,
+            pre_shared_key,
+            local_addresses,
+            reserved,
+            mtu,
+        } => {
+            canonical_wg_key(private_key)
+                .map_err(|_| "WireGuard private_key must be a valid 32-byte Base64 key".to_string())?;
+            canonical_wg_key(peer_public_key).map_err(|_| {
+                "WireGuard peer_public_key must be a valid 32-byte Base64 key".to_string()
+            })?;
+            if let Some(psk) = pre_shared_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                canonical_wg_key(psk).map_err(|_| {
+                    "WireGuard pre_shared_key must be a valid 32-byte Base64 key".to_string()
+                })?;
+            }
+            if let Some(m) = mtu {
+                if !(576..=65535).contains(m) {
+                    return Err(format!("WireGuard MTU out of range (576..=65535): {m}"));
+                }
+            }
             if local_addresses.is_empty() {
                 return Err("WireGuard requires at least one local address".into());
             }
@@ -224,6 +456,52 @@ pub fn validate_node_for_singbox(node: &ServerNode) -> Result<(), String> {
             }
         }
         _ => {}
+    }
+
+    if !is_quic && node.tls.enabled {
+        if let Some(fp) = node
+            .tls
+            .fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let low = fp.to_ascii_lowercase();
+            if !VALID_UTLS_FINGERPRINTS.contains(&low.as_str()) {
+                return Err(format!("Unsupported uTLS fingerprint: {fp}"));
+            }
+        }
+        if let Some(frag) = &node.tls.fragment {
+            if let Some(delay) = frag
+                .fallback_delay
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if !is_valid_go_duration(delay) {
+                    return Err(format!("Invalid TLS fragment fallback_delay duration: {delay}"));
+                }
+            }
+        }
+    }
+
+    if let Some(reality) = &node.tls.reality {
+        if !node.tls.enabled {
+            return Err("REALITY requires TLS to be enabled".into());
+        }
+        canonical_reality_pbk(&reality.public_key)?;
+        if let Some(sid) = reality
+            .short_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            if sid.len() > 16 || sid.len() % 2 != 0 || !sid.chars().all(|c| c.is_ascii_hexdigit()) {
+                return Err(format!(
+                    "REALITY short_id must be an even number of up to 16 hexadecimal characters: {sid}"
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -301,10 +579,11 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         inbounds.push(Value::Object(lan_in));
     }
 
-    // Optional loopback-only authenticated SOCKS5 inbound for true keep-alive 1-RTT latency checks.
+    // Optional loopback-only authenticated mixed (SOCKS5 + HTTP CONNECT) inbound for true
+    // keep-alive 1-RTT latency checks AND TUN Whitelist (`OnlySelected`) diagnostics/public-IP probes.
     if let Some(p_port) = input.probe_port {
         inbounds.push(json!({
-            "type": "socks",
+            "type": "mixed",
             "tag": INBOUND_PROBE,
             "listen": "127.0.0.1",
             "listen_port": p_port,
@@ -501,65 +780,98 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         };
     let split_whitelist_active = !split_app_regexes.is_empty();
 
-    if settings.routing_mode == RoutingMode::Smart {
-        let dns_lists = collect_dns_rule_lists(&effective_rules);
+    // In Smart + OnlySelected, user's explicit whitelist choice overrides default `iran_apps`
+    // process bypass rules (e.g. explicitly whitelisting `eitaa.exe` tunnels it!).
+    let smart_effective_rules: Vec<RoutingRule> = if split_whitelist_active {
+        effective_rules
+            .iter()
+            .filter(|r| {
+                !(r.id.starts_with("pack:iran_apps:")
+                    && r.kind == RuleKind::ProcessName
+                    && settings
+                        .split_tunnel_apps
+                        .iter()
+                        .any(|a| a.eq_ignore_ascii_case(&r.value)))
+            })
+            .cloned()
+            .collect()
+    } else {
+        effective_rules.clone()
+    };
 
-        // If user rules have priority BEFORE Iran, route explicit Proxy overrides to dns-proxy first!
-        if settings.rule_priority == RulePriority::BeforeIran {
-            if !dns_lists.proxy_domains.is_empty() || !dns_lists.proxy_suffixes.is_empty() {
-                let mut rule = Map::new();
-                rule.insert("action".into(), json!("route"));
-                rule.insert("server".into(), json!(DNS_PROXY));
-                if !dns_lists.proxy_domains.is_empty() {
-                    rule.insert("domain".into(), json!(dns_lists.proxy_domains));
-                }
-                if !dns_lists.proxy_suffixes.is_empty() {
-                    rule.insert("domain_suffix".into(), json!(dns_lists.proxy_suffixes));
-                }
-                dns_rules.push(Value::Object(rule));
-            }
-            if !dns_lists.proxy_process_regexes.is_empty() {
-                dns_rules.push(json!({
-                    "process_path_regex": dns_lists.proxy_process_regexes,
+    // Internal probe inbound always resolves remotely via DNS_PROXY (even in OnlySelected mode).
+    if input.probe_port.is_some() {
+        dns_rules.push(json!({
+            "inbound": [INBOUND_PROBE],
+            "action": "route",
+            "server": DNS_PROXY
+        }));
+    }
+
+    // Helper for the inverted non-whitelisted route bypass guard in OnlySelected mode:
+    // Every unselected Windows process (excluding probe-in and lan-in) goes straight to Direct
+    // BEFORE `ai`/`dev`/`gaming_stores` packs and unscoped custom Proxy rules can touch it!
+    // Note: We intentionally do NOT bypass non-whitelisted DNS to `dns-direct` because Windows OS
+    // DNS queries (`getaddrinfo`/`DnsQuery_W`) originate from `svchost.exe` (Dnscache) rather than
+    // the whitelisted app itself — keeping Smart DNS (`dns_final = dns-proxy`) prevents Iranian ISP
+    // sinkhole IPs (`10.10.34.35`) from breaking whitelisted apps while unselected apps' TCP/UDP
+    // connections remain 100% Direct via `build_split_route_bypass_guard`.
+    let build_split_route_bypass_guard = || -> Value {
+        let mut exempt_inbounds: Vec<&str> = Vec::new();
+        if input.probe_port.is_some() {
+            exempt_inbounds.push(INBOUND_PROBE);
+        }
+        if settings.lan_share {
+            exempt_inbounds.push("lan-in");
+        }
+        let mut sub_rules = vec![json!({
+            "process_path_regex": split_app_regexes,
+            "invert": true
+        })];
+        if !exempt_inbounds.is_empty() {
+            sub_rules.push(json!({
+                "inbound": exempt_inbounds,
+                "invert": true
+            }));
+        }
+        json!({
+            "type": "logical",
+            "mode": "and",
+            "rules": sub_rules,
+            "outbound": OUTBOUND_DIRECT
+        })
+    };
+
+    match settings.routing_mode {
+        RoutingMode::Smart => {
+            let mut ir_dns_entries = vec![json!({
+                "action": "route",
+                "server": DNS_DIRECT,
+                "domain_suffix": ["ir"]
+            })];
+            if input.datasets.is_some() {
+                ir_dns_entries.push(json!({
+                    "rule_set": ["geosite-ir"],
                     "action": "route",
-                    "server": DNS_PROXY
+                    "server": DNS_DIRECT
                 }));
             }
-        }
+            let ordered_custom_dns = build_ordered_dns_rules(&smart_effective_rules);
 
-        // Direct processes (e.g., Iranian desktop apps pack or user Always-Direct apps) resolve via local DNS
-        if !dns_lists.direct_process_regexes.is_empty() {
-            dns_rules.push(json!({
-                "process_path_regex": dns_lists.direct_process_regexes,
-                "action": "route",
-                "server": DNS_DIRECT
-            }));
-        }
+            match settings.rule_priority {
+                RulePriority::BeforeIran => {
+                    dns_rules.extend(ordered_custom_dns);
+                    dns_rules.extend(ir_dns_entries);
+                }
+                RulePriority::AfterIran => {
+                    dns_rules.extend(ir_dns_entries);
+                    dns_rules.extend(ordered_custom_dns);
+                }
+            }
 
-        // Iranian domains -> direct DNS
-        let mut ir_suffixes = vec!["ir".to_string()];
-        ir_suffixes.extend(dns_lists.direct_suffixes);
-        ir_suffixes.sort_by_key(|s| (s != "ir", s.clone()));
-        ir_suffixes.dedup();
-
-        let mut direct_rule = Map::new();
-        direct_rule.insert("action".into(), json!("route"));
-        direct_rule.insert("server".into(), json!(DNS_DIRECT));
-        direct_rule.insert("domain_suffix".into(), json!(ir_suffixes));
-        if !dns_lists.direct_domains.is_empty() {
-            direct_rule.insert("domain".into(), json!(dns_lists.direct_domains));
-        }
-        dns_rules.push(Value::Object(direct_rule));
-
-        if input.datasets.is_some() {
-            dns_rules.push(json!({
-                "rule_set": ["geosite-ir"],
-                "action": "route",
-                "server": DNS_DIRECT
-            }));
             // Optional non-private smart GeoIP evaluation (sing-box 1.14).
             // Disabled by default (`dns_private == true`) to prevent ISP DNS poisoning of foreign domains.
-            if !settings.dns_private {
+            if input.datasets.is_some() && !settings.dns_private {
                 dns_rules.push(json!({
                     "query_type": ["A"],
                     "action": "evaluate",
@@ -572,29 +884,16 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
                 }));
             }
         }
-    }
-
-    // In Whitelist Split Tunneling mode, ONLY selected apps (and LAN share clients) use remote DNS;
-    // every unselected Windows process falls through to `dns-direct`.
-    if split_whitelist_active {
-        dns_rules.push(json!({
-            "process_path_regex": split_app_regexes,
-            "action": "route",
-            "server": DNS_PROXY
-        }));
-        if settings.lan_share {
-            dns_rules.push(json!({
-                "inbound": ["lan-in"],
-                "action": "route",
-                "server": DNS_PROXY
-            }));
+        RoutingMode::Global => {
+            // Honor explicit user custom Direct/Proxy DNS rules in Global mode (e.g. Always Direct apps/sites).
+            dns_rules.extend(build_ordered_dns_rules(input.rules));
         }
     }
-    let dns_final = if split_whitelist_active {
-        DNS_DIRECT
-    } else {
-        DNS_PROXY
-    };
+
+    // Always use `DNS_PROXY` as default resolver (including in `OnlySelected` TUN mode) so
+    // Windows `svchost.exe` (Dnscache) resolves international domains cleanly without ISP
+    // sinkhole poisoning while `.ir`/`geosite-ir`/`iran_apps` still resolve via `DNS_DIRECT`.
+    let dns_final = DNS_PROXY;
 
     // 4. Route Rules
     let mut route_rules = Vec::new();
@@ -633,12 +932,26 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         }));
     }
 
-    // Internal loopback latency probe always goes directly through the active proxy outbound.
+    // Internal loopback latency & diagnostics probe always goes directly through active proxy.
     if input.probe_port.is_some() {
         route_rules.push(json!({
             "inbound": [INBOUND_PROBE],
             "outbound": OUTBOUND_PROXY
         }));
+    }
+
+    // Explicit Block rules (user Block rules + AdBlock pack) apply first across all modes!
+    for r in effective_rules
+        .iter()
+        .filter(|r| r.enabled && r.action == RuleAction::Block)
+    {
+        route_rules.push(custom_rule_to_json(r));
+    }
+
+    // In OnlySelected Whitelist mode, unselected processes go DIRECT right after Block rules so
+    // `ai`/`dev`/`gaming_stores` packs and unscoped Proxy rules can NEVER proxy unselected apps.
+    if split_whitelist_active {
+        route_rules.push(build_split_route_bypass_guard());
     }
 
     let mut domain_inbounds: Vec<&str> = Vec::new();
@@ -689,36 +1002,30 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
                 }));
             }
 
+            let non_block_entries: Vec<Value> = smart_effective_rules
+                .iter()
+                .filter(|r| r.enabled && r.action != RuleAction::Block)
+                .map(custom_rule_to_json)
+                .collect();
+
             match settings.rule_priority {
                 RulePriority::AfterIran => {
-                    // Explicit Block rules (such as Iranian ad trackers in AdBlock pack)
-                    // still take effect even when Iranian domains default to Direct!
-                    let block_entries: Vec<Value> = effective_rules
-                        .iter()
-                        .filter(|r| r.enabled && r.action == RuleAction::Block)
-                        .map(custom_rule_to_json)
-                        .collect();
-                    let route_entries: Vec<Value> = effective_rules
-                        .iter()
-                        .filter(|r| r.enabled && r.action != RuleAction::Block)
-                        .map(custom_rule_to_json)
-                        .collect();
-                    route_rules.extend(block_entries);
                     route_rules.extend(ir_entries);
-                    route_rules.extend(route_entries);
+                    route_rules.extend(non_block_entries);
                 }
                 RulePriority::BeforeIran => {
-                    let user_entries = build_custom_route_rules(&effective_rules);
-                    route_rules.extend(user_entries);
+                    route_rules.extend(non_block_entries);
                     route_rules.extend(ir_entries);
                 }
             }
         }
         RoutingMode::Global => {
-            // Apply explicit Block rules (including AdBlock pack) in Global mode; everything else goes to proxy.
-            for r in effective_rules
+            // Honor explicit user custom Direct/Proxy rules (including AllApps Split Tunneling
+            // & Active Apps "Always Direct") in Global mode!
+            for r in input
+                .rules
                 .iter()
-                .filter(|r| r.enabled && r.action == RuleAction::Block)
+                .filter(|r| r.enabled && r.action != RuleAction::Block)
             {
                 route_rules.push(custom_rule_to_json(r));
             }
@@ -825,15 +1132,49 @@ pub fn compile_probe_config(
     route.insert("default_domain_resolver".into(), json!(DNS_DIRECT));
     route.insert("final".into(), json!(OUTBOUND_PROXY));
 
+    let is_wg = matches!(node.protocol, ProtocolConfig::WireGuard { .. });
+    let mut dns_servers = vec![json!({
+        "tag": DNS_DIRECT,
+        "type": "udp",
+        "server": dns_ip
+    })];
+    let mut dns_rules = Vec::new();
+    let dns_final = if is_wg {
+        // WireGuard operates at L3 and resolves probe target domains locally inside sing-box;
+        // detouring DNS over the WireGuard endpoint avoids Iranian ISP DNS poisoning (`10.10.34.x`).
+        dns_servers.push(json!({
+            "tag": DNS_PROXY,
+            "type": "udp",
+            "server": "1.1.1.1",
+            "detour": OUTBOUND_PROXY
+        }));
+        if node.server.parse::<IpAddr>().is_err() {
+            let host = node.server.trim().to_ascii_lowercase();
+            if !host.is_empty() {
+                dns_rules.push(json!({
+                    "domain": [host],
+                    "action": "route",
+                    "server": DNS_DIRECT
+                }));
+            }
+        }
+        DNS_PROXY
+    } else {
+        DNS_DIRECT
+    };
+
+    let mut dns_obj = json!({
+        "servers": dns_servers,
+        "final": dns_final,
+        "strategy": "ipv4_only"
+    });
+    if !dns_rules.is_empty() {
+        dns_obj["rules"] = Value::Array(dns_rules);
+    }
+
     let mut root = json!({
         "log": { "level": "error" },
-        "dns": {
-            "servers": [
-                { "tag": DNS_DIRECT, "type": "udp", "server": dns_ip }
-            ],
-            "final": DNS_DIRECT,
-            "strategy": "ipv4_only"
-        },
+        "dns": dns_obj,
         "inbounds": [
             {
                 "type": "mixed",
@@ -880,6 +1221,12 @@ pub fn compile_batch_probe_config(
     let mut endpoints = Vec::new();
     let mut users = Vec::new();
     let mut rules = Vec::new();
+    let mut dns_servers = vec![json!({
+        "tag": DNS_DIRECT,
+        "type": "udp",
+        "server": dns_ip
+    })];
+    let mut dns_rules = Vec::new();
     let mut included: Vec<(String, String)> = Vec::new();
 
     for (idx, node) in nodes.iter().enumerate() {
@@ -896,6 +1243,23 @@ pub fn compile_batch_probe_config(
             "username": tag,
             "password": secret
         }));
+        if matches!(node.protocol, ProtocolConfig::WireGuard { .. }) {
+            // Detour DNS for each WireGuard endpoint through itself so ISP DNS poisoning cannot
+            // poison `cp.cloudflare.com` during batch Real Delay probes.
+            let dns_tag = format!("dns-{tag}");
+            dns_servers.push(json!({
+                "tag": dns_tag,
+                "type": "udp",
+                "server": "1.1.1.1",
+                "detour": tag
+            }));
+            dns_rules.push(json!({
+                "inbound": [INBOUND_PROBE],
+                "auth_user": [tag],
+                "action": "route",
+                "server": dns_tag
+            }));
+        }
         rules.push(json!({
             "inbound": [INBOUND_PROBE],
             "auth_user": [tag],
@@ -918,15 +1282,18 @@ pub fn compile_batch_probe_config(
     route.insert("rules".into(), Value::Array(rules));
     route.insert("final".into(), json!(OUTBOUND_DIRECT));
 
+    let mut dns_obj = json!({
+        "servers": dns_servers,
+        "final": DNS_DIRECT,
+        "strategy": "ipv4_only"
+    });
+    if !dns_rules.is_empty() {
+        dns_obj["rules"] = Value::Array(dns_rules);
+    }
+
     let mut root = json!({
         "log": { "level": "error" },
-        "dns": {
-            "servers": [
-                { "tag": DNS_DIRECT, "type": "udp", "server": dns_ip }
-            ],
-            "final": DNS_DIRECT,
-            "strategy": "ipv4_only"
-        },
+        "dns": dns_obj,
         "inbounds": [
             {
                 "type": "socks",
@@ -969,57 +1336,45 @@ fn emit_node_outbound(
     Ok(())
 }
 
-#[derive(Default)]
-struct DnsRuleLists {
-    direct_domains: Vec<String>,
-    direct_suffixes: Vec<String>,
-    direct_process_regexes: Vec<String>,
-    proxy_domains: Vec<String>,
-    proxy_suffixes: Vec<String>,
-    proxy_process_regexes: Vec<String>,
-}
-
-fn collect_dns_rule_lists(rules: &[RoutingRule]) -> DnsRuleLists {
-    let mut out = DnsRuleLists::default();
-    for r in rules.iter().filter(|r| r.enabled && r.program.is_none()) {
-        match (r.action, r.kind) {
-            (RuleAction::Direct, RuleKind::Domain) => out.direct_domains.push(r.value.clone()),
-            (RuleAction::Direct, RuleKind::DomainSuffix) => {
-                out.direct_suffixes.push(r.value.clone());
+/// Emits ordered sing-box DNS rules matching custom/pack routing rules (preserving exact
+/// Direct/Proxy rule precedence AND including `program`-scoped per-app site rules!).
+fn build_ordered_dns_rules(rules: &[RoutingRule]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for r in rules.iter().filter(|r| r.enabled) {
+        let server = match r.action {
+            RuleAction::Direct => DNS_DIRECT,
+            RuleAction::Proxy => DNS_PROXY,
+            RuleAction::Block => continue,
+        };
+        let mut obj = Map::new();
+        match r.kind {
+            RuleKind::Domain => {
+                obj.insert("domain".into(), json!([r.value]));
             }
-            (RuleAction::Direct, RuleKind::ProcessName) => {
-                out.direct_process_regexes.push(process_path_regex(&r.value));
+            RuleKind::DomainSuffix => {
+                obj.insert("domain_suffix".into(), json!([r.value]));
             }
-            (RuleAction::Proxy, RuleKind::Domain) => out.proxy_domains.push(r.value.clone()),
-            (RuleAction::Proxy, RuleKind::DomainSuffix) => {
-                out.proxy_suffixes.push(r.value.clone());
+            RuleKind::ProcessName => {
+                obj.insert(
+                    "process_path_regex".into(),
+                    json!([process_path_regex(&r.value)]),
+                );
             }
-            (RuleAction::Proxy, RuleKind::ProcessName) => {
-                out.proxy_process_regexes.push(process_path_regex(&r.value));
-            }
-            _ => {}
+            RuleKind::Ip | RuleKind::Cidr => continue,
         }
-    }
-    for list in [
-        &mut out.direct_domains,
-        &mut out.direct_suffixes,
-        &mut out.direct_process_regexes,
-        &mut out.proxy_domains,
-        &mut out.proxy_suffixes,
-        &mut out.proxy_process_regexes,
-    ] {
-        list.sort();
-        list.dedup();
+        if r.kind != RuleKind::ProcessName {
+            if let Some(prog) = &r.program {
+                obj.insert(
+                    "process_path_regex".into(),
+                    json!([process_path_regex(prog)]),
+                );
+            }
+        }
+        obj.insert("action".into(), json!("route"));
+        obj.insert("server".into(), json!(server));
+        out.push(Value::Object(obj));
     }
     out
-}
-
-fn build_custom_route_rules(rules: &[RoutingRule]) -> Vec<Value> {
-    rules
-        .iter()
-        .filter(|r| r.enabled)
-        .map(custom_rule_to_json)
-        .collect()
 }
 
 fn custom_rule_to_json(rule: &RoutingRule) -> Value {
@@ -1097,31 +1452,49 @@ fn build_tls_object(
     }
     // sing-quic (Hysteria2 & TUIC) explicitly rejects uTLS, REALITY, and TCP TLS Fragment.
     if !is_quic {
-        if let Some(fp) = &tls.fingerprint {
-            if !fp.trim().is_empty() {
-                obj.insert(
-                    "utls".into(),
-                    json!({
-                        "enabled": true,
-                        "fingerprint": fp
-                    }),
-                );
-            }
+        let mut fp_low = tls
+            .fingerprint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase());
+        // sing-box 1.14 requires uTLS whenever REALITY is enabled; default safely to "chrome".
+        if tls.reality.is_some() && fp_low.is_none() {
+            fp_low = Some("chrome".to_string());
+        }
+        if let Some(fp) = fp_low {
+            obj.insert(
+                "utls".into(),
+                json!({
+                    "enabled": true,
+                    "fingerprint": fp
+                }),
+            );
         }
         if let Some(reality) = &tls.reality {
             let mut r = Map::new();
             r.insert("enabled".into(), json!(true));
-            r.insert("public_key".into(), json!(reality.public_key));
-            if let Some(sid) = &reality.short_id {
-                if !sid.trim().is_empty() {
-                    r.insert("short_id".into(), json!(sid));
-                }
+            let pbk = canonical_reality_pbk(&reality.public_key)
+                .unwrap_or_else(|_| reality.public_key.trim().to_string());
+            r.insert("public_key".into(), json!(pbk));
+            if let Some(sid) = reality
+                .short_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                r.insert("short_id".into(), json!(sid.to_ascii_lowercase()));
             }
             obj.insert("reality".into(), Value::Object(r));
         } else if let Some(frag) = &tls.fragment {
             if frag.enabled {
                 obj.insert("fragment".into(), json!(true));
-                if let Some(delay) = &frag.fallback_delay {
+                if let Some(delay) = frag
+                    .fallback_delay
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     obj.insert("fragment_fallback_delay".into(), json!(delay));
                 }
             }
@@ -1217,10 +1590,12 @@ fn build_proxy_outbound(
             {
                 obj.insert("flow".into(), json!(norm_flow));
             }
-            if let Some(pe) = packet_encoding {
-                if !pe.trim().is_empty() {
-                    obj.insert("packet_encoding".into(), json!(pe));
-                }
+            if let Some(pe) = packet_encoding
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("packet_encoding".into(), json!(pe.to_ascii_lowercase()));
             }
             if let Some(tr) = build_transport_object(&node.transport)? {
                 obj.insert("transport".into(), tr);
@@ -1237,7 +1612,15 @@ fn build_proxy_outbound(
         } => {
             obj.insert("type".into(), json!("vmess"));
             obj.insert("uuid".into(), json!(uuid));
-            obj.insert("security".into(), json!(security));
+            let sec_norm = {
+                let s = security.trim().to_ascii_lowercase();
+                if s.is_empty() {
+                    "auto".to_string()
+                } else {
+                    s
+                }
+            };
+            obj.insert("security".into(), json!(sec_norm));
             obj.insert("alter_id".into(), json!(alter_id));
             if let Some(tr) = build_transport_object(&node.transport)? {
                 obj.insert("transport".into(), tr);
@@ -1264,7 +1647,7 @@ fn build_proxy_outbound(
             udp_over_tcp,
         } => {
             obj.insert("type".into(), json!("shadowsocks"));
-            obj.insert("method".into(), json!(method));
+            obj.insert("method".into(), json!(method.trim().to_ascii_lowercase()));
             obj.insert("password".into(), json!(password));
             if *udp_over_tcp {
                 obj.insert("udp_over_tcp".into(), json!(true));
@@ -1279,17 +1662,23 @@ fn build_proxy_outbound(
         } => {
             obj.insert("type".into(), json!("hysteria2"));
             obj.insert("password".into(), json!(password));
-            if let Some(up) = up_mbps {
+            if let Some(up) = up_mbps.filter(|&v| v > 0) {
                 obj.insert("up_mbps".into(), json!(up));
             }
-            if let Some(down) = down_mbps {
+            if let Some(down) = down_mbps.filter(|&v| v > 0) {
                 obj.insert("down_mbps".into(), json!(down));
             }
-            if let (Some(ot), Some(op)) = (obfs_type, obfs_password) {
+            if let (Some(ot), Some(op)) = (
+                obfs_type.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+                obfs_password
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty()),
+            ) {
                 obj.insert(
                     "obfs".into(),
                     json!({
-                        "type": ot,
+                        "type": ot.to_ascii_lowercase(),
                         "password": op
                     }),
                 );
@@ -1307,11 +1696,19 @@ fn build_proxy_outbound(
             obj.insert("type".into(), json!("tuic"));
             obj.insert("uuid".into(), json!(uuid));
             obj.insert("password".into(), json!(password));
-            if let Some(cc) = congestion_control {
-                obj.insert("congestion_control".into(), json!(cc));
+            if let Some(cc) = congestion_control
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("congestion_control".into(), json!(cc.to_ascii_lowercase()));
             }
-            if let Some(urm) = udp_relay_mode {
-                obj.insert("udp_relay_mode".into(), json!(urm));
+            if let Some(urm) = udp_relay_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert("udp_relay_mode".into(), json!(urm.to_ascii_lowercase()));
             }
             if let Some(tls) = build_tls_object(&node.tls, &node.server, false, true) {
                 obj.insert("tls".into(), tls);
@@ -1343,13 +1740,20 @@ fn build_wireguard_endpoint(node: &ServerNode, tag: &str) -> Result<Value, Strin
         .map(|a| normalize_wg_cidr(a))
         .collect::<Result<_, _>>()?;
 
+    let priv_b64 = canonical_wg_key(private_key)?;
+    let pub_b64 = canonical_wg_key(peer_public_key)?;
+
     let mut peer = Map::new();
     peer.insert("address".into(), json!(node.server));
     peer.insert("port".into(), json!(node.port));
-    peer.insert("public_key".into(), json!(peer_public_key));
+    peer.insert("public_key".into(), json!(pub_b64));
     peer.insert("allowed_ips".into(), json!(["0.0.0.0/0", "::/0"]));
-    if let Some(psk) = pre_shared_key {
-        peer.insert("pre_shared_key".into(), json!(psk));
+    if let Some(psk) = pre_shared_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        peer.insert("pre_shared_key".into(), json!(canonical_wg_key(psk)?));
     }
     if let Some(res) = reserved {
         peer.insert("reserved".into(), json!(res));
@@ -1359,7 +1763,7 @@ fn build_wireguard_endpoint(node: &ServerNode, tag: &str) -> Result<Value, Strin
     obj.insert("type".into(), json!("wireguard"));
     obj.insert("tag".into(), json!(tag));
     obj.insert("address".into(), json!(norm_addrs));
-    obj.insert("private_key".into(), json!(private_key));
+    obj.insert("private_key".into(), json!(priv_b64));
     obj.insert("mtu".into(), json!(mtu.unwrap_or(1408)));
     obj.insert("peers".into(), json!([Value::Object(peer)]));
     Ok(Value::Object(obj))
@@ -1539,7 +1943,7 @@ mod tests {
     #[test]
     fn hostname_proxy_dns_gets_domain_resolver_and_bootstrap() {
         let node = parse_uri(
-            "wg://privkey@198.51.100.1:51820?publickey=pubkey&address=10.0.0.2#WG",
+            "wg://bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=@198.51.100.1:51820?publickey=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=&address=10.0.0.2#WG",
             None,
         )
         .unwrap();
@@ -1618,7 +2022,7 @@ mod tests {
     #[test]
     fn wireguard_emits_endpoint_not_outbound() {
         let node = parse_uri(
-            "wg://privkey@198.51.100.1:51820?publickey=pubkey&address=10.0.0.2/32#WG",
+            "wg://bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=@198.51.100.1:51820?publickey=bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=&address=10.0.0.2/32#WG",
             None,
         )
         .unwrap();
@@ -1824,7 +2228,7 @@ mod tests {
     }
 
     #[test]
-    fn split_tunnel_whitelist_routes_only_selected_apps_and_dns_through_proxy() {
+    fn split_tunnel_whitelist_routes_only_selected_apps_and_keeps_svchost_dns_clean() {
         let node = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
         let settings = AppSettings {
             routing_mode: RoutingMode::Smart,
@@ -1846,7 +2250,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(cfg["route"]["final"], OUTBOUND_DIRECT);
-        assert_eq!(cfg["dns"]["final"], DNS_DIRECT);
+        // DNS must default to DNS_PROXY so Windows `svchost.exe` (Dnscache) resolves
+        // international domains cleanly for whitelisted apps without ISP sinkhole poisoning!
+        assert_eq!(cfg["dns"]["final"], DNS_PROXY);
         let route_rules = cfg["route"]["rules"].as_array().unwrap();
         assert!(route_rules.iter().any(|r| {
             r["outbound"] == OUTBOUND_PROXY
@@ -1855,11 +2261,140 @@ mod tests {
                     .is_some_and(|a| a.iter().any(|v| v.as_str().unwrap_or("").contains("chrome")))
         }));
         let dns_rules = cfg["dns"]["rules"].as_array().unwrap();
-        assert!(dns_rules.iter().any(|r| {
-            r["server"] == DNS_PROXY
+        // Ensure no inverted DNS bypass rule redirects `svchost.exe` to ISP `dns-direct`!
+        assert!(!dns_rules.iter().any(|r| r["type"] == "logical" && r["server"] == DNS_DIRECT));
+        // Probe inbound is mixed (supports HTTP CONNECT + SOCKS5) and resolves via DNS_PROXY.
+        let inbounds = cfg["inbounds"].as_array().unwrap();
+        let probe_in = inbounds
+            .iter()
+            .find(|i| i["tag"] == INBOUND_PROBE)
+            .expect("probe inbound");
+        assert_eq!(probe_in["type"], "mixed");
+        assert!(dns_rules
+            .iter()
+            .any(|r| r["inbound"] == json!([INBOUND_PROBE]) && r["server"] == DNS_PROXY));
+    }
+
+    #[test]
+    fn validate_node_for_singbox_rejects_malformed_protocol_fields() {
+        let mut ss = parse_uri("ss://YWVzLTI1Ni1nY206cGFzcw@s.example.com:8388#SS", None).unwrap();
+        assert!(validate_node_for_singbox(&ss).is_ok());
+        ss.protocol = ProtocolConfig::Shadowsocks {
+            method: "bogus-cipher-999".into(),
+            password: "pass".into(),
+            udp_over_tcp: false,
+        };
+        assert!(validate_node_for_singbox(&ss).is_err());
+
+        let mut reality = parse_uri(
+            "vless://11111111-2222-3333-4444-555555555555@r.example.com:443?security=reality&pbk=AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE&sid=deadbeef&sni=www.cloudflare.com#R",
+            None,
+        )
+        .unwrap();
+        assert!(validate_node_for_singbox(&reality).is_ok());
+        reality.tls.reality.as_mut().unwrap().short_id = Some("not-hex!".into());
+        assert!(validate_node_for_singbox(&reality).is_err());
+        // Odd-length hex short_id is rejected by sing-box 1.14!
+        reality.tls.reality.as_mut().unwrap().short_id = Some("abc".into());
+        assert!(validate_node_for_singbox(&reality).is_err());
+        reality.tls.reality.as_mut().unwrap().short_id = Some("deadbeef".into());
+        reality.tls.reality.as_mut().unwrap().public_key = "too-short".into();
+        assert!(validate_node_for_singbox(&reality).is_err());
+
+        // Shadowsocks 2022 PSK length validation
+        let mut ss2022 = parse_uri("ss://MjAyMi1ibGFrZTMtYWVzLTEyOC1nY206YmFk@s.example.com:8388#SS22", None).unwrap();
+        assert!(validate_node_for_singbox(&ss2022).is_err());
+        if let ProtocolConfig::Shadowsocks { ref mut password, .. } = ss2022.protocol {
+            *password = "AAAAAAAAAAAAAAAAAAAAAA==".into(); // 16 bytes
+        }
+        assert!(validate_node_for_singbox(&ss2022).is_ok());
+
+        let mut wg = parse_uri(
+            "wireguard://AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=@wg.example.com:51820?publickey=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=&address=172.16.0.2/32#WG",
+            None,
+        )
+        .unwrap();
+        assert!(validate_node_for_singbox(&wg).is_ok());
+        if let ProtocolConfig::WireGuard { ref mut private_key, .. } = wg.protocol {
+            *private_key = "short".into();
+        }
+        assert!(validate_node_for_singbox(&wg).is_err());
+    }
+
+    #[test]
+    fn only_selected_guards_packs_and_global_honors_user_direct_rules() {
+        let node = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        let settings = AppSettings {
+            routing_mode: RoutingMode::Smart,
+            app_split_mode: AppSplitMode::OnlySelected,
+            split_tunnel_apps: vec!["eitaa.exe".into()],
+            enabled_packs: vec!["iran_apps".into(), "ai".into()],
+            ..Default::default()
+        };
+        let cfg = compile_tunnel_config(&CompileInput {
+            node: Some(&node),
+            all_nodes: std::slice::from_ref(&node),
+            settings: &settings,
+            rules: &[],
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+            probe_port: None,
+        })
+        .unwrap();
+        let route_rules = cfg["route"]["rules"].as_array().unwrap();
+        // Guard rule bypassing non-whitelisted apps must come BEFORE the `ai` pack proxy rule!
+        let guard_idx = route_rules
+            .iter()
+            .position(|r| r["type"] == "logical" && r["outbound"] == OUTBOUND_DIRECT)
+            .expect("non-whitelisted bypass guard");
+        let ai_idx = route_rules
+            .iter()
+            .position(|r| {
+                r["outbound"] == OUTBOUND_PROXY
+                    && r["domain_suffix"]
+                        .as_array()
+                        .is_some_and(|a| a.iter().any(|v| v == "openai.com"))
+            })
+            .expect("ai pack proxy rule");
+        assert!(guard_idx < ai_idx);
+        // Whitelisted `eitaa.exe` must NOT be forced direct by iran_apps process rules.
+        assert!(!route_rules.iter().any(|r| {
+            r["outbound"] == OUTBOUND_DIRECT
                 && r["process_path_regex"]
                     .as_array()
-                    .is_some_and(|a| a.iter().any(|v| v.as_str().unwrap_or("").contains("telegram")))
+                    .is_some_and(|a| a.iter().any(|v| v.as_str().unwrap_or("").contains("eitaa")))
+        }));
+
+        // Global mode must still compile explicit user Direct rules.
+        let global_settings = AppSettings {
+            routing_mode: RoutingMode::Global,
+            ..Default::default()
+        };
+        let user_direct = vec![RoutingRule {
+            id: "d1".into(),
+            kind: RuleKind::DomainSuffix,
+            value: "mybank.ir".into(),
+            action: RuleAction::Direct,
+            enabled: true,
+            program: None,
+        }];
+        let gcfg = compile_tunnel_config(&CompileInput {
+            node: Some(&node),
+            all_nodes: std::slice::from_ref(&node),
+            settings: &global_settings,
+            rules: &user_direct,
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+            probe_port: None,
+        })
+        .unwrap();
+        let grules = gcfg["route"]["rules"].as_array().unwrap();
+        assert!(grules.iter().any(|r| {
+            r["outbound"] == OUTBOUND_DIRECT && r["domain_suffix"] == json!(["mybank.ir"])
         }));
     }
 }

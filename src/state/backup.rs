@@ -166,14 +166,20 @@ pub fn decrypt_backup(bytes: &[u8], password: &str) -> Result<PersistedState, St
     let mut restored: PersistedState = serde_json::from_slice(&plain)
         .map_err(|e| format!("Corrupted backup content: {e}"))?;
     restored.settings.migrate_legacy_defaults();
-    // Reset machine-specific paths/autostart to avoid broken paths on a different PC.
+    // Reset machine-specific paths/autostart to avoid broken paths or hijacked binaries on restore.
     restored.settings.singbox_path.clear();
     restored.settings.autostart = false;
+    restored.sanitize();
     Ok(restored)
 }
 
 pub fn write_backup_file(path: &Path, state: &PersistedState, password: &str) -> Result<(), String> {
     use std::io::Write;
+    if crate::win::is_reparse_point(path)
+        || path.parent().is_some_and(crate::win::is_reparse_point)
+    {
+        return Err("Refusing to write backup through a symbolic link or junction".into());
+    }
     let blob = encrypt_backup(state, password)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("Create dir error: {e}"))?;
@@ -192,10 +198,7 @@ pub fn write_backup_file(path: &Path, state: &PersistedState, password: &str) ->
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    if path.exists() {
-        let _ = std::fs::remove_file(path);
-    }
-    std::fs::rename(&tmp, path).map_err(|e| {
+    crate::win::atomic_replace_file(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to finalize backup file: {e}")
     })

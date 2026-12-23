@@ -94,6 +94,7 @@ fn parse_comment_directives(text: &str, report: &mut ImportReport) {
 fn finalize_parsed_nodes(
     raw_text: &str,
     nodes: Vec<ServerNode>,
+    extra_notices: Vec<String>,
     errors: Vec<String>,
     is_subscription: bool,
 ) -> ImportReport {
@@ -102,11 +103,11 @@ fn finalize_parsed_nodes(
         ..Default::default()
     };
     parse_comment_directives(raw_text, &mut report);
-    report.nodes = if is_subscription {
-        partition_placeholder_nodes(nodes, true, &mut report.info_notices)
-    } else {
-        nodes
-    };
+    for n in extra_notices {
+        push_unique_notice(&mut report.info_notices, &n);
+    }
+    // Filter out non-routable placeholder info nodes (e.g. `0:100`) on BOTH subscriptions and manual paste.
+    report.nodes = partition_placeholder_nodes(nodes, is_subscription, &mut report.info_notices);
     report
 }
 
@@ -123,21 +124,37 @@ pub fn parse_import_text(raw: &str, subscription_id: Option<String>) -> ImportRe
     // 1. V2Ray / Xray JSON
     if trimmed.starts_with('{') || trimmed.starts_with('[') {
         if let Some(out) = v2ray::parse_v2ray_json(trimmed, subscription_id.clone()) {
-            return finalize_parsed_nodes(trimmed, out.nodes, out.errors, is_subscription);
+            return finalize_parsed_nodes(
+                trimmed,
+                out.nodes,
+                out.info_notices,
+                out.errors,
+                is_subscription,
+            );
         }
     }
 
     // 2. Clash / Mihomo YAML
     if trimmed.contains("proxies:") {
         if let Some(out) = clash::parse_clash_yaml(trimmed, subscription_id.clone()) {
-            if !out.nodes.is_empty() || !out.errors.is_empty() {
-                return finalize_parsed_nodes(trimmed, out.nodes, out.errors, is_subscription);
+            if !out.nodes.is_empty() || !out.errors.is_empty() || !out.info_notices.is_empty() {
+                return finalize_parsed_nodes(
+                    trimmed,
+                    out.nodes,
+                    out.info_notices,
+                    out.errors,
+                    is_subscription,
+                );
             }
         }
     }
 
-    // 3. Plain URI list
-    if trimmed.contains("://") {
+    // 3. Plain URI list or comment-directive feed (`#announce:`, `#profile-title:`, etc.)
+    if trimmed.contains("://")
+        || trimmed.contains("#announce:")
+        || trimmed.contains("#profile-title:")
+        || trimmed.contains("#subscription-userinfo:")
+    {
         return parse_uri_lines(trimmed, subscription_id);
     }
 
@@ -146,17 +163,33 @@ pub fn parse_import_text(raw: &str, subscription_id: Option<String>) -> ImportRe
         let dec = decoded.trim_start_matches('\u{feff}').trim();
         if dec.starts_with('{') || dec.starts_with('[') {
             if let Some(out) = v2ray::parse_v2ray_json(dec, subscription_id.clone()) {
-                return finalize_parsed_nodes(dec, out.nodes, out.errors, is_subscription);
+                return finalize_parsed_nodes(
+                    dec,
+                    out.nodes,
+                    out.info_notices,
+                    out.errors,
+                    is_subscription,
+                );
             }
         }
         if dec.contains("proxies:") {
             if let Some(out) = clash::parse_clash_yaml(dec, subscription_id.clone()) {
-                if !out.nodes.is_empty() || !out.errors.is_empty() {
-                    return finalize_parsed_nodes(dec, out.nodes, out.errors, is_subscription);
+                if !out.nodes.is_empty() || !out.errors.is_empty() || !out.info_notices.is_empty() {
+                    return finalize_parsed_nodes(
+                        dec,
+                        out.nodes,
+                        out.info_notices,
+                        out.errors,
+                        is_subscription,
+                    );
                 }
             }
         }
-        if dec.contains("://") || dec.contains("#announce:") || dec.contains("#profile-title:") {
+        if dec.contains("://")
+            || dec.contains("#announce:")
+            || dec.contains("#profile-title:")
+            || dec.contains("#subscription-userinfo:")
+        {
             return parse_uri_lines(dec, subscription_id);
         }
     }
@@ -179,7 +212,7 @@ fn parse_uri_lines(text: &str, subscription_id: Option<String>) -> ImportReport 
         }
         match uri::parse_uri(l, subscription_id.clone()) {
             Ok(n) => {
-                if is_subscription && uri::is_placeholder_info_node(&n, true) {
+                if uri::is_placeholder_info_node(&n, is_subscription) {
                     if let Some(remark) = uri::extract_meaningful_notice_name(&n) {
                         push_unique_notice(&mut report.info_notices, &remark);
                     }
@@ -188,11 +221,9 @@ fn parse_uri_lines(text: &str, subscription_id: Option<String>) -> ImportReport 
                 }
             }
             Err(e) => {
-                if is_subscription {
-                    if let Some(remark) = uri::extract_placeholder_remark(l, true) {
-                        push_unique_notice(&mut report.info_notices, &remark);
-                        continue;
-                    }
+                if let Some(remark) = uri::extract_placeholder_remark(l, is_subscription) {
+                    push_unique_notice(&mut report.info_notices, &remark);
+                    continue;
                 }
                 report.errors.push(format!("Line {}: {e}", idx + 1));
             }

@@ -26,12 +26,16 @@ pub fn render_sharing_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
     }
     if app.lan_draft.is_none() {
         app.lan_draft = Some((s.lan_port, s.lan_user.clone(), s.lan_password.clone()));
+    } else if let Some((_, _, draft_pw)) = &mut app.lan_draft {
+        // Sync auto-generated password if backend populated it while draft was blank.
+        if draft_pw.trim().is_empty() && !s.lan_password.is_empty() {
+            *draft_pw = s.lan_password.clone();
+        }
     }
 
-    let draft_dirty = app
-        .lan_draft
-        .as_ref()
-        .is_some_and(|(p, u, pw)| *p != s.lan_port || u != &s.lan_user || pw != &s.lan_password);
+    let draft_dirty = app.lan_draft.as_ref().is_some_and(|(p, u, pw)| {
+        *p != s.lan_port || u.trim() != s.lan_user.trim() || pw != &s.lan_password
+    });
 
     let needs_reconnect = connected && s.lan_config_signature() != snap.tunnel.lan_config_signature;
 
@@ -194,25 +198,36 @@ pub fn render_sharing_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
 
                                     if draft_dirty {
                                         rtl_dialog_actions(ui, |ui| {
-                                            if ui
-                                                .button(t!("action-discard"))
-                                                .outline()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                app.lan_draft = Some((
-                                                    s.lan_port,
-                                                    s.lan_user.clone(),
-                                                    s.lan_password.clone(),
-                                                ));
-                                            }
-                                            if ui
-                                                .button(t!("action-save"))
-                                                .primary()
-                                                .small()
-                                                .clicked()
-                                            {
-                                                save_draft = true;
+                                            let mut draw_discard = |ui: &mut Ui<'_>| {
+                                                if ui
+                                                    .button(t!("action-discard"))
+                                                    .outline()
+                                                    .small()
+                                                    .clicked()
+                                                {
+                                                    app.lan_draft = Some((
+                                                        s.lan_port,
+                                                        s.lan_user.clone(),
+                                                        s.lan_password.clone(),
+                                                    ));
+                                                }
+                                            };
+                                            let mut draw_save = |ui: &mut Ui<'_>| {
+                                                if ui
+                                                    .button(t!("action-save"))
+                                                    .primary()
+                                                    .small()
+                                                    .clicked()
+                                                {
+                                                    save_draft = true;
+                                                }
+                                            };
+                                            if rtl {
+                                                draw_save(ui);
+                                                draw_discard(ui);
+                                            } else {
+                                                draw_discard(ui);
+                                                draw_save(ui);
                                             }
                                         });
                                     }
@@ -483,23 +498,25 @@ pub fn render_sharing_body(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
 
     if regenerate_pw {
         let new_pw = generate_lan_password();
-        app.update_settings(|cfg| cfg.lan_password = new_pw.clone());
-        if let Some((_, _, pw)) = &mut app.lan_draft {
-            *pw = new_pw;
+        if app.update_settings(|cfg| cfg.lan_password = new_pw.clone()) {
+            if let Some((_, _, pw)) = &mut app.lan_draft {
+                *pw = new_pw;
+            }
+            ui.toast(t!("action-saved"));
         }
-        ui.toast(t!("action-saved"));
     }
 
     if save_draft {
         if let Some((port, user, pass)) = app.lan_draft.clone() {
-            if s.lan_auth && (user.trim().is_empty() || pass.chars().count() < 6) {
+            let trimmed_user = user.trim().to_string();
+            if s.lan_auth && (trimmed_user.is_empty() || pass.chars().count() < 6) {
                 ui.toast(t!("toast-lan-creds-required"));
-            } else {
-                app.update_settings(|cfg| {
-                    cfg.lan_port = port;
-                    cfg.lan_user = user.trim().to_string();
-                    cfg.lan_password = pass;
-                });
+            } else if app.update_settings(|cfg| {
+                cfg.lan_port = port;
+                cfg.lan_user = trimmed_user.clone();
+                cfg.lan_password = pass.clone();
+            }) {
+                app.lan_draft = Some((port, trimmed_user, pass));
                 ui.toast(t!("action-saved"));
             }
         }

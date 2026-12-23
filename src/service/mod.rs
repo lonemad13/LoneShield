@@ -22,12 +22,11 @@ use crate::service::logbook::{LogEntry, LogKind, Logbook};
 use crate::state::{
     backup, generate_lan_password, new_id, now_ms, AppPaths, AppSettings, DayTraffic, DpapiStore,
     PersistedState, PingMode, RoutingMode, RoutingRule, RuleAction, RuleKind, ServerNode,
-    Subscription, TunnelMode, AUTO_DNS, DEFAULT_GEOIP_URL, DEFAULT_GEOSITE_URL, DEFAULT_PING_URL,
-    FALLBACK_DIRECT_DNS,
+    Subscription, TunnelMode, AUTO_DNS, FALLBACK_DIRECT_DNS,
 };
 use crate::win::{
     autostart, firewall, is_elevated, physical_network_signature, proxy, resolve_physical_dns,
-    resolve_physical_interface, updater, CREATE_NO_WINDOW,
+    resolve_physical_if_index, resolve_physical_interface, updater, CREATE_NO_WINDOW,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -54,11 +53,15 @@ impl Drop for AtomicResetGuard<'_> {
 struct PingProgressGuard<'a> {
     done: &'a AtomicUsize,
     total: &'a AtomicUsize,
+    gen: &'a AtomicU64,
+    my_gen: u64,
 }
 impl Drop for PingProgressGuard<'_> {
     fn drop(&mut self) {
-        self.done.store(0, Ordering::Release);
-        self.total.store(0, Ordering::Release);
+        if self.gen.load(Ordering::Acquire) == self.my_gen {
+            self.done.store(0, Ordering::Release);
+            self.total.store(0, Ordering::Release);
+        }
     }
 }
 
@@ -77,6 +80,9 @@ pub struct AppSnapshot {
 pub struct AppController {
     pub paths: AppPaths,
     store: DpapiStore,
+    /// Serializes snapshot cloning + encrypted disk save + `persisted_arc` updates to eliminate
+    /// lost-update races between concurrent writers (e.g. traffic flush vs settings/server edits).
+    save_mu: Mutex<()>,
     pub data: Mutex<PersistedState>,
     persisted_arc: Mutex<Arc<PersistedState>>,
     cached_fingerprint: Mutex<String>,
@@ -93,6 +99,8 @@ pub struct AppController {
     speeds: Mutex<HashMap<String, SpeedResult>>,
     ping_done: AtomicUsize,
     ping_total: AtomicUsize,
+    ping_gen: AtomicU64,
+    ping_lock: tokio::sync::Mutex<()>,
     dirty_traffic: AtomicBool,
     failover_in_progress: AtomicBool,
     side_effect_tx: Mutex<Option<mpsc::UnboundedSender<SideEffect>>>,
@@ -106,6 +114,7 @@ impl AppController {
         Self::initialize_with_paths(paths)
     }
 
+    #[cfg(debug_assertions)]
     pub fn initialize_in(data_dir: std::path::PathBuf) -> Result<(Arc<Self>, Option<String>), String> {
         let paths = AppPaths::resolve_at(data_dir)?;
         Self::initialize_with_paths(paths)
@@ -120,6 +129,7 @@ impl AppController {
         }
         let http = reqwest::Client::builder()
             .user_agent(format!("LoneShield/{}", env!("CARGO_PKG_VERSION")))
+            .redirect(crate::win::safe_redirect_policy(false))
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
             .build()
@@ -139,6 +149,7 @@ impl AppController {
             datasets,
             paths,
             store,
+            save_mu: Mutex::new(()),
             data: Mutex::new(persisted),
             persisted_arc: Mutex::new(persisted_arc),
             cached_fingerprint: Mutex::new(initial_fp),
@@ -154,6 +165,8 @@ impl AppController {
             speeds: Mutex::new(HashMap::new()),
             ping_done: AtomicUsize::new(0),
             ping_total: AtomicUsize::new(0),
+            ping_gen: AtomicU64::new(0),
+            ping_lock: tokio::sync::Mutex::new(()),
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
             side_effect_tx: Mutex::new(None),
@@ -175,7 +188,10 @@ impl AppController {
         let _ = std::fs::create_dir_all(&paths.runtime_dir);
         let _ = std::fs::create_dir_all(&paths.datasets_dir);
         let store = DpapiStore::new(paths.state_file());
-        let http = reqwest::Client::builder().build().unwrap();
+        let http = reqwest::Client::builder()
+            .redirect(crate::win::safe_redirect_policy(false))
+            .build()
+            .unwrap();
         let persisted = PersistedState::default();
         let datasets = Arc::new(DatasetManager::new(paths.datasets_dir.clone()));
         let singbox_found = paths.find_singbox(&persisted.settings.singbox_path).is_some();
@@ -185,6 +201,7 @@ impl AppController {
             datasets,
             paths,
             store,
+            save_mu: Mutex::new(()),
             data: Mutex::new(persisted),
             persisted_arc: Mutex::new(persisted_arc),
             cached_fingerprint: Mutex::new(initial_fp),
@@ -200,6 +217,8 @@ impl AppController {
             speeds: Mutex::new(HashMap::new()),
             ping_done: AtomicUsize::new(0),
             ping_total: AtomicUsize::new(0),
+            ping_gen: AtomicU64::new(0),
+            ping_lock: tokio::sync::Mutex::new(()),
             dirty_traffic: AtomicBool::new(false),
             failover_in_progress: AtomicBool::new(false),
             side_effect_tx: Mutex::new(None),
@@ -229,6 +248,7 @@ impl AppController {
     /// Refreshes the lock-free/O(1) UI snapshot caches (`persisted_arc`, config SHA-256,
     /// `singbox_found`, and `tray_rev`) whenever persisted state changes.
     pub fn refresh_state_cache(&self) {
+        let _save_guard = self.save_mu.lock().unwrap_or_else(|e| e.into_inner());
         let cloned = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let singbox_found = self
             .paths
@@ -254,8 +274,11 @@ impl AppController {
             .unwrap_or_else(|e| e.into_inner()) = fp;
     }
 
-    fn refresh_ks_cache(&self) {
-        let present = firewall::is_active(&self.paths.killswitch_file());
+    async fn refresh_ks_cache_async(&self) {
+        let ks_file = self.paths.killswitch_file();
+        let present = tokio::task::spawn_blocking(move || firewall::is_active(&ks_file))
+            .await
+            .unwrap_or(false);
         self.cached_ks_file.store(present, Ordering::Release);
     }
 
@@ -294,18 +317,46 @@ impl AppController {
     }
 
     fn build_http_client(&self, fresh_pool: bool) -> reqwest::Client {
+        self.build_http_client_opts(fresh_pool, false)
+    }
+
+    /// Builds an HTTP client with safe redirect policy. When `force_tunnel_in_whitelist` is true
+    /// and the tunnel is connected in TUN + `OnlySelected` Whitelist mode, routes via the internal
+    /// authenticated loopback `probe-in` mixed proxy so exit-IP checks reflect the VPN tunnel!
+    fn build_http_client_opts(&self, fresh_pool: bool, force_tunnel_in_whitelist: bool) -> reqwest::Client {
         let snap = self.supervisor.snapshot();
         let ua = format!("LoneShield/{}", env!("CARGO_PKG_VERSION"));
-        if snap.state == ConnectionState::Connected && snap.tunnel_mode == TunnelMode::Proxy {
-            let port = snap.active_proxy_port.unwrap_or_else(|| {
-                self.data
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .settings
-                    .proxy_port
-            });
-            if let Ok(proxy) = reqwest::Proxy::all(format!("http://127.0.0.1:{port}")) {
-                let mut builder = reqwest::Client::builder().proxy(proxy).user_agent(&ua);
+        let proxy_url = if snap.state == ConnectionState::Connected {
+            if snap.tunnel_mode == TunnelMode::Proxy {
+                let port = snap.active_proxy_port.unwrap_or_else(|| {
+                    self.data
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .settings
+                        .proxy_port
+                });
+                Some(format!("http://127.0.0.1:{port}"))
+            } else if force_tunnel_in_whitelist && snap.split_whitelist_active {
+                self.supervisor.active_probe_proxy().map(|(port, secret)| {
+                    format!(
+                        "http://{}:{}@127.0.0.1:{port}",
+                        crate::core::singbox::PROBE_AUTH_USER,
+                        secret
+                    )
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(p_url) = proxy_url {
+            if let Ok(proxy) = reqwest::Proxy::all(p_url) {
+                let mut builder = reqwest::Client::builder()
+                    .proxy(proxy)
+                    .redirect(crate::win::safe_redirect_policy(false))
+                    .user_agent(&ua);
                 if fresh_pool {
                     builder = builder.pool_max_idle_per_host(0);
                 }
@@ -317,6 +368,7 @@ impl AppController {
         if fresh_pool {
             if let Ok(c) = reqwest::Client::builder()
                 .no_proxy()
+                .redirect(crate::win::safe_redirect_policy(false))
                 .pool_max_idle_per_host(0)
                 .user_agent(&ua)
                 .build()
@@ -400,6 +452,7 @@ impl AppController {
             .map(|(id, _)| id)
     }
 
+    #[cfg(debug_assertions)]
     pub fn set_demo_metrics(&self, id: &str, latency_ms: Option<u64>, speed: Option<SpeedResult>) {
         self.latencies
             .lock()
@@ -414,6 +467,7 @@ impl AppController {
     }
 
     pub fn save(&self) -> Result<(), String> {
+        let _save_guard = self.save_mu.lock().unwrap_or_else(|e| e.into_inner());
         let state = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.store.save(&state)?;
         let singbox_found = self
@@ -513,10 +567,10 @@ impl AppController {
                                         firewall::disable_kill_switch(&ks_undo)
                                     })
                                     .await;
-                                    c0.refresh_ks_cache();
+                                    c0.refresh_ks_cache_async().await;
                                     continue;
                                 }
-                                c0.refresh_ks_cache();
+                                c0.refresh_ks_cache_async().await;
                                 c0.supervisor.update_snapshot_if_gen(start_gen, |s| {
                                     s.kill_switch_engaged = enable;
                                 });
@@ -529,7 +583,7 @@ impl AppController {
                                     g.settings.kill_switch = !enable;
                                 }
                                 let _ = c0.save();
-                                c0.refresh_ks_cache();
+                                c0.refresh_ks_cache_async().await;
                                 let ks_actual = c0.cached_ks_file.load(Ordering::Acquire);
                                 c0.supervisor
                                     .update_snapshot(|s| s.kill_switch_engaged = ks_actual);
@@ -549,7 +603,7 @@ impl AppController {
             c1.supervisor
                 .recover_stale_session(&c1.paths, &c1.logbook)
                 .await;
-            c1.refresh_ks_cache();
+            c1.refresh_ks_cache_async().await;
             if !c1.supervisor.snapshot().state.is_active() && c1.cleanup_removed_servers() {
                 let _ = c1.save();
             }
@@ -636,17 +690,21 @@ impl AppController {
         let c4 = Arc::clone(self);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(Duration::from_secs(5));
+            // Always wait a full 5s after the loop body completes so long async awaits (e.g.,
+            // auto-failover batch probes) never cause burst ticks or false sleep-jump detections!
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            ticker.tick().await;
             let mut save_counter = 0u32;
-            let mut last_wall_secs = crate::state::now_secs();
             let mut net_gen: Option<u64> = None;
             let mut baseline_sig: Option<String> = None;
             let mut pending_sig: Option<String> = None;
+            let mut pending_wake_reconnect = false;
 
             loop {
+                let last_wall_secs = crate::state::now_secs();
                 ticker.tick().await;
                 let now_s = crate::state::now_secs();
                 let wall_jump = now_s.saturating_sub(last_wall_secs);
-                last_wall_secs = now_s;
 
                 save_counter = save_counter.wrapping_add(1);
                 if save_counter.is_multiple_of(12) && c4.dirty_traffic.swap(false, Ordering::AcqRel)
@@ -659,6 +717,7 @@ impl AppController {
                     net_gen = None;
                     baseline_sig = None;
                     pending_sig = None;
+                    pending_wake_reconnect = false;
                     continue;
                 }
 
@@ -672,6 +731,11 @@ impl AppController {
 
                 if auto_net_rec {
                     let woke_from_sleep = wall_jump >= 20;
+                    if woke_from_sleep {
+                        pending_wake_reconnect = true;
+                        baseline_sig = None;
+                        pending_sig = None;
+                    }
                     let cur_sig = tokio::task::spawn_blocking(|| {
                         physical_network_signature(TUN_ADAPTER_NAME)
                     })
@@ -679,15 +743,10 @@ impl AppController {
                     .ok()
                     .flatten();
 
-                    if net_gen != Some(cur_gen) {
-                        net_gen = Some(cur_gen);
-                        baseline_sig = cur_sig.clone();
-                        pending_sig = None;
-                    } else if woke_from_sleep {
-                        // System resumed from Sleep/Hibernate: wait briefly for Wi-Fi/DHCP if offline, then reconnect.
+                    if pending_wake_reconnect {
                         let online = if cur_sig.is_some() {
                             true
-                        } else {
+                        } else if woke_from_sleep {
                             tokio::time::sleep(Duration::from_secs(2)).await;
                             tokio::task::spawn_blocking(|| {
                                 physical_network_signature(TUN_ADAPTER_NAME)
@@ -696,6 +755,8 @@ impl AppController {
                             .ok()
                             .flatten()
                             .is_some()
+                        } else {
+                            false
                         };
                         if online {
                             c4.reconnect_after_network_event(cur_gen, "System wake from sleep")
@@ -703,12 +764,16 @@ impl AppController {
                             net_gen = None;
                             baseline_sig = None;
                             pending_sig = None;
+                            pending_wake_reconnect = false;
                             continue;
                         }
+                    } else if net_gen != Some(cur_gen) {
+                        net_gen = Some(cur_gen);
+                        baseline_sig = cur_sig.clone();
+                        pending_sig = None;
                     } else if let Some(new_sig) = cur_sig {
                         if baseline_sig.as_deref() != Some(new_sig.as_str()) {
                             if baseline_sig.is_none() {
-                                // Came back online after brief network drop -> reconnect immediately!
                                 c4.reconnect_after_network_event(
                                     cur_gen,
                                     "Network link restored",
@@ -719,7 +784,6 @@ impl AppController {
                                 pending_sig = None;
                                 continue;
                             } else if pending_sig.as_deref() == Some(new_sig.as_str()) {
-                                // Confirmed physical network/DNS switch across 2 ticks -> reconnect!
                                 c4.reconnect_after_network_event(
                                     cur_gen,
                                     "Active network interface changed",
@@ -736,10 +800,11 @@ impl AppController {
                             pending_sig = None;
                         }
                     } else {
-                        // Physical adapter currently offline; remember so recovery triggers on return.
                         baseline_sig = None;
                         pending_sig = None;
                     }
+                } else {
+                    pending_wake_reconnect = false;
                 }
 
                 c4.check_auto_failover().await;
@@ -953,20 +1018,45 @@ impl AppController {
                 on_notify,
             )
             .await;
-        self.refresh_ks_cache();
+        self.refresh_ks_cache_async().await;
         res
     }
 
     /// Selects a server and seamlessly reconnects if the tunnel is currently connected or reconnecting.
+    /// Rolls back selection cleanly if Step 1 pre-flight validation fails while preserving the running tunnel,
+    /// and only prunes stale upstream-removed servers after reconnection succeeds!
     pub async fn switch_server(self: &Arc<Self>, id: String) -> Result<(), String> {
-        {
+        let pre_gen = self.supervisor.generation();
+        let (prev_active, prev_auto) = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             if !g.servers.iter().any(|s| s.id == id) {
                 return Err("Server not found".into());
             }
+            let prev = (g.active_server_id.clone(), g.settings.auto_select_fastest);
             g.active_server_id = Some(id.clone());
             g.settings.auto_select_fastest = false;
-            // Clean up any stale upstream-removed servers that are no longer selected.
+            prev
+        };
+        self.save()?;
+        self.wake_ui();
+        let state = self.supervisor.snapshot().state;
+        if matches!(state, ConnectionState::Connected | ConnectionState::Reconnecting) {
+            if let Err(e) = self.connect().await {
+                if self.supervisor.generation() == pre_gen {
+                    {
+                        let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                        g.active_server_id = prev_active;
+                        g.settings.auto_select_fastest = prev_auto;
+                    }
+                    let _ = self.save();
+                    self.wake_ui();
+                }
+                return Err(e);
+            }
+        }
+        // Now that the new server is active (or tunnel is disconnected), prune stale removed servers.
+        let pruned = {
+            let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let stale: HashSet<String> = g
                 .removed_server_ids
                 .iter()
@@ -976,28 +1066,42 @@ impl AppController {
             if !stale.is_empty() {
                 g.servers.retain(|s| !stale.contains(&s.id));
                 g.removed_server_ids.retain(|rid| !stale.contains(rid));
+                true
+            } else {
+                false
             }
-        }
-        self.save()?;
-        self.wake_ui();
-        let state = self.supervisor.snapshot().state;
-        if matches!(state, ConnectionState::Connected | ConnectionState::Reconnecting) {
-            self.connect().await?;
+        };
+        if pruned {
+            let _ = self.save();
+            self.wake_ui();
         }
         Ok(())
     }
 
     /// Enables or disables native sing-box `urltest` auto-selection, reconnecting if connected.
     pub async fn set_auto_select(self: &Arc<Self>, enabled: bool) -> Result<(), String> {
-        {
+        let pre_gen = self.supervisor.generation();
+        let prev_auto = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = g.settings.auto_select_fastest;
             g.settings.auto_select_fastest = enabled;
-        }
+            prev
+        };
         self.save()?;
         self.wake_ui();
         let state = self.supervisor.snapshot().state;
         if matches!(state, ConnectionState::Connected | ConnectionState::Reconnecting) {
-            self.connect().await?;
+            if let Err(e) = self.connect().await {
+                if self.supervisor.generation() == pre_gen {
+                    {
+                        let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                        g.settings.auto_select_fastest = prev_auto;
+                    }
+                    let _ = self.save();
+                    self.wake_ui();
+                }
+                return Err(e);
+            }
         }
         Ok(())
     }
@@ -1011,7 +1115,7 @@ impl AppController {
             .supervisor
             .disconnect(&self.paths, &self.logbook, &on_notify)
             .await;
-        self.refresh_ks_cache();
+        self.refresh_ks_cache_async().await;
         if self.cleanup_removed_servers() {
             let _ = self.save();
         } else {
@@ -1056,7 +1160,7 @@ impl AppController {
         .await
         .map_err(|e| e.to_string())?;
 
-        self.refresh_ks_cache();
+        self.refresh_ks_cache_async().await;
         let ks_still_on = self.cached_ks_file.load(Ordering::Acquire);
         self.supervisor.update_snapshot(|s| {
             s.kill_switch_engaged = ks_still_on;
@@ -1095,6 +1199,7 @@ impl AppController {
             return;
         }
         let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let _save_guard = self.save_mu.lock().unwrap_or_else(|e| e.into_inner());
         let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let idx = match g.traffic_history.iter().position(|d| d.day == today) {
             Some(i) => i,
@@ -1312,6 +1417,22 @@ impl AppController {
     }
 
     pub fn remove_subscription(&self, sub_id: &str) -> Result<(), String> {
+        let tun = self.supervisor.snapshot();
+        if tun.state.is_active() {
+            if tun.auto_select_active {
+                return Err("Disconnect Auto (Fastest) before removing a subscription".into());
+            }
+            if let Some(active_tun_id) = tun.server_id.as_deref() {
+                let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
+                if g.servers.iter().any(|s| {
+                    s.id == active_tun_id && s.subscription_id.as_deref() == Some(sub_id)
+                }) {
+                    return Err(
+                        "Disconnect the active server before removing its subscription".into(),
+                    );
+                }
+            }
+        }
         let removed_ids: Vec<String> = {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             let ids: Vec<String> = g
@@ -1377,6 +1498,15 @@ impl AppController {
     }
 
     pub fn delete_server(&self, id: &str) -> Result<(), String> {
+        let tun = self.supervisor.snapshot();
+        if tun.state.is_active() {
+            if tun.auto_select_active {
+                return Err("Disconnect Auto (Fastest) before deleting servers".into());
+            }
+            if tun.server_id.as_deref() == Some(id) {
+                return Err("Disconnect before deleting the active server".into());
+            }
+        }
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.servers.retain(|s| s.id != id);
@@ -1522,6 +1652,18 @@ impl AppController {
         })
     }
 
+    async fn resolve_tcp_physical_if_index(&self) -> Option<u32> {
+        let snap = self.supervisor.snapshot();
+        if snap.state.is_active() && snap.tunnel_mode.uses_tun() && !snap.split_whitelist_active {
+            tokio::task::spawn_blocking(|| resolve_physical_if_index(TUN_ADAPTER_NAME))
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        }
+    }
+
     pub async fn test_server_latency(&self, id: &str) -> Result<u64, String> {
         let (node, ping_mode) = {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
@@ -1534,7 +1676,10 @@ impl AppController {
             (node, g.settings.ping_mode)
         };
         let res = match ping_mode {
-            PingMode::Tcp => measure_tcp_ping(&node).await,
+            PingMode::Tcp => {
+                let phys_if = self.resolve_tcp_physical_if_index().await;
+                measure_tcp_ping(&node, phys_if).await
+            }
             PingMode::RealDelay => {
                 let env = self.resolve_probe_env().await?;
                 measure_relay_delay(
@@ -1592,6 +1737,7 @@ impl AppController {
     }
 
     pub async fn test_all_servers(self: &Arc<Self>) -> usize {
+        let _ping_guard = self.ping_lock.lock().await;
         let (nodes, ping_mode) = {
             let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             (g.servers.clone(), g.settings.ping_mode)
@@ -1599,18 +1745,22 @@ impl AppController {
         if nodes.is_empty() {
             return 0;
         }
+        let my_gen = self.ping_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.ping_done.store(0, Ordering::Release);
         self.ping_total.store(nodes.len(), Ordering::Release);
         let _prog_guard = PingProgressGuard {
             done: &self.ping_done,
             total: &self.ping_total,
+            gen: &self.ping_gen,
+            my_gen,
         };
         self.wake_ui();
 
         let c = Arc::clone(self);
         let results = match ping_mode {
             PingMode::Tcp => {
-                measure_batch_tcp_pings(&nodes, move |id, latency| {
+                let phys_if = self.resolve_tcp_physical_if_index().await;
+                measure_batch_tcp_pings(&nodes, phys_if, move |id, latency| {
                     c.latencies
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1651,16 +1801,20 @@ impl AppController {
     }
 
     async fn find_fastest_from(self: &Arc<Self>, nodes: Vec<ServerNode>) -> Option<(String, u64)> {
+        let _ping_guard = self.ping_lock.lock().await;
         // Always use Real Delay (end-to-end HTTP 204 through proxy) for auto-selection & failover
         // so we never switch to a dead/blocked relay that only completed a local TCP handshake.
         let Ok(env) = self.resolve_probe_env().await else {
             return None;
         };
+        let my_gen = self.ping_gen.fetch_add(1, Ordering::AcqRel) + 1;
         self.ping_done.store(0, Ordering::Release);
         self.ping_total.store(nodes.len(), Ordering::Release);
         let _prog_guard = PingProgressGuard {
             done: &self.ping_done,
             total: &self.ping_total,
+            gen: &self.ping_gen,
+            my_gen,
         };
         self.wake_ui();
 
@@ -1775,32 +1929,29 @@ impl AppController {
         action: Option<RuleAction>,
     ) -> Result<(), String> {
         let prog = crate::state::normalize_program_name(exe)?;
-        let domain = host.trim().to_ascii_lowercase();
-        let kind = if domain.parse::<std::net::IpAddr>().is_ok() {
+        let raw_domain = host.trim().to_ascii_lowercase();
+        let kind = if raw_domain.parse::<std::net::IpAddr>().is_ok() {
             RuleKind::Ip
         } else {
             RuleKind::Domain
         };
-        // Validate & normalize BEFORE mutating `g.rules` so invalid hosts never delete existing rules.
-        let new_rule = match action {
-            Some(act) => Some(
-                RoutingRule {
-                    id: new_id(),
-                    kind,
-                    value: domain.clone(),
-                    action: act,
-                    enabled: true,
-                    program: Some(prog.clone()),
-                }
-                .normalize()?,
-            ),
-            None => None,
-        };
+        // Normalize BEFORE matching/removing so URL inputs like `https://example.com/` never duplicate!
+        let normalized_probe = RoutingRule {
+            id: new_id(),
+            kind,
+            value: raw_domain,
+            action: action.unwrap_or(RuleAction::Direct),
+            enabled: true,
+            program: Some(prog.clone()),
+        }
+        .normalize()?;
+        let normalized_host = normalized_probe.value.clone();
+        let new_rule = action.map(|_| normalized_probe);
         {
             let mut g = self.data.lock().unwrap_or_else(|e| e.into_inner());
             g.rules.retain(|r| {
                 !(r.program.as_deref() == Some(prog.as_str())
-                    && r.value.eq_ignore_ascii_case(&domain))
+                    && r.value.eq_ignore_ascii_case(&normalized_host))
             });
             if let Some(rule) = new_rule {
                 g.rules.insert(0, rule);
@@ -1919,23 +2070,34 @@ impl AppController {
     }
 
     pub async fn check_singbox_version(&self, custom_path: Option<&str>) -> Result<String, String> {
-        let path_str = match custom_path {
-            Some(p) => p.to_string(),
-            None => self
+        let (path_str, saved_path) = {
+            let saved = self
                 .data
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .settings
                 .singbox_path
-                .clone(),
+                .clone();
+            let chosen = match custom_path {
+                Some(p) => p.to_string(),
+                None => saved.clone(),
+            };
+            (chosen, saved)
         };
         let found_exe = self.paths.find_singbox(&path_str);
-        if custom_path.is_none() {
+        if custom_path.is_none() || path_str.trim() == saved_path.trim() {
             self.cached_singbox_found
                 .store(found_exe.is_some(), Ordering::Release);
             self.tray_rev.fetch_add(1, Ordering::AcqRel);
+            self.wake_ui();
         }
-        let exe = found_exe.ok_or_else(|| "sing-box.exe not found".to_string())?;
+        let exe = found_exe.ok_or_else(|| {
+            if !path_str.trim().is_empty() && self.elevated {
+                "sing-box.exe not found (elevated mode requires an administrator-protected sing-box.exe path)".to_string()
+            } else {
+                "sing-box.exe not found".to_string()
+            }
+        })?;
         let out = tokio::process::Command::new(&exe)
             .arg("version")
             .creation_flags(CREATE_NO_WINDOW)
@@ -1944,6 +2106,11 @@ impl AppController {
             .map_err(|e| format!("Failed to run sing-box.exe: {e}"))?;
         if !out.status.success() {
             return Err(format!("sing-box exited with {}", out.status));
+        }
+        if self.paths.find_singbox(&saved_path).is_some() {
+            self.cached_singbox_found.store(true, Ordering::Release);
+            self.tray_rev.fetch_add(1, Ordering::AcqRel);
+            self.wake_ui();
         }
         let first_line = String::from_utf8_lossy(&out.stdout)
             .lines()
@@ -1956,9 +2123,10 @@ impl AppController {
 
     /// Fetches the current public exit IP and optional 2-letter ISO country code
     /// (`api.country.is` Cloudflare edge with seamless fallback to `api.ipify.org`).
-    /// Always uses a fresh non-pooled HTTP client so TUN transitions never reuse stale sockets.
+    /// Always uses a fresh non-pooled HTTP client and routes through `probe-in` when TUN + Whitelist
+    /// (`OnlySelected`) is active so Home displays the real VPN exit IP and destination flag!
     pub async fn fetch_public_ip(&self) -> Result<(String, Option<String>), String> {
-        let client = self.build_http_client(true);
+        let client = self.build_http_client_opts(true, true);
         if let Ok(resp) = client
             .get("https://api.country.is/")
             .timeout(Duration::from_secs(4))
@@ -2002,8 +2170,37 @@ impl AppController {
         }
     }
 
+    fn build_updater_client(&self) -> Result<reqwest::Client, String> {
+        let snap = self.supervisor.snapshot();
+        let proxy_url = if snap.state == ConnectionState::Connected {
+            if snap.tunnel_mode == TunnelMode::Proxy {
+                let port = snap.active_proxy_port.unwrap_or_else(|| {
+                    self.data
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .settings
+                        .proxy_port
+                });
+                Some(format!("http://127.0.0.1:{port}"))
+            } else if snap.split_whitelist_active {
+                self.supervisor.active_probe_proxy().map(|(port, secret)| {
+                    format!(
+                        "http://{}:{}@127.0.0.1:{port}",
+                        crate::core::singbox::PROBE_AUTH_USER,
+                        secret
+                    )
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        updater::build_updater_http_client(proxy_url.as_deref())
+    }
+
     pub async fn check_update(&self) -> Result<updater::UpdateInfo, String> {
-        let client = self.build_http_client(true);
+        let client = self.build_updater_client()?;
         updater::check_latest_release(&client).await
     }
 
@@ -2012,23 +2209,53 @@ impl AppController {
         info: updater::UpdateInfo,
         progress: Arc<updater::DownloadProgress>,
     ) -> Result<(), String> {
+        if !info.update_available {
+            return Err("Already running the latest version".into());
+        }
+        if progress.is_cancelled() {
+            return Err("Update cancelled".into());
+        }
         let url = info
             .installer_url
             .ok_or_else(|| "No Windows x64 installer asset found in this release".to_string())?;
-        let client = self.http_client();
+        let client = self.build_updater_client()?;
         let (installer, expected_sha) = updater::download_and_verify_installer(
             &client,
             &url,
             info.sha256_url.as_deref(),
-            progress,
+            Arc::clone(&progress),
         )
         .await?;
+
+        struct InstallerCleanupGuard(Option<std::path::PathBuf>);
+        impl Drop for InstallerCleanupGuard {
+            fn drop(&mut self) {
+                if let Some(p) = self.0.take() {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        let mut installer_guard = InstallerCleanupGuard(Some(installer.clone()));
+
+        if progress.is_cancelled() {
+            return Err("Update cancelled".into());
+        }
         if self.supervisor.snapshot().state.is_active() {
             self.disconnect().await?;
-        } else if self.paths.killswitch_file().exists() {
-            self.unlock_network().await?;
+        } else {
+            let ks_check = self.paths.killswitch_file();
+            let ks_on = tokio::task::spawn_blocking(move || firewall::is_active(&ks_check))
+                .await
+                .unwrap_or(false);
+            if ks_on {
+                self.unlock_network().await?;
+            }
+        }
+        if progress.is_cancelled() {
+            return Err("Update cancelled".into());
         }
         updater::launch_installer(&installer, &expected_sha)?;
+        installer_guard.0 = None;
         Ok(())
     }
 
@@ -2074,21 +2301,9 @@ impl AppController {
             tokio::task::spawn_blocking(move || backup::read_backup_file(&path, &password))
                 .await
                 .map_err(|e| e.to_string())??;
-        // Sanitize & clamp restored settings, rules, and pointers before committing.
-        clamp_settings(&mut restored.settings);
+        // Sanitize & clamp restored settings, servers, subscriptions, rules, and pointers.
         restored.removed_server_ids.clear();
-        restored.rules = restored
-            .rules
-            .into_iter()
-            .filter_map(|r| r.normalize().ok())
-            .collect();
-        if let Some(active) = &restored.active_server_id {
-            if !restored.servers.iter().any(|s| &s.id == active) {
-                restored.active_server_id = restored.servers.first().map(|s| s.id.clone());
-            }
-        } else {
-            restored.active_server_id = restored.servers.first().map(|s| s.id.clone());
-        }
+        restored.sanitize();
 
         let server_count = restored.servers.len();
         if self.supervisor.snapshot().state.is_active() {
@@ -2148,12 +2363,14 @@ impl AppController {
             (g.settings.clone(), active)
         };
         let snap = (*self.supervisor.snapshot()).clone();
+        let probe_proxy = self.supervisor.active_probe_proxy();
         let report = run_quick_diagnostics(
             self.paths.clone(),
             self.datasets.status(),
             settings,
             active_server,
             snap,
+            probe_proxy,
         )
         .await;
         self.wake_ui();
@@ -2183,34 +2400,5 @@ struct ProbeEnv {
 }
 
 fn clamp_settings(s: &mut AppSettings) {
-    s.mtu = s.mtu.clamp(1280, 9000);
-    s.proxy_port = s.proxy_port.max(1024);
-    s.lan_port = s.lan_port.max(1024);
-    s.failover_threshold = s.failover_threshold.clamp(1, 20);
-    let trimmed_ping = s.ping_test_url.trim();
-    if trimmed_ping.is_empty() {
-        s.ping_test_url = DEFAULT_PING_URL.to_string();
-    } else if trimmed_ping.len() != s.ping_test_url.len() {
-        s.ping_test_url = trimmed_ping.to_string();
-    }
-    if s.geoip_url.trim().is_empty() {
-        s.geoip_url = DEFAULT_GEOIP_URL.to_string();
-    } else {
-        s.geoip_url = s.geoip_url.trim().to_string();
-    }
-    if s.geosite_url.trim().is_empty() {
-        s.geosite_url = DEFAULT_GEOSITE_URL.to_string();
-    } else {
-        s.geosite_url = s.geosite_url.trim().to_string();
-    }
-    if s.direct_dns.trim().is_empty() {
-        s.direct_dns = AUTO_DNS.to_string();
-    } else {
-        s.direct_dns = s.direct_dns.trim().to_string();
-    }
-    if s.proxy_dns.trim().is_empty() {
-        s.proxy_dns = "1.1.1.1".to_string();
-    } else {
-        s.proxy_dns = s.proxy_dns.trim().to_string();
-    }
+    s.clamp_and_normalize();
 }

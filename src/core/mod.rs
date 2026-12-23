@@ -26,7 +26,7 @@ use crate::win::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -95,6 +95,7 @@ pub struct TunnelSnapshot {
     pub lan_config_signature: Option<String>,
     pub lan_firewall_open: bool,
     pub active_proxy_port: Option<u16>,
+    pub split_whitelist_active: bool,
     pub config_fingerprint: Option<String>,
 }
 
@@ -130,6 +131,7 @@ impl Default for TunnelSnapshot {
             lan_config_signature: None,
             lan_firewall_open: false,
             active_proxy_port: None,
+            split_whitelist_active: false,
             config_fingerprint: None,
         }
     }
@@ -229,6 +231,7 @@ struct RunningCore {
 pub struct CoreSupervisor {
     snapshot: Mutex<Arc<TunnelSnapshot>>,
     running: tokio::sync::Mutex<Option<RunningCore>>,
+    probe_endpoint: Mutex<Option<(u16, String)>>,
     secrets: Mutex<Vec<String>>,
     validated_configs: Mutex<HashSet<String>>,
     busy: AtomicBool,
@@ -249,6 +252,7 @@ impl Default for CoreSupervisor {
         Self {
             snapshot: Mutex::new(Arc::new(TunnelSnapshot::default())),
             running: tokio::sync::Mutex::new(None),
+            probe_endpoint: Mutex::new(None),
             secrets: Mutex::new(Vec::new()),
             validated_configs: Mutex::new(HashSet::new()),
             busy: AtomicBool::new(false),
@@ -310,14 +314,12 @@ pub async fn cleanup_network_standalone(paths: &AppPaths) {
     let _ = std::fs::remove_file(paths.config_file());
 
     let ks_file = paths.killswitch_file();
-    if ks_file.exists() && is_elevated() {
+    if is_elevated() && firewall::is_active(&ks_file) {
         let _ = tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_file)).await;
     }
 
     let sp_file = paths.sysproxy_file();
-    if sp_file.exists() {
-        let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_file)).await;
-    }
+    let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_file)).await;
 
     let lan_file = paths.lan_firewall_file();
     if lan_file.exists() && is_elevated() {
@@ -332,6 +334,15 @@ pub async fn cleanup_network_standalone(paths: &AppPaths) {
 impl CoreSupervisor {
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Returns the authenticated loopback mixed probe endpoint `(port, secret)` when a tunnel
+    /// is live, so public-IP & diagnostics work cleanly even in TUN + Whitelist (`OnlySelected`) mode.
+    pub fn active_probe_proxy(&self) -> Option<(u16, String)> {
+        self.probe_endpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Signals an in-flight `connect()` startup sequence to abort promptly and roll back cleanly.
@@ -419,7 +430,13 @@ impl CoreSupervisor {
         let elevated = is_elevated();
 
         let ks_file = paths.killswitch_file();
-        if ks_file.exists() {
+        let ks_active = {
+            let ks_check = ks_file.clone();
+            tokio::task::spawn_blocking(move || firewall::is_active(&ks_check))
+                .await
+                .unwrap_or(false)
+        };
+        if ks_active {
             if elevated {
                 let ks_clone = ks_file.clone();
                 let res =
@@ -445,16 +462,17 @@ impl CoreSupervisor {
         }
 
         let sp_file = paths.sysproxy_file();
-        if sp_file.exists() {
-            let sp_clone = sp_file.clone();
-            match tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_clone))
-                .await
-                .unwrap_or_else(|e| Err(e.to_string()))
-            {
-                Ok(()) => logbook.push_system("info", "Restored Windows system proxy settings"),
-                Err(e) => {
-                    logbook.push_system("error", format!("Failed to restore system proxy: {e}"))
-                }
+        let had_sp_file = sp_file.exists();
+        match tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_file))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+        {
+            Ok(()) if had_sp_file => {
+                logbook.push_system("info", "Restored Windows system proxy settings");
+            }
+            Ok(()) => {}
+            Err(e) => {
+                logbook.push_system("error", format!("Failed to restore system proxy: {e}"));
             }
         }
 
@@ -567,6 +585,12 @@ impl CoreSupervisor {
         };
 
         let uses_tun = settings.tunnel_mode.uses_tun();
+        let split_whitelist_active = uses_tun
+            && settings.app_split_mode == crate::state::AppSplitMode::OnlySelected
+            && settings
+                .split_tunnel_apps
+                .iter()
+                .any(|a| !a.trim().is_empty());
 
         if !had_live_tunnel {
             let ks_currently_on = paths.killswitch_file().exists();
@@ -756,10 +780,18 @@ impl CoreSupervisor {
         if had_live_tunnel {
             self.stop_running_inner(paths, logbook, !keep_kill_switch)
                 .await;
-        } else if !keep_kill_switch && paths.killswitch_file().exists() && is_elevated() {
-            let _fw = self.firewall_lock.lock().await;
-            let ks_clone = paths.killswitch_file();
-            let _ = tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_clone)).await;
+        } else if !keep_kill_switch && is_elevated() {
+            let ks_check = paths.killswitch_file();
+            let ks_active = tokio::task::spawn_blocking(move || firewall::is_active(&ks_check))
+                .await
+                .unwrap_or(false);
+            if ks_active {
+                let _fw = self.firewall_lock.lock().await;
+                let ks_clone = paths.killswitch_file();
+                let _ =
+                    tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_clone))
+                        .await;
+            }
         }
 
         let my_gen = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -845,8 +877,9 @@ impl CoreSupervisor {
 
         let _ = write_session_marker(&paths.session_file(), child.id(), uses_tun);
 
-        // Capture startup stderr tail so early exit reports the exact redacted sing-box error.
-        let startup_stderr: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        // Capture the LAST 8 stderr lines (ring buffer) so early exit reports the actual FATAL error!
+        let startup_stderr: Arc<Mutex<VecDeque<String>>> =
+            Arc::new(Mutex::new(VecDeque::with_capacity(8)));
 
         // Pipe stdout/stderr to logbook with UTF-8 safe secret redaction
         if let Some(stdout) = child.stdout.take() {
@@ -870,9 +903,10 @@ impl CoreSupervisor {
                     let clean = sup.redact(&line);
                     {
                         let mut g = err_buf.lock().unwrap_or_else(|e| e.into_inner());
-                        if g.len() < 8 {
-                            g.push(clean.clone());
+                        if g.len() >= 8 {
+                            g.pop_front();
                         }
+                        g.push_back(clean.clone());
                     }
                     let lvl = if clean.contains("ERROR") || clean.contains("FATAL") {
                         "error"
@@ -947,6 +981,7 @@ impl CoreSupervisor {
 
         if !api_ready {
             let _ = child.kill().await;
+            let _ = child.wait().await;
             return self
                 .fail_start(
                     3,
@@ -983,6 +1018,7 @@ impl CoreSupervisor {
                 Ok(p) => Some(p),
                 Err(e) => {
                     let _ = child.kill().await;
+                    let _ = child.wait().await;
                     return self
                         .fail_start(
                             4,
@@ -1037,8 +1073,22 @@ impl CoreSupervisor {
         let ks_engaged = match ks_res {
             Ok(v) => v,
             Err(e) => {
-                // Fail closed: never connect silently unprotected when user enabled Kill Switch!
+                // Fail closed: roll back any concurrent System Proxy / LAN rules applied in Step 4!
                 let _ = child.kill().await;
+                let _ = child.wait().await;
+                if matches!(sp_res, Ok(true)) || paths.sysproxy_file().exists() {
+                    let sp_undo = paths.sysproxy_file();
+                    let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_undo))
+                        .await;
+                }
+                if (matches!(lan_res, Ok(true)) || paths.lan_firewall_file().exists()) && is_elevated()
+                {
+                    let _fw = self.firewall_lock.lock().await;
+                    let lan_undo = paths.lan_firewall_file();
+                    let _ =
+                        tokio::task::spawn_blocking(move || firewall::remove_lan_rules(&lan_undo))
+                            .await;
+                }
                 return self
                     .fail_start(
                         4,
@@ -1075,6 +1125,10 @@ impl CoreSupervisor {
 
         let (stop_tx, stop_rx) = watch::channel(false);
         *self.running.lock().await = Some(RunningCore { child, stop_tx });
+        *self
+            .probe_endpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((probe_port, clash_secret.clone()));
 
         // Remember this validated config hash so future server switches skip `sing-box check`.
         {
@@ -1104,6 +1158,7 @@ impl CoreSupervisor {
             s.lan_config_signature = lan_sig;
             s.lan_firewall_open = lan_fw_open;
             s.active_proxy_port = active_proxy_port;
+            s.split_whitelist_active = split_whitelist_active;
             s.config_fingerprint = Some(cfg_fp);
         });
         let log_target = if auto_urltest {
@@ -1164,7 +1219,7 @@ impl CoreSupervisor {
                 }
                 if let Ok(tick) = poll_res {
                     on_traffic(tick.delta_direct, tick.delta_proxy);
-                    sup_mon.update_snapshot(|s| {
+                    if !sup_mon.update_snapshot_if_gen(my_gen, |s| {
                         s.up_speed_bps = tick.up_speed_bps;
                         s.down_speed_bps = tick.down_speed_bps;
                         s.direct_up_total = tick.direct_up_total;
@@ -1175,7 +1230,9 @@ impl CoreSupervisor {
                         if live_stats {
                             s.apps = tick.apps;
                         }
-                    });
+                    }) {
+                        break;
+                    }
                     if live_stats {
                         notify_mon();
                     }
@@ -1231,20 +1288,19 @@ impl CoreSupervisor {
                     if sup_probe.generation.load(Ordering::SeqCst) != my_gen {
                         break;
                     }
-                    match probe_res {
-                        Ok(ms) => {
-                            sup_probe.update_snapshot(|s| {
-                                s.latency_ms = Some(ms);
-                                s.consecutive_probe_failures = 0;
-                            });
-                        }
-                        Err(_) => {
-                            sup_probe.update_snapshot(|s| {
-                                s.latency_ms = None;
-                                s.consecutive_probe_failures =
-                                    s.consecutive_probe_failures.saturating_add(1);
-                            });
-                        }
+                    let updated = match probe_res {
+                        Ok(ms) => sup_probe.update_snapshot_if_gen(my_gen, |s| {
+                            s.latency_ms = Some(ms);
+                            s.consecutive_probe_failures = 0;
+                        }),
+                        Err(_) => sup_probe.update_snapshot_if_gen(my_gen, |s| {
+                            s.latency_ms = None;
+                            s.consecutive_probe_failures =
+                                s.consecutive_probe_failures.saturating_add(1);
+                        }),
+                    };
+                    if !updated {
+                        break;
                     }
                     if sup_probe.ui_visible.load(Ordering::Relaxed) {
                         notify_probe();
@@ -1302,7 +1358,10 @@ impl CoreSupervisor {
 
         self.stop_running_inner(paths, logbook, true).await;
 
-        let ks_remaining = paths.killswitch_file().exists();
+        let ks_check = paths.killswitch_file();
+        let ks_remaining = tokio::task::spawn_blocking(move || firewall::is_active(&ks_check))
+            .await
+            .unwrap_or(false);
         self.update_snapshot(|s| {
             *s = TunnelSnapshot {
                 state: ConnectionState::Disconnected,
@@ -1343,7 +1402,10 @@ impl CoreSupervisor {
 
         // Leave kill switch engaged on crash so traffic does not leak unexpectedly!
         self.stop_running_inner(paths, logbook, false).await;
-        let ks_still_on = paths.killswitch_file().exists();
+        let ks_check = paths.killswitch_file();
+        let ks_still_on = tokio::task::spawn_blocking(move || firewall::is_active(&ks_check))
+            .await
+            .unwrap_or(false);
         self.update_snapshot(|s| {
             s.state = ConnectionState::Error;
             s.error = Some("sing-box core exited unexpectedly".into());
@@ -1364,6 +1426,10 @@ impl CoreSupervisor {
     ) {
         // Bump generation and signal stop BEFORE killing child so background monitors cancel immediately.
         self.generation.fetch_add(1, Ordering::SeqCst);
+        *self
+            .probe_endpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let running = {
             let mut guard = self.running.lock().await;
             if let Some(rc) = guard.as_ref() {
@@ -1397,14 +1463,18 @@ impl CoreSupervisor {
             let lan_file = paths.lan_firewall_file();
             let ks_file = paths.killswitch_file();
             let do_lan = lan_file.exists();
-            let do_ks = disable_kill_switch && ks_file.exists();
+            let do_ks = disable_kill_switch;
             if !do_lan && !do_ks {
                 return;
             }
             let (lan_err, ks_err) = tokio::task::spawn_blocking(move || {
+                let ks_active = do_ks && firewall::is_active(&ks_file);
+                if !do_lan && !ks_active {
+                    return (None, None);
+                }
                 firewall::cleanup_disconnect_rules(
                     do_lan.then_some(lan_file.as_path()),
-                    do_ks.then_some(ks_file.as_path()),
+                    ks_active.then_some(ks_file.as_path()),
                 )
             })
             .await
@@ -1474,7 +1544,14 @@ impl CoreSupervisor {
         if uses_tun && step >= 2 {
             let _ = tokio::task::spawn_blocking(|| remove_tun_routes(TUN_ADAPTER_NAME)).await;
         }
-        let ks_still_on = paths.killswitch_file().exists();
+        *self
+            .probe_endpoint
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        let ks_check = paths.killswitch_file();
+        let ks_still_on = tokio::task::spawn_blocking(move || firewall::is_active(&ks_check))
+            .await
+            .unwrap_or(false);
         self.update_snapshot(|s| {
             s.state = ConnectionState::Error;
             s.failed_step = Some(step);

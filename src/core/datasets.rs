@@ -112,11 +112,24 @@ impl DatasetManager {
 
         let geoip_url = settings.geoip_url.trim();
         let geosite_url = settings.geosite_url.trim();
-        if !geoip_url.starts_with("https://") || !geosite_url.starts_with("https://") {
-            return Err("Dataset URLs must use HTTPS".into());
+        for u in [geoip_url, geosite_url] {
+            let parsed = url::Url::parse(u)
+                .map_err(|_| "Dataset URLs must be valid HTTPS URLs".to_string())?;
+            if parsed.scheme() != "https" {
+                return Err("Dataset URLs must use HTTPS".into());
+            }
+            if parsed
+                .host_str()
+                .is_none_or(crate::win::is_unsafe_redirect_host)
+            {
+                return Err("Refusing dataset download from local/private network address".into());
+            }
         }
 
         let staging = self.staging_dir();
+        if crate::win::is_reparse_point(&self.root) || crate::win::is_reparse_point(&staging) {
+            return Err("Refusing to write datasets through symlink/junction".into());
+        }
         let _ = std::fs::remove_dir_all(&staging);
         std::fs::create_dir_all(&staging)
             .map_err(|e| format!("Failed to create staging dir: {e}"))?;
@@ -202,7 +215,7 @@ fn compute_status(root: &Path) -> DatasetStatus {
 }
 
 /// Strictly verifies SRS headers, mandatory valid `meta.json`, and SHA-256 digests.
-fn verify_dir(dir: &Path) -> Result<DatasetMeta, String> {
+pub(crate) fn verify_dir(dir: &Path) -> Result<DatasetMeta, String> {
     let geoip = dir.join("geoip-ir.srs");
     let geosite = dir.join("geosite-ir.srs");
     validate_srs_file(&geoip)?;

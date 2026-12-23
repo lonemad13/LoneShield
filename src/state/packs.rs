@@ -222,30 +222,49 @@ pub struct RouteTestResult {
     pub reason: RouteMatchReason,
 }
 
-/// Extracts a clean lowercase hostname or IP (preserving bare IPv6 and `[ipv6]:port`).
+/// Extracts a clean lowercase hostname or canonical IP (stripping any scheme, `user:pass@`,
+/// optional `:port`, and unwrapping IPv4-mapped IPv6 like `::ffff:192.168.1.1`).
 fn extract_query_host(query: &str) -> String {
     let lower = query.trim().to_ascii_lowercase();
-    let no_scheme = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"))
-        .unwrap_or(&lower);
-    let authority = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
-
-    if let Some(rest) = authority.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            return rest[..end].trim().to_string();
-        }
-    }
-    // If bare IPv6 parses directly, keep it intact instead of splitting on `:`.
-    if authority.parse::<IpAddr>().is_ok() {
-        return authority.to_string();
-    }
-    // Strip optional `:port` on IPv4/domain (only when there's a single `:`).
-    let host_only = match authority.rsplit_once(':') {
-        Some((h, port)) if !h.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => h,
-        _ => authority,
+    let no_scheme = match lower.split_once("://") {
+        Some((_, rest)) => rest,
+        None => lower.as_str(),
     };
-    host_only.trim_matches('.').to_string()
+    let raw_authority = no_scheme.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = match raw_authority.rsplit_once('@') {
+        Some((_, h)) => h,
+        None => raw_authority,
+    };
+
+    let candidate = if let Some(rest) = authority.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            rest[..end].trim()
+        } else {
+            authority
+        }
+    } else if authority.parse::<IpAddr>().is_ok() {
+        authority
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, port)) if !h.contains(':') && port.chars().all(|c| c.is_ascii_digit()) => h,
+            _ => authority,
+        }
+    };
+
+    if let Ok(ip) = candidate.parse::<IpAddr>() {
+        return canonicalize_ip(ip).to_string();
+    }
+    candidate.trim_matches('.').to_string()
+}
+
+fn canonicalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        other => other,
+    }
 }
 
 /// Deterministic fast route simulator mirroring `singbox::compile_tunnel_config` precedence.
@@ -265,6 +284,7 @@ pub fn evaluate_route(
 ) -> RouteTestResult {
     let cleaned = extract_query_host(query);
     let proc_lower = process
+        .and_then(|p| p.trim().rsplit(['\\', '/']).next())
         .map(|p| p.trim().to_ascii_lowercase())
         .filter(|p| !p.is_empty());
 
@@ -281,7 +301,7 @@ pub fn evaluate_route(
     }
 
     // 2. Private / LAN IP literal
-    let parsed_ip = cleaned.parse::<IpAddr>().ok();
+    let parsed_ip = cleaned.parse::<IpAddr>().ok().map(canonicalize_ip);
     if let Some(ip) = parsed_ip {
         if is_private_ip(ip) {
             return RouteTestResult {
@@ -301,24 +321,36 @@ pub fn evaluate_route(
     let effective = expand_effective_rules(user_rules, enabled_packs);
     let split_whitelist_active =
         app_split_mode == AppSplitMode::OnlySelected && !split_tunnel_apps.is_empty();
+    let is_whitelisted_proc = proc_lower
+        .as_deref()
+        .is_some_and(|p| split_tunnel_apps.iter().any(|a| a.eq_ignore_ascii_case(p)));
+
+    // Block rules (custom + AdBlock pack) always apply first across all modes.
+    if let Some(hit) = match_rules(&effective, &cleaned, parsed_ip, proc_lower.as_deref(), true) {
+        return hit;
+    }
+
+    // In Whitelist Split Tunneling mode (`OnlySelected`), non-whitelisted processes go DIRECT
+    // immediately (so `ai`/`dev`/`gaming_stores` packs & unscoped Proxy rules never proxy unselected apps!).
+    if split_whitelist_active && !is_whitelisted_proc {
+        return RouteTestResult {
+            action: RuleAction::Direct,
+            reason: RouteMatchReason::SplitTunnelBypass,
+        };
+    }
 
     if routing_mode == RoutingMode::Global {
-        if let Some(hit) = match_rules(&effective, &cleaned, parsed_ip, proc_lower.as_deref(), true)
+        // Honor explicit user custom rules (Direct/Proxy/Block) in Global mode (matching AllApps Split Tunneling).
+        if let Some(hit) = match_rules(user_rules, &cleaned, parsed_ip, proc_lower.as_deref(), false)
         {
             return hit;
         }
         if split_whitelist_active {
-            if let Some(p) = &proc_lower {
-                if split_tunnel_apps.iter().any(|a| a.eq_ignore_ascii_case(p)) {
-                    return RouteTestResult {
-                        action: RuleAction::Proxy,
-                        reason: RouteMatchReason::SplitTunnelProxy(p.clone()),
-                    };
-                }
-            }
             return RouteTestResult {
-                action: RuleAction::Direct,
-                reason: RouteMatchReason::SplitTunnelBypass,
+                action: RuleAction::Proxy,
+                reason: RouteMatchReason::SplitTunnelProxy(
+                    proc_lower.unwrap_or_default(),
+                ),
             };
         }
         return RouteTestResult {
@@ -326,6 +358,18 @@ pub fn evaluate_route(
             reason: RouteMatchReason::GlobalDefault,
         };
     }
+
+    // In Smart + OnlySelected, ignore default `iran_apps` process rules for explicitly whitelisted apps!
+    let effective_smart: Vec<RoutingRule> = if split_whitelist_active && is_whitelisted_proc {
+        effective
+            .into_iter()
+            .filter(|r| {
+                !(r.id.starts_with("pack:iran_apps:") && r.kind == RuleKind::ProcessName)
+            })
+            .collect()
+    } else {
+        effective
+    };
 
     let check_iran = || -> Option<RouteTestResult> {
         if cleaned == "ir" || cleaned.ends_with(".ir") {
@@ -339,9 +383,13 @@ pub fn evaluate_route(
 
     match rule_priority {
         RulePriority::BeforeIran => {
-            if let Some(hit) =
-                match_rules(&effective, &cleaned, parsed_ip, proc_lower.as_deref(), false)
-            {
+            if let Some(hit) = match_rules(
+                &effective_smart,
+                &cleaned,
+                parsed_ip,
+                proc_lower.as_deref(),
+                false,
+            ) {
                 return hit;
             }
             if let Some(ir) = check_iran() {
@@ -349,35 +397,25 @@ pub fn evaluate_route(
             }
         }
         RulePriority::AfterIran => {
-            // Mirrors singbox.rs: Block rules take precedence even over `.ir` Direct!
-            if let Some(hit) =
-                match_rules(&effective, &cleaned, parsed_ip, proc_lower.as_deref(), true)
-            {
-                return hit;
-            }
             if let Some(ir) = check_iran() {
                 return ir;
             }
-            if let Some(hit) =
-                match_rules(&effective, &cleaned, parsed_ip, proc_lower.as_deref(), false)
-            {
+            if let Some(hit) = match_rules(
+                &effective_smart,
+                &cleaned,
+                parsed_ip,
+                proc_lower.as_deref(),
+                false,
+            ) {
                 return hit;
             }
         }
     }
 
     if split_whitelist_active {
-        if let Some(p) = &proc_lower {
-            if split_tunnel_apps.iter().any(|a| a.eq_ignore_ascii_case(p)) {
-                return RouteTestResult {
-                    action: RuleAction::Proxy,
-                    reason: RouteMatchReason::SplitTunnelProxy(p.clone()),
-                };
-            }
-        }
         return RouteTestResult {
-            action: RuleAction::Direct,
-            reason: RouteMatchReason::SplitTunnelBypass,
+            action: RuleAction::Proxy,
+            reason: RouteMatchReason::SplitTunnelProxy(proc_lower.unwrap_or_default()),
         };
     }
 
@@ -410,7 +448,13 @@ fn match_rules(
                     && (host.eq_ignore_ascii_case(&r.value)
                         || host.ends_with(&format!(".{}", r.value.to_ascii_lowercase())))
             }
-            RuleKind::Ip => ip.is_some_and(|addr| addr.to_string() == r.value),
+            RuleKind::Ip => ip.is_some_and(|addr| {
+                r.value
+                    .parse::<IpAddr>()
+                    .ok()
+                    .map(canonicalize_ip)
+                    .is_some_and(|rule_ip| rule_ip == addr)
+            }),
             RuleKind::Cidr => ip.is_some_and(|addr| ip_in_cidr(addr, &r.value)),
             RuleKind::ProcessName => process.is_some_and(|p| p.eq_ignore_ascii_case(&r.value)),
         };
@@ -683,5 +727,98 @@ mod tests {
         );
         assert_eq!(res_split_out.action, RuleAction::Direct);
         assert_eq!(res_split_out.reason, RouteMatchReason::SplitTunnelBypass);
+    }
+
+    #[test]
+    fn route_tester_matches_singbox_for_paths_ipv4_mapped_global_and_whitelist() {
+        // Full Windows path normalizes cleanly to basename for iran_apps pack
+        let res_path = evaluate_route(
+            "api.example.com",
+            Some(r"C:\Program Files\Eitaa\Eitaa.exe"),
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &["iran_apps".into()],
+            &[],
+            AppSplitMode::AllApps,
+            &[],
+        );
+        assert_eq!(res_path.action, RuleAction::Direct);
+
+        // IPv4-mapped IPv6 private address is recognized as PrivateIp (Direct), not blocked as IPv6
+        let res_v4mapped = evaluate_route(
+            "::ffff:192.168.1.1",
+            None,
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &[],
+            &[],
+            AppSplitMode::AllApps,
+            &[],
+        );
+        assert_eq!(res_v4mapped.action, RuleAction::Direct);
+        assert_eq!(res_v4mapped.reason, RouteMatchReason::PrivateIp);
+
+        // OnlySelected + ai pack: unselected app stays Direct; explicitly whitelisted eitaa.exe goes Proxy!
+        let wl = vec!["eitaa.exe".into()];
+        let res_unselected_ai = evaluate_route(
+            "api.openai.com",
+            Some("notepad.exe"),
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &["iran_apps".into(), "ai".into()],
+            &[],
+            AppSplitMode::OnlySelected,
+            &wl,
+        );
+        assert_eq!(res_unselected_ai.action, RuleAction::Direct);
+        assert_eq!(res_unselected_ai.reason, RouteMatchReason::SplitTunnelBypass);
+
+        let res_whitelisted_eitaa = evaluate_route(
+            "api.openai.com",
+            Some("eitaa.exe"),
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Smart,
+            RulePriority::AfterIran,
+            &[],
+            &["iran_apps".into(), "ai".into()],
+            &[],
+            AppSplitMode::OnlySelected,
+            &wl,
+        );
+        assert_eq!(res_whitelisted_eitaa.action, RuleAction::Proxy);
+
+        // Global mode still honors explicit user Direct rules
+        let custom = vec![RoutingRule {
+            id: "g1".into(),
+            kind: RuleKind::DomainSuffix,
+            value: "mybank.ir".into(),
+            action: RuleAction::Direct,
+            enabled: true,
+            program: None,
+        }];
+        let res_global_direct = evaluate_route(
+            "https://user:pw@portal.mybank.ir/login",
+            None,
+            TunnelMode::Vpn,
+            true,
+            RoutingMode::Global,
+            RulePriority::AfterIran,
+            &custom,
+            &[],
+            &[],
+            AppSplitMode::AllApps,
+            &[],
+        );
+        assert_eq!(res_global_direct.action, RuleAction::Direct);
     }
 }

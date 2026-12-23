@@ -12,13 +12,15 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Verify Cargo.toml version matches tag
+      - name: Verify Cargo.toml version matches tag and prevent overwriting live releases
         id: version
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           if (-not $v) { throw "Could not find version in Cargo.toml" }
@@ -26,16 +28,21 @@ jobs:
           if ($ref -like "refs/tags/v*") {
             $tag = $ref.Substring("refs/tags/v".Length)
             if ($tag -ne $v) { throw "Tag v$tag does not match Cargo.toml version $v" }
+          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
+            gh release view "v$v" --repo "${{ github.repository }}" 2>$null
+            if ($LASTEXITCODE -eq 0) {
+              throw "Refusing to overwrite existing published release v$v via workflow_dispatch. Bump Cargo.toml version first."
+            }
           }
           "version=$v" >> $env:GITHUB_OUTPUT
           $isPre = if ($v -match '-') { 'true' } else { 'false' }
           "prerelease=$isPre" >> $env:GITHUB_OUTPUT
 
       - name: Run unit and UI tests
-        run: cargo test --release
+        run: cargo test --release --locked
 
       - name: Build release executable
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Fetch sing-box core
         shell: pwsh
@@ -45,7 +52,7 @@ jobs:
         shell: pwsh
         run: |
           if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
-            choco install nsis -y --no-progress
+            choco install nsis --version=3.10 -y --no-progress
           }
           $ver = "${{ steps.version.outputs.version }}"
           $viVer = ($ver -split '-')[0]
@@ -55,7 +62,7 @@ jobs:
           "$hash  LoneShield_${ver}_x64-setup.exe" | Set-Content -Encoding ascii "$setup.sha256"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: v${{ steps.version.outputs.version }}
           name: LoneShield v${{ steps.version.outputs.version }}

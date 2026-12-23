@@ -255,6 +255,9 @@ split-mode-only-desc = Only toggled apps use the encrypted proxy (including DNS)
 split-empty-whitelist-warn = Select at least one app to activate Whitelist mode — otherwise routing stays normal.
 split-search-placeholder = Search running or installed apps…
 split-custom-placeholder = Add custom executable (e.g. obs64.exe)
+split-search-empty = No apps match your search.
+split-gaming-note = Gaming mode bypasses listed games directly before Split Tunneling rules.
+split-rule-already-exists = { $app } already has a custom rule; change it directly in the list.
 
 # LAN Sharing & Tools Hub
 tools-title = Network Tools
@@ -430,6 +433,7 @@ toast-fastest-selected = Selected fastest server ({ $ms } ms)
 toast-lan-creds-required = Username and at least 6-character password required
 toast-clipboard-empty = Clipboard is empty
 toast-dead-removed = Removed { $count } unreachable server(s)
+toast-update-cancelled = Update download cancelled.
 
 # Splash & Tray
 splash-checking = Checking for updates…

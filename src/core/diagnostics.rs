@@ -3,8 +3,8 @@
 //! for active server probes, and returns structured details for clean EN/FA localization.
 
 use crate::core::datasets::DatasetStatus;
-use crate::core::probe::measure_relay_delay;
-use crate::core::singbox::TUN_ADAPTER_NAME;
+use crate::core::probe::{measure_relay_delay, measure_socks5_http_rtt};
+use crate::core::singbox::{PROBE_AUTH_USER, TUN_ADAPTER_NAME};
 use crate::core::{ConnectionState, TunnelSnapshot};
 use crate::state::{
     now_ms, AppPaths, AppSettings, ServerNode, TunnelMode, AUTO_DNS, FALLBACK_DIRECT_DNS,
@@ -87,6 +87,7 @@ pub struct DiagnosticCheck {
 pub struct DiagnosticsReport {
     pub ran_at_ms: u64,
     pub public_ip: Option<String>,
+    pub public_ip_country: Option<String>,
     pub checks: Vec<DiagnosticCheck>,
 }
 
@@ -121,50 +122,73 @@ pub async fn run_quick_diagnostics(
     settings: AppSettings,
     active_server: Option<ServerNode>,
     snapshot: TunnelSnapshot,
+    probe_proxy: Option<(u16, String)>,
 ) -> DiagnosticsReport {
     let ua = format!("LoneShield/{}", env!("CARGO_PKG_VERSION"));
     let direct_client = reqwest::Client::builder()
         .no_proxy()
+        .redirect(crate::win::safe_redirect_policy(false))
         .timeout(Duration::from_secs(6))
         .user_agent(&ua)
         .build()
         .unwrap_or_default();
 
-    let proxy_mode_connected = snapshot.state == ConnectionState::Connected
-        && snapshot.tunnel_mode == TunnelMode::Proxy;
+    let connected = snapshot.state == ConnectionState::Connected;
+    let proxy_mode_connected = connected && snapshot.tunnel_mode == TunnelMode::Proxy;
+    let tun_whitelist_connected = connected && snapshot.split_whitelist_active;
 
-    let intl_client = if proxy_mode_connected {
-        let active_port = snapshot.active_proxy_port.unwrap_or(settings.proxy_port);
-        reqwest::Proxy::all(format!("http://127.0.0.1:{active_port}"))
-            .ok()
-            .and_then(|p| {
-                reqwest::Client::builder()
-                    .proxy(p)
-                    .timeout(Duration::from_secs(6))
-                    .user_agent(&ua)
-                    .build()
-                    .ok()
+    // Bug fix (TECH-02): In TUN + OnlySelected (Whitelist) mode, `loneshield.exe` is NOT in
+    // `split_tunnel_apps`. Route international & exit-IP diagnostic checks through our internal
+    // authenticated loopback `probe-in` mixed proxy so Diagnostics reflects the real VPN tunnel!
+    let intl_proxy_url = if tun_whitelist_connected {
+        probe_proxy
+            .as_ref()
+            .map(|(port, secret)| {
+                format!("http://{PROBE_AUTH_USER}:{secret}@127.0.0.1:{port}")
             })
-            .unwrap_or_else(|| direct_client.clone())
+    } else if proxy_mode_connected {
+        let active_port = snapshot.active_proxy_port.unwrap_or(settings.proxy_port);
+        Some(format!("http://127.0.0.1:{active_port}"))
     } else {
-        direct_client.clone()
+        None
     };
 
-    let (domestic, international, (dns_check, public_ip), active_srv, system_core) = tokio::join!(
-        check_http(&direct_client, "domestic", "https://www.aparat.com"),
-        check_http(
-            &intl_client,
-            "international",
-            "https://www.gstatic.com/generate_204"
-        ),
-        check_dns_and_exit_ip(&intl_client, proxy_mode_connected),
-        check_active_server(&paths, &settings, active_server, &snapshot),
-        check_system_core(&paths, &datasets, &settings),
-    );
+    let intl_client = intl_proxy_url
+        .and_then(|url| reqwest::Proxy::all(url).ok())
+        .and_then(|p| {
+            reqwest::Client::builder()
+                .proxy(p)
+                .redirect(crate::win::safe_redirect_policy(false))
+                .timeout(Duration::from_secs(6))
+                .user_agent(&ua)
+                .build()
+                .ok()
+        })
+        .unwrap_or_else(|| direct_client.clone());
+
+    let (domestic, international, (dns_check, public_ip, public_ip_country), active_srv, system_core) =
+        tokio::join!(
+            check_http(&direct_client, "domestic", "https://www.aparat.com"),
+            check_http(
+                &intl_client,
+                "international",
+                "https://www.gstatic.com/generate_204"
+            ),
+            check_dns_and_exit_ip(&intl_client, proxy_mode_connected),
+            check_active_server(
+                &paths,
+                &settings,
+                active_server,
+                &snapshot,
+                probe_proxy.as_ref()
+            ),
+            check_system_core(&paths, &datasets, &settings),
+        );
 
     DiagnosticsReport {
         ran_at_ms: now_ms(),
         public_ip,
+        public_ip_country,
         checks: vec![domestic, international, dns_check, active_srv, system_core],
     }
 }
@@ -203,7 +227,7 @@ async fn check_http(client: &reqwest::Client, id: &'static str, url: &str) -> Di
 async fn check_dns_and_exit_ip(
     intl_client: &reqwest::Client,
     proxy_mode_connected: bool,
-) -> (DiagnosticCheck, Option<String>) {
+) -> (DiagnosticCheck, Option<String>, Option<String>) {
     let started = Instant::now();
     let mut poisoned_ips: Vec<String> = Vec::new();
     let mut resolved_ips: Vec<String> = Vec::new();
@@ -236,24 +260,53 @@ async fn check_dns_and_exit_ip(
     }
     let ms = started.elapsed().as_millis() as u64;
 
-    let public_ip = match intl_client
-        .get("https://api.ipify.org")
-        .timeout(Duration::from_secs(5))
+    // Fetch BOTH exit IP and ISO country code so Diagnostics never leaves Home's flag stale (UI-19).
+    let (mut public_ip, mut public_ip_country) = (None, None);
+    if let Ok(resp) = intl_client
+        .get("https://api.country.is/")
+        .timeout(Duration::from_secs(4))
         .send()
         .await
     {
-        Ok(r) if r.status().is_success() => r
-            .text()
+        if resp.status().is_success() {
+            if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Some(ip) = val
+                    .get("ip")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| s.parse::<IpAddr>().is_ok())
+                {
+                    public_ip = Some(ip.to_string());
+                    public_ip_country = val
+                        .get("country")
+                        .and_then(|v| v.as_str())
+                        .map(|c| c.trim().to_ascii_uppercase())
+                        .filter(|c| c.len() == 2 && c.bytes().all(|b| b.is_ascii_alphabetic()));
+                }
+            }
+        }
+    }
+    if public_ip.is_none() {
+        public_ip = match intl_client
+            .get("https://api.ipify.org")
+            .timeout(Duration::from_secs(5))
+            .send()
             .await
-            .ok()
-            .map(|t| t.trim().to_string())
-            .filter(|t| t.parse::<IpAddr>().is_ok()),
-        _ => None,
-    };
+        {
+            Ok(r) if r.status().is_success() => r
+                .text()
+                .await
+                .ok()
+                .map(|t| t.trim().to_string())
+                .filter(|t| t.parse::<IpAddr>().is_ok()),
+            _ => None,
+        };
+    }
 
     let check = if !poisoned_ips.is_empty() {
-        // In Proxy mode, OS lookup_host still queries the ISP resolver while proxied apps
-        // resolve DNS remotely through sing-box. If exit IP succeeded via proxy, warn instead of fail.
+        // Only in Proxy mode does OS `lookup_host` legitimately hit the local ISP resolver while
+        // proxied browsers resolve remotely through sing-box. In TUN mode (including OnlySelected),
+        // poisoned OS DNS is a real leak/failure and must be flagged!
         if proxy_mode_connected && public_ip.is_some() {
             DiagnosticCheck {
                 id: "dns_integrity",
@@ -292,14 +345,25 @@ async fn check_dns_and_exit_ip(
             }
         }
     } else if failed_hosts > 0 {
-        DiagnosticCheck {
-            id: "dns_integrity",
-            status: CheckStatus::Warn,
-            latency_ms: Some(ms),
-            detail: DiagnosticDetail::DnsPartial {
-                ip: resolved_ips.first().cloned().unwrap_or_default(),
-                exit_ip: public_ip.clone(),
-            },
+        if proxy_mode_connected && public_ip.is_some() {
+            DiagnosticCheck {
+                id: "dns_integrity",
+                status: CheckStatus::Pass,
+                latency_ms: Some(ms),
+                detail: DiagnosticDetail::DnsProxyRemote {
+                    exit_ip: public_ip.clone(),
+                },
+            }
+        } else {
+            DiagnosticCheck {
+                id: "dns_integrity",
+                status: CheckStatus::Warn,
+                latency_ms: Some(ms),
+                detail: DiagnosticDetail::DnsPartial {
+                    ip: resolved_ips.first().cloned().unwrap_or_default(),
+                    exit_ip: public_ip.clone(),
+                },
+            }
         }
     } else {
         DiagnosticCheck {
@@ -313,7 +377,7 @@ async fn check_dns_and_exit_ip(
         }
     };
 
-    (check, public_ip)
+    (check, public_ip, public_ip_country)
 }
 
 async fn check_active_server(
@@ -321,8 +385,45 @@ async fn check_active_server(
     settings: &AppSettings,
     active_server: Option<ServerNode>,
     snapshot: &TunnelSnapshot,
+    probe_proxy: Option<&(u16, String)>,
 ) -> DiagnosticCheck {
     if snapshot.state == ConnectionState::Connected {
+        // Perform a LIVE end-to-end relay check through the running tunnel's `probe-in` inbound
+        // instead of trusting a potentially stale cached `snapshot.latency_ms`.
+        if let Some((port, secret)) = probe_proxy {
+            return match measure_socks5_http_rtt(
+                *port,
+                Some((PROBE_AUTH_USER, secret.as_str())),
+                &settings.ping_test_url,
+            )
+            .await
+            {
+                Ok(ms) => DiagnosticCheck {
+                    id: "active_server",
+                    status: CheckStatus::Pass,
+                    latency_ms: Some(ms),
+                    detail: DiagnosticDetail::ActiveTunnel {
+                        server_name: snapshot.server_name.clone(),
+                        auto_select: snapshot.auto_select_active,
+                        urltest_count: snapshot.urltest_count,
+                        ms,
+                    },
+                },
+                Err(e) => DiagnosticCheck {
+                    id: "active_server",
+                    status: CheckStatus::Fail,
+                    latency_ms: None,
+                    detail: DiagnosticDetail::ServerProbeErr {
+                        name: if snapshot.server_name.is_empty() {
+                            "Auto".into()
+                        } else {
+                            snapshot.server_name.clone()
+                        },
+                        err: compact_err(&e),
+                    },
+                },
+            };
+        }
         if let Some(ms) = snapshot.latency_ms {
             return DiagnosticCheck {
                 id: "active_server",
@@ -336,8 +437,6 @@ async fn check_active_server(
                 },
             };
         }
-        // If auto-select (urltest) is running and the first periodic probe hasn't landed yet,
-        // avoid running a disconnected single-server probe against TUN.
         if snapshot.auto_select_active {
             return DiagnosticCheck {
                 id: "active_server",
@@ -431,7 +530,10 @@ async fn check_system_core(
 ) -> DiagnosticCheck {
     let has_core = paths.find_singbox(&settings.singbox_path).is_some();
     let admin = is_elevated();
-    let ks = firewall::is_active(&paths.killswitch_file());
+    let ks_file = paths.killswitch_file();
+    let ks = tokio::task::spawn_blocking(move || firewall::is_active(&ks_file))
+        .await
+        .unwrap_or(false);
 
     let status = if !has_core {
         CheckStatus::Fail

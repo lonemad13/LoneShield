@@ -1,5 +1,8 @@
-//! Persistent storage backed by Windows DPAPI (user-scope encryption) with serialized
-//! atomic writes (`sync_all` + unique temp files) and safe quarantine of corrupted files.
+//! Persistent storage backed by Windows DPAPI (user-scope encryption) inside an
+//! administrator-protected `%ProgramData%\LoneShield\users\<SID>` directory when elevated
+//! (eliminating Medium-to-High Local EoP via DPAPI tampering or NTFS junctions), with automatic
+//! one-time migration from legacy `%APPDATA%\LoneShield`, zeroized plaintext buffers, atomic
+//! replacement (`MoveFileExW`), and safe quarantine of corrupted files.
 
 pub mod backup;
 pub mod packs;
@@ -7,6 +10,10 @@ pub mod schema;
 
 pub use schema::*;
 
+use crate::win::{
+    atomic_replace_file, current_user_sid_string, ensure_admin_only_dir, is_elevated,
+    is_path_admin_protected, is_reparse_point, program_data_dir,
+};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -14,6 +21,7 @@ use windows::Win32::Foundation::{LocalFree, HLOCAL};
 use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
+use zeroize::{Zeroize, Zeroizing};
 
 pub const APP_FOLDER_NAME: &str = "LoneShield";
 
@@ -29,6 +37,12 @@ impl AppPaths {
     pub fn resolve_at(data_dir: PathBuf) -> Result<Self, String> {
         let runtime_dir = data_dir.join("runtime");
         let datasets_dir = data_dir.join("datasets");
+        if is_reparse_point(&data_dir)
+            || is_reparse_point(&runtime_dir)
+            || is_reparse_point(&datasets_dir)
+        {
+            return Err("Refusing to use symlink/junction data directory".into());
+        }
         std::fs::create_dir_all(&runtime_dir)
             .map_err(|e| format!("Failed to create {}: {e}", runtime_dir.display()))?;
         std::fs::create_dir_all(&datasets_dir)
@@ -45,15 +59,55 @@ impl AppPaths {
     }
 
     pub fn resolve() -> Result<Self, String> {
-        let data_dir = match std::env::var("LONESHIELD_DATA_DIR") {
-            Ok(custom) if !custom.trim().is_empty() => PathBuf::from(custom.trim()),
-            _ => {
-                let appdata = std::env::var("APPDATA")
-                    .map_err(|_| "APPDATA environment variable is missing")?;
-                PathBuf::from(appdata).join(APP_FOLDER_NAME)
+        // Security (SEC-01/SEC-14): Only honor LONESHIELD_DATA_DIR in debug builds!
+        #[cfg(debug_assertions)]
+        if let Ok(custom) = std::env::var("LONESHIELD_DATA_DIR") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return Self::resolve_at(PathBuf::from(trimmed));
             }
-        };
-        Self::resolve_at(data_dir)
+        }
+
+        if is_elevated() {
+            // Security (SEC-01/SEC-05): Keep state.ls, live singbox-config.json, markers, and
+            // datasets inside an admin-ACL'd `<ProgramData>\LoneShield\users\<SID>` directory so
+            // Medium-integrity processes cannot decrypt/re-encrypt DPAPI state or plant junctions.
+            let root = program_data_dir().join(APP_FOLDER_NAME);
+            ensure_admin_only_dir(&root)?;
+            let users_root = root.join("users");
+            ensure_admin_only_dir(&users_root)?;
+            let sid = current_user_sid_string().unwrap_or_else(|| "default".to_string());
+            let safe_sid: String = sid
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+                .collect();
+            let user_dir = users_root.join(if safe_sid.is_empty() {
+                "default"
+            } else {
+                &safe_sid
+            });
+            ensure_admin_only_dir(&user_dir)?;
+            let runtime_dir = user_dir.join("runtime");
+            let datasets_dir = user_dir.join("datasets");
+            ensure_admin_only_dir(&runtime_dir)?;
+            ensure_admin_only_dir(&datasets_dir)?;
+
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let paths = Self {
+                data_dir: user_dir,
+                runtime_dir,
+                datasets_dir,
+                exe_dir,
+            };
+            migrate_legacy_appdata_once(&paths);
+            return Ok(paths);
+        }
+
+        let appdata =
+            std::env::var("APPDATA").map_err(|_| "APPDATA environment variable is missing")?;
+        Self::resolve_at(PathBuf::from(appdata).join(APP_FOLDER_NAME))
     }
 
     pub fn state_file(&self) -> PathBuf {
@@ -80,25 +134,109 @@ impl AppPaths {
         self.runtime_dir.join("lan_firewall.json")
     }
 
+    /// Locates `sing-box.exe` safely.
+    /// Security (SEC-01):
+    /// - Never loads binaries from user-writable `%APPDATA%\LoneShield\bin\`.
+    /// - When elevated, refuses custom `singbox_path` outside admin-protected directories (or
+    ///   through reparse points), and refuses any binary whose filename is not `sing-box.exe`.
     pub fn find_singbox(&self, custom_path: &str) -> Option<PathBuf> {
+        let elevated = is_elevated();
+        let exe_is_protected = self
+            .exe_dir
+            .as_deref()
+            .is_some_and(is_path_admin_protected);
+
         let custom = custom_path.trim();
         if !custom.is_empty() {
             let p = PathBuf::from(custom);
-            if p.is_file() {
-                return Some(p);
+            let name_ok = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("sing-box.exe"));
+            if !name_ok || !p.is_file() || is_reparse_point(&p) {
+                return None;
             }
-            return None;
+            if elevated && !is_path_admin_protected(&p) {
+                return None;
+            }
+            return Some(p);
         }
+
         let candidates = [
             self.exe_dir.as_ref().map(|d| d.join("bin").join("sing-box.exe")),
             self.exe_dir.as_ref().map(|d| d.join("sing-box.exe")),
-            Some(self.data_dir.join("bin").join("sing-box.exe")),
         ];
-        candidates
-            .into_iter()
-            .flatten()
-            .find(|candidate| candidate.is_file())
+        candidates.into_iter().flatten().find(|candidate| {
+            if !candidate.is_file() || is_reparse_point(candidate) {
+                return false;
+            }
+            if elevated && exe_is_protected && !is_path_admin_protected(candidate) {
+                return false;
+            }
+            true
+        })
     }
+}
+
+/// Safe one-time migration from legacy `%APPDATA%\LoneShield\state.ls` (and verified datasets)
+/// into the admin-protected `<ProgramData>\LoneShield\users\<SID>` folder.
+/// Persists a `.migrated-v1` marker unconditionally so a later missing/quarantined `state.ls`
+/// can NEVER re-import untrusted `%APPDATA%` data, rejects reparse points at every level,
+/// clears `singbox_path`, and verifies legacy dataset SHA-256 integrity before copying.
+fn migrate_legacy_appdata_once(new_paths: &AppPaths) {
+    let marker = new_paths.data_dir.join(".migrated-v1");
+    if marker.exists() {
+        return;
+    }
+    if new_paths.state_file().exists() {
+        let _ = std::fs::write(&marker, b"1");
+        return;
+    }
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        let _ = std::fs::write(&marker, b"1");
+        return;
+    };
+    let legacy_dir = PathBuf::from(appdata).join(APP_FOLDER_NAME);
+    if !legacy_dir.exists() || is_reparse_point(&legacy_dir) {
+        let _ = std::fs::write(&marker, b"1");
+        return;
+    }
+    let legacy_state = legacy_dir.join("state.ls");
+    if legacy_state.is_file() && !is_reparse_point(&legacy_state) {
+        if let Some(mut state) = std::fs::read(&legacy_state)
+            .ok()
+            .and_then(|blob| dpapi_unprotect(&blob).ok())
+            .and_then(|plain| serde_json::from_slice::<PersistedState>(&plain).ok())
+        {
+            // Clear potentially untrusted binary path before importing into admin-protected storage!
+            state.settings.singbox_path.clear();
+            state.settings.migrate_legacy_defaults();
+            state.sanitize();
+            let store = DpapiStore::new(new_paths.state_file());
+            let _ = store.save(&state);
+        }
+    }
+
+    // Copy legacy active datasets ONLY if no intermediate directory is a reparse point AND
+    // full SRS magic + SHA-256 verification succeeds!
+    let legacy_ds_root = legacy_dir.join("datasets");
+    let legacy_active_ds = legacy_ds_root.join("active");
+    let new_active_ds = new_paths.datasets_dir.join("active");
+    if !is_reparse_point(&legacy_ds_root)
+        && legacy_active_ds.is_dir()
+        && !is_reparse_point(&legacy_active_ds)
+        && !new_active_ds.exists()
+        && crate::core::datasets::verify_dir(&legacy_active_ds).is_ok()
+        && ensure_admin_only_dir(&new_active_ds).is_ok()
+    {
+        for fname in ["geoip-ir.srs", "geosite-ir.srs", "meta.json"] {
+            let src = legacy_active_ds.join(fname);
+            if src.is_file() && !is_reparse_point(&src) {
+                let _ = std::fs::copy(&src, new_active_ds.join(fname));
+            }
+        }
+    }
+    let _ = std::fs::write(&marker, b"1");
 }
 
 pub struct DpapiStore {
@@ -117,6 +255,13 @@ impl DpapiStore {
     pub fn load(&self) -> (PersistedState, Option<String>, bool) {
         if !self.path.exists() {
             return (PersistedState::default(), None, false);
+        }
+        if is_reparse_point(&self.path) {
+            return (
+                PersistedState::default(),
+                Some("Refusing to read state through a symbolic link or junction.".into()),
+                false,
+            );
         }
         // Distinguish transient file read / permission errors from actual corrupt data
         // so we never quarantine a healthy state file held momentarily by AV/sync tools.
@@ -141,6 +286,7 @@ impl DpapiStore {
         match res {
             Ok(mut state) => {
                 let migrated = state.settings.migrate_legacy_defaults();
+                state.sanitize();
                 if state.version > STATE_SCHEMA_VERSION {
                     let warn = format!(
                         "Saved state was created by a newer LoneShield schema (v{} > v{}). Some newer fields may be ignored.",
@@ -171,9 +317,14 @@ impl DpapiStore {
 
     pub fn save(&self, state: &PersistedState) -> Result<(), String> {
         let _guard = self.save_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let json = serde_json::to_vec(state).map_err(|e| format!("Serialize error: {e}"))?;
+        let json = Zeroizing::new(
+            serde_json::to_vec(state).map_err(|e| format!("Serialize error: {e}"))?,
+        );
         let encrypted = dpapi_protect(&json)?;
         if let Some(parent) = self.path.parent() {
+            if is_reparse_point(parent) {
+                return Err("Refusing to write state into a symlink/junction directory".into());
+            }
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Create directory error: {e}"))?;
         }
@@ -191,7 +342,7 @@ impl DpapiStore {
             let _ = std::fs::remove_file(&tmp);
             return Err(e);
         }
-        if let Err(e) = std::fs::rename(&tmp, &self.path) {
+        if let Err(e) = atomic_replace_file(&tmp, &self.path) {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("Commit state error: {e}"));
         }
@@ -236,7 +387,7 @@ pub fn dpapi_protect(plain: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
+pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Zeroizing<Vec<u8>>, String> {
     if cipher.is_empty() {
         return Err("DPAPI cipher payload is empty".into());
     }
@@ -259,7 +410,10 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Result<Vec<u8>, String> {
         if output.pbData.is_null() || output.cbData == 0 {
             return Err("DPAPI decrypt returned empty output".into());
         }
-        let bytes = std::slice::from_raw_parts(output.pbData, output.cbData as usize).to_vec();
+        let slice = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
+        let bytes = Zeroizing::new(slice.to_vec());
+        // Security (SEC-12): Zeroize Windows heap buffer before freeing plaintext secrets!
+        slice.zeroize();
         let _ = LocalFree(HLOCAL(output.pbData as *mut core::ffi::c_void));
         Ok(bytes)
     }

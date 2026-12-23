@@ -346,7 +346,8 @@ fn detect_country_from_text(text: &str) -> Option<String> {
             | "LU" | "EE" | "LV" | "LT" | "GR" | "PT" | "HK" | "KR" | "TW" | "AU" | "BR" | "IN"
             | "AM" | "AZ" | "GE" | "KZ" | "MD" | "ZA" | "IR" | "SK" | "RS" | "HR" | "SI" | "CY"
             | "IS" | "QA" | "OM" | "SA" | "BH" | "KW" | "BY" | "UZ" | "CN" | "MY" | "TH" | "VN"
-            | "ID" | "PH" | "NZ" | "MX" | "AR" | "CL" | "EG" => Some(token),
+            | "ID" | "PH" | "NZ" | "MX" | "AR" | "CL" | "EG" | "BA" | "AL" | "MK" | "IQ" | "IL"
+            | "JO" | "PK" | "BD" | "MO" | "CO" | "MA" | "NG" | "KE" => Some(token),
             _ => None,
         };
         if let Some(code) = mapped {
@@ -359,9 +360,9 @@ fn detect_country_from_text(text: &str) -> Option<String> {
 
 /// Returns a crisp localized short country name for map route labels (`ایران ← آلمان` / `IR → DE`).
 pub fn country_display_name(code: &str, persian: bool) -> &'static str {
-    let cc = code.trim();
+    let cc = code.trim().to_ascii_uppercase();
     if !persian {
-        return match cc {
+        return match cc.as_str() {
             "IR" => "Iran",
             "DE" => "Germany",
             "NL" => "Netherlands",
@@ -387,23 +388,68 @@ pub fn country_display_name(code: &str, persian: bool) -> &'static str {
             "BE" => "Belgium",
             "IE" => "Ireland",
             "CZ" => "Czechia",
+            "SK" => "Slovakia",
             "RO" => "Romania",
             "BG" => "Bulgaria",
             "HU" => "Hungary",
+            "LU" => "Luxembourg",
+            "EE" => "Estonia",
+            "LV" => "Latvia",
+            "LT" => "Lithuania",
+            "GR" => "Greece",
+            "PT" => "Portugal",
+            "RS" => "Serbia",
+            "HR" => "Croatia",
+            "SI" => "Slovenia",
+            "BA" => "Bosnia",
+            "AL" => "Albania",
+            "MK" => "N. Macedonia",
+            "CY" => "Cyprus",
+            "IS" => "Iceland",
+            "MD" => "Moldova",
+            "BY" => "Belarus",
+            "QA" => "Qatar",
+            "OM" => "Oman",
+            "SA" => "Saudi Arabia",
+            "BH" => "Bahrain",
+            "KW" => "Kuwait",
+            "IQ" => "Iraq",
+            "IL" => "Israel",
+            "JO" => "Jordan",
             "AU" => "Australia",
+            "NZ" => "New Zealand",
             "KR" => "Korea",
             "HK" => "Hong Kong",
+            "MO" => "Macau",
             "TW" => "Taiwan",
+            "CN" => "China",
             "IN" => "India",
+            "PK" => "Pakistan",
+            "BD" => "Bangladesh",
+            "MY" => "Malaysia",
+            "TH" => "Thailand",
+            "VN" => "Vietnam",
+            "ID" => "Indonesia",
+            "PH" => "Philippines",
             "BR" => "Brazil",
+            "MX" => "Mexico",
+            "CO" => "Colombia",
+            "CL" => "Chile",
+            "AR" => "Argentina",
+            "EG" => "Egypt",
+            "MA" => "Morocco",
+            "NG" => "Nigeria",
+            "KE" => "Kenya",
+            "ZA" => "South Africa",
             "AM" => "Armenia",
             "AZ" => "Azerbaijan",
             "GE" => "Georgia",
             "KZ" => "Kazakhstan",
+            "UZ" => "Uzbekistan",
             _ => "Exit",
         };
     }
-    match cc {
+    match cc.as_str() {
         "IR" => "ایران",
         "DE" => "آلمان",
         "NL" => "هلند",
@@ -442,6 +488,9 @@ pub fn country_display_name(code: &str, persian: bool) -> &'static str {
         "RS" => "صربستان",
         "HR" => "کرواسی",
         "SI" => "اسلوونی",
+        "BA" => "بوسنی",
+        "AL" => "آلبانی",
+        "MK" => "مقدونیه",
         "CY" => "قبرس",
         "IS" => "ایسلند",
         "QA" => "قطر",
@@ -449,18 +498,33 @@ pub fn country_display_name(code: &str, persian: bool) -> &'static str {
         "SA" => "عربستان",
         "BH" => "بحرین",
         "KW" => "کویت",
+        "IQ" => "عراق",
+        "IL" => "اسرائیل",
+        "JO" => "اردن",
         "AU" => "استرالیا",
         "NZ" => "نیوزیلند",
         "KR" => "کره جنوبی",
         "HK" => "هنگ‌کنگ",
+        "MO" => "ماکائو",
         "TW" => "تایوان",
         "CN" => "چین",
         "IN" => "هند",
+        "PK" => "پاکستان",
+        "BD" => "بنگلادش",
         "MY" => "مالزی",
         "TH" => "تایلند",
+        "VN" => "ویتنام",
+        "ID" => "اندونزی",
+        "PH" => "فیلیپین",
         "BR" => "برزیل",
         "MX" => "مکزیک",
+        "CO" => "کلمبیا",
+        "CL" => "شیلی",
         "AR" => "آرژانتین",
+        "EG" => "مصر",
+        "MA" => "مراکش",
+        "NG" => "نیجریه",
+        "KE" => "کنیا",
         "ZA" => "آفریقای جنوبی",
         "AM" => "ارمنستان",
         "AZ" => "آذربایجان",
@@ -619,5 +683,21 @@ mod tests {
         }
         assert!(get_flag_bitmap("UK").is_some(), "UK alias must resolve to GB");
         assert!(get_flag_bitmap("ZZ").is_none());
+    }
+
+    #[test]
+    fn all_embedded_flags_have_en_and_fa_display_names() {
+        for &cc in ALL_EMBEDDED_FLAG_CODES {
+            assert_ne!(
+                country_display_name(cc, false),
+                "Exit",
+                "missing English display name for {cc}"
+            );
+            assert_ne!(
+                country_display_name(cc, true),
+                "مقصد",
+                "missing Persian display name for {cc}"
+            );
+        }
     }
 }

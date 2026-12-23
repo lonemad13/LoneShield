@@ -5,7 +5,7 @@
 use crate::service::AppSnapshot;
 use crate::state::packs::{evaluate_route, RouteMatchReason, BUILTIN_PACKS};
 use crate::state::{
-    new_id, AppSplitMode, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority,
+    new_id, AppSplitMode, RoutingMode, RoutingRule, RuleAction, RuleKind, RulePriority, TunnelMode,
 };
 use crate::ui::components::{
     action_color, action_label, card_fill, card_header, hairline, inset, page_banner, pill,
@@ -199,10 +199,10 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
             .gap(14)
             .items_stretch()
             .children(|ui| {
-                // Column A (372px): Built-in Rule Packs (all 5 fit cleanly!) + Live Route Tester
+                // Column A (348px): Built-in Rule Packs (all 5 fit cleanly!) + Live Route Tester
                 let draw_packs_and_tester = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                     ui.column()
-                        .w(372)
+                        .w(348)
                         .h_fill()
                         .gap(10)
                         .items_stretch()
@@ -480,19 +480,23 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                         ];
 
                         // Sleek 2-row inline add strip so inputs never cramp at 1040px–1160px
+                        let mut do_add = false;
                         ui.column().w_fill().gap(8).items_stretch().children(|ui| {
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
                                 let mut draw_kind = |ui: &mut Ui<'_>| {
                                     ui.select(&mut app.new_rule_kind, &kind_opts).w(134);
                                 };
                                 let mut draw_val = |ui: &mut Ui<'_>| {
-                                    if ui
+                                    let resp = ui
                                         .text_input(&mut app.new_rule_value)
                                         .placeholder(t!("rules-add-placeholder"))
                                         .w_fill()
-                                        .changed()
-                                    {
+                                        .response();
+                                    if resp.changed() {
                                         app.rule_error = None;
+                                    }
+                                    if resp.submitted() {
+                                        do_add = true;
                                     }
                                 };
                                 if rtl {
@@ -504,20 +508,24 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                 }
                             });
                             ui.row().w_fill().items_center().gap(6).children(|ui| {
-                                let mut do_add = false;
-                                let mut draw_scope = |ui: &mut Ui<'_>| {
+                                let draw_scope = |ui: &mut Ui<'_>, app: &mut LoneShieldApp, submit: &mut bool| {
                                     if app.new_rule_kind != RuleKind::ProcessName {
-                                        ui.text_input(&mut app.new_rule_scope)
+                                        if ui
+                                            .text_input(&mut app.new_rule_scope)
                                             .placeholder(t!("rules-scope-placeholder"))
-                                            .w_fill();
+                                            .w_fill()
+                                            .submitted()
+                                        {
+                                            *submit = true;
+                                        }
                                     } else {
                                         ui.column().w_fill().children(|_| {});
                                     }
                                 };
-                                let mut draw_action = |ui: &mut Ui<'_>| {
+                                let draw_action = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
                                     ui.select(&mut app.new_rule_action, &action_opts).w(96);
                                 };
-                                let mut draw_btn = |ui: &mut Ui<'_>| {
+                                let draw_btn = |ui: &mut Ui<'_>, submit: &mut bool| {
                                     if ui
                                         .button(t!("action-add"))
                                         .icon(IconName::Plus)
@@ -525,48 +533,48 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                         .small()
                                         .clicked()
                                     {
-                                        do_add = true;
+                                        *submit = true;
                                     }
                                 };
                                 if rtl {
-                                    draw_btn(ui);
-                                    draw_action(ui);
-                                    draw_scope(ui);
+                                    draw_btn(ui, &mut do_add);
+                                    draw_action(ui, app);
+                                    draw_scope(ui, app, &mut do_add);
                                 } else {
-                                    draw_scope(ui);
-                                    draw_action(ui);
-                                    draw_btn(ui);
-                                }
-                                if do_add {
-                                    let candidate = RoutingRule {
-                                        id: new_id(),
-                                        kind: app.new_rule_kind,
-                                        value: app.new_rule_value.clone(),
-                                        action: app.new_rule_action,
-                                        enabled: true,
-                                        program: if app.new_rule_scope.trim().is_empty() {
-                                            None
-                                        } else {
-                                            Some(app.new_rule_scope.clone())
-                                        },
-                                    };
-                                    match candidate.normalize() {
-                                        Ok(clean) => {
-                                            let mut next = rules.clone();
-                                            next.insert(0, clean);
-                                            if let Err(e) = app.ctrl.save_rules(next) {
-                                                app.rule_error = Some(e);
-                                            } else {
-                                                app.new_rule_value.clear();
-                                                app.new_rule_scope.clear();
-                                                app.rule_error = None;
-                                            }
-                                        }
-                                        Err(e) => app.rule_error = Some(e),
-                                    }
+                                    draw_scope(ui, app, &mut do_add);
+                                    draw_action(ui, app);
+                                    draw_btn(ui, &mut do_add);
                                 }
                             });
                         });
+                        if do_add {
+                            let candidate = RoutingRule {
+                                id: new_id(),
+                                kind: app.new_rule_kind,
+                                value: app.new_rule_value.clone(),
+                                action: app.new_rule_action,
+                                enabled: true,
+                                program: if app.new_rule_scope.trim().is_empty() {
+                                    None
+                                } else {
+                                    Some(app.new_rule_scope.clone())
+                                },
+                            };
+                            match candidate.normalize() {
+                                Ok(clean) => {
+                                    let mut next = rules.clone();
+                                    next.insert(0, clean);
+                                    if let Err(e) = app.ctrl.save_rules(next) {
+                                        app.rule_error = Some(e);
+                                    } else {
+                                        app.new_rule_value.clear();
+                                        app.new_rule_scope.clear();
+                                        app.rule_error = None;
+                                    }
+                                }
+                                Err(e) => app.rule_error = Some(e),
+                            }
+                        }
 
                         if let Some(err) = &app.rule_error {
                             let t = ui.text(err).text_sm().text_color(pal.danger);
@@ -593,100 +601,115 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                                         .text_align(cpui::Align::Center);
                                 });
                         } else {
-                            ui.scroll().fill().children(|ui| {
-                                let c_on = t!("rules-col-on").to_string();
-                                let c_type = t!("rules-col-type").to_string();
-                                let c_match = t!("rules-col-match").to_string();
-                                let c_app = t!("rules-col-app").to_string();
-                                let c_action = t!("rules-col-action").to_string();
-                                let c_ops = t!("servers-col-actions").to_string();
-                                let cols = if rtl {
-                                    [
-                                        TableColumn::new(&c_ops).w(38),
-                                        TableColumn::new(&c_action).w(74),
-                                        TableColumn::new(&c_app).w(74),
-                                        TableColumn::new(&c_match).w_fill(),
-                                        TableColumn::new(&c_type).w(78),
-                                        TableColumn::new(&c_on).w(36),
-                                    ]
-                                } else {
-                                    [
-                                        TableColumn::new(&c_on).w(36),
-                                        TableColumn::new(&c_type).w(78),
-                                        TableColumn::new(&c_match).w_fill(),
-                                        TableColumn::new(&c_app).w(74),
-                                        TableColumn::new(&c_action).w(74),
-                                        TableColumn::new(&c_ops).w(38),
-                                    ]
+                            let c_on = t!("rules-col-on").to_string();
+                            let c_type = t!("rules-col-type").to_string();
+                            let c_match = t!("rules-col-match").to_string();
+                            let c_app = t!("rules-col-app").to_string();
+                            let c_action = t!("rules-col-action").to_string();
+                            let c_ops = t!("servers-col-actions").to_string();
+                            let cols = if rtl {
+                                [
+                                    TableColumn::new(&c_ops).w(34),
+                                    TableColumn::new(&c_action).w(68),
+                                    TableColumn::new(&c_app).w(66),
+                                    TableColumn::new(&c_match).w_fill(),
+                                    TableColumn::new(&c_type).w(68),
+                                    TableColumn::new(&c_on).w(32),
+                                ]
+                            } else {
+                                [
+                                    TableColumn::new(&c_on).w(32),
+                                    TableColumn::new(&c_type).w(68),
+                                    TableColumn::new(&c_match).w_fill(),
+                                    TableColumn::new(&c_app).w(66),
+                                    TableColumn::new(&c_action).w(68),
+                                    TableColumn::new(&c_ops).w(34),
+                                ]
+                            };
+                            ui.table(&cols, rules.len()).h_fill().show(|row, idx| {
+                                let r = &rules[idx];
+                                let kind_lbl = match r.kind {
+                                    RuleKind::Domain => t!("rules-kind-domain").to_string(),
+                                    RuleKind::DomainSuffix => {
+                                        t!("rules-kind-suffix").to_string()
+                                    }
+                                    RuleKind::Ip => t!("rules-kind-ip").to_string(),
+                                    RuleKind::Cidr => t!("rules-kind-cidr").to_string(),
+                                    RuleKind::ProcessName => {
+                                        t!("rules-kind-process").to_string()
+                                    }
                                 };
-                                ui.table(&cols, rules.len()).show(|row, idx| {
-                                    let r = &rules[idx];
-                                    let kind_lbl = match r.kind {
-                                        RuleKind::Domain => t!("rules-kind-domain").to_string(),
-                                        RuleKind::DomainSuffix => {
-                                            t!("rules-kind-suffix").to_string()
+                                let act_col = action_color(r.action);
+                                let mut draw_on = |ui: &mut Ui<'_>| {
+                                    let mut en = r.enabled;
+                                    if ui.checkbox(&mut en, "").changed() {
+                                        toggle_idx = Some(idx);
+                                    }
+                                };
+                                let mut draw_act = |ui: &mut Ui<'_>| {
+                                    ui.row().items_center().gap(3).children(|ui| {
+                                        if !rtl {
+                                            status_dot(ui, act_col);
                                         }
-                                        RuleKind::Ip => t!("rules-kind-ip").to_string(),
-                                        RuleKind::Cidr => t!("rules-kind-cidr").to_string(),
-                                        RuleKind::ProcessName => {
-                                            t!("rules-kind-process").to_string()
-                                        }
-                                    };
-                                    let act_col = action_color(r.action);
-                                    let mut draw_on = |ui: &mut Ui<'_>| {
-                                        let mut en = r.enabled;
-                                        if ui.checkbox(&mut en, "").changed() {
-                                            toggle_idx = Some(idx);
-                                        }
-                                    };
-                                    let mut draw_act = |ui: &mut Ui<'_>| {
-                                        ui.row().items_center().gap(4).children(|ui| {
-                                            if !rtl {
-                                                status_dot(ui, act_col);
-                                            }
-                                            if ui
-                                                .button(action_label(r.action))
-                                                .small()
-                                                .ghost()
-                                                .tooltip(t!("rules-action-cycle-tip"))
-                                                .clicked()
-                                            {
-                                                cycle_idx = Some(idx);
-                                            }
-                                            if rtl {
-                                                status_dot(ui, act_col);
-                                            }
-                                        });
-                                    };
-                                    let mut draw_del = |ui: &mut Ui<'_>| {
                                         if ui
-                                            .button(t!("action-delete"))
-                                            .icon(IconName::Trash)
-                                            .icon_only()
-                                            .ghost()
+                                            .button(action_label(r.action))
                                             .small()
-                                            .tooltip(t!("action-delete"))
+                                            .ghost()
+                                            .tooltip(t!("rules-action-cycle-tip"))
                                             .clicked()
                                         {
-                                            remove_idx = Some(idx);
+                                            cycle_idx = Some(idx);
                                         }
-                                    };
-                                    if rtl {
-                                        row.cell(|ui| draw_del(ui));
-                                        row.cell(|ui| draw_act(ui));
-                                        row.text(r.program.as_deref().unwrap_or("—"));
-                                        row.text(&r.value);
-                                        row.text(kind_lbl);
-                                        row.cell(|ui| draw_on(ui));
-                                    } else {
-                                        row.cell(|ui| draw_on(ui));
-                                        row.text(kind_lbl);
-                                        row.text(&r.value);
-                                        row.text(r.program.as_deref().unwrap_or("—"));
-                                        row.cell(|ui| draw_act(ui));
-                                        row.cell(|ui| draw_del(ui));
+                                        if rtl {
+                                            status_dot(ui, act_col);
+                                        }
+                                    });
+                                };
+                                let mut draw_del = |ui: &mut Ui<'_>| {
+                                    if ui
+                                        .button(t!("action-delete"))
+                                        .icon(IconName::Trash)
+                                        .icon_only()
+                                        .ghost()
+                                        .small()
+                                        .tooltip(t!("action-delete"))
+                                        .clicked()
+                                    {
+                                        remove_idx = Some(idx);
                                     }
-                                });
+                                };
+                                let draw_val = |ui: &mut Ui<'_>| {
+                                    ui.text(&r.value)
+                                        .text_sm()
+                                        .mono()
+                                        .truncate()
+                                        .tooltip(&r.value);
+                                };
+                                let draw_app = |ui: &mut Ui<'_>| {
+                                    let p = r.program.as_deref().unwrap_or("—");
+                                    let t = ui.text(p).text_sm().muted().truncate();
+                                    if r.program.is_some() {
+                                        t.tooltip(p);
+                                    }
+                                };
+                                let draw_kind = |ui: &mut Ui<'_>| {
+                                    ui.text(&kind_lbl).text_sm().muted().truncate();
+                                };
+                                if rtl {
+                                    row.cell(|ui| draw_del(ui));
+                                    row.cell(|ui| draw_act(ui));
+                                    row.cell(|ui| draw_app(ui));
+                                    row.cell(|ui| draw_val(ui));
+                                    row.cell(|ui| draw_kind(ui));
+                                    row.cell(|ui| draw_on(ui));
+                                } else {
+                                    row.cell(|ui| draw_on(ui));
+                                    row.cell(|ui| draw_kind(ui));
+                                    row.cell(|ui| draw_val(ui));
+                                    row.cell(|ui| draw_app(ui));
+                                    row.cell(|ui| draw_act(ui));
+                                    row.cell(|ui| draw_del(ui));
+                                }
                             });
                         }
                     });
@@ -748,18 +771,30 @@ pub fn render_rules(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnapshot
                     .multiline(8)
                     .h(180)
                     .w_fill();
+                let import_empty = app.import_rules_text.trim().is_empty();
                 rtl_dialog_actions(ui, |ui| {
-                    if ui.button(t!("action-cancel")).outline().clicked() {
-                        app.import_rules_text.clear();
-                        ui.close_dialog("import-rules");
-                    }
-                    if ui
-                        .button(t!("action-import"))
-                        .primary()
-                        .disabled(app.import_rules_text.trim().is_empty())
-                        .clicked()
-                    {
-                        do_import = true;
+                    let mut draw_cancel = |ui: &mut Ui<'_>| {
+                        if ui.button(t!("action-cancel")).outline().clicked() {
+                            app.import_rules_text.clear();
+                            ui.close_dialog("import-rules");
+                        }
+                    };
+                    let mut draw_confirm = |ui: &mut Ui<'_>| {
+                        if ui
+                            .button(t!("action-import"))
+                            .primary()
+                            .disabled(import_empty)
+                            .clicked()
+                        {
+                            do_import = true;
+                        }
+                    };
+                    if rtl {
+                        draw_confirm(ui);
+                        draw_cancel(ui);
+                    } else {
+                        draw_cancel(ui);
+                        draw_confirm(ui);
                     }
                 });
             });
@@ -836,13 +871,16 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
     let s = &snap.persisted.settings;
     let cur_mode = s.app_split_mode;
     let selected_apps = s.split_tunnel_apps.clone();
-    let proc_rules: std::collections::HashMap<String, RuleAction> = snap
-        .persisted
-        .rules
-        .iter()
-        .filter(|r| r.enabled && r.kind == RuleKind::ProcessName)
-        .map(|r| (r.value.to_ascii_lowercase(), r.action))
-        .collect();
+    // First-match-wins: matches sing-box rule precedence when duplicate ProcessName rules exist.
+    let mut proc_rules: std::collections::HashMap<String, RuleAction> =
+        std::collections::HashMap::new();
+    for r in &snap.persisted.rules {
+        if r.enabled && r.kind == RuleKind::ProcessName {
+            proc_rules
+                .entry(r.value.to_ascii_lowercase())
+                .or_insert(r.action);
+        }
+    }
 
     let mut next_mode: Option<AppSplitMode> = None;
     let mut toggle_whitelist: Option<(String, bool)> = None;
@@ -850,6 +888,7 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
     let mut do_add_custom = false;
     let mut do_refresh = false;
     let mut do_close = false;
+    let mut do_reconnect = false;
 
     // Merge discovered catalog + any custom user-selected/ruled apps so nothing is ever hidden.
     let mut catalog = app.split_apps_catalog.clone();
@@ -924,6 +963,15 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                 if cur_mode == AppSplitMode::OnlySelected && selected_apps.is_empty() {
                     ui.alert(t!("split-empty-whitelist-warn")).warning();
                 }
+                if s.tunnel_mode == TunnelMode::Gaming && !s.games.is_empty() {
+                    ui.alert(t!("split-gaming-note"));
+                }
+                if snap.config_diverged {
+                    let busy = app.is_tunnel_busy();
+                    reconnect_banner(ui, t!("reconnect-apply-banner"), busy, || {
+                        do_reconnect = true;
+                    });
+                }
 
                 // 2. Search + Refresh + Manual .exe Quick Add
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
@@ -955,7 +1003,7 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                 });
 
                 ui.row().w_fill().gap(6).items_center().children(|ui| {
-                    let mut draw_add = |ui: &mut Ui<'_>, app: &LoneShieldApp| {
+                    let draw_add = |ui: &mut Ui<'_>, app: &LoneShieldApp, submit: &mut bool| {
                         if ui
                             .button(t!("action-add"))
                             .icon(IconName::Plus)
@@ -964,21 +1012,27 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                             .disabled(app.split_custom_exe.trim().is_empty())
                             .clicked()
                         {
-                            do_add_custom = true;
+                            *submit = true;
                         }
                     };
-                    let draw_in = |ui: &mut Ui<'_>, app: &mut LoneShieldApp| {
-                        ui.text_input(&mut app.split_custom_exe)
+                    let draw_in = |ui: &mut Ui<'_>, app: &mut LoneShieldApp, submit: &mut bool| {
+                        if ui
+                            .text_input(&mut app.split_custom_exe)
                             .placeholder(t!("split-custom-placeholder"))
                             .mono()
-                            .w_fill();
+                            .w_fill()
+                            .submitted()
+                            && !app.split_custom_exe.trim().is_empty()
+                        {
+                            *submit = true;
+                        }
                     };
                     if rtl {
-                        draw_add(ui, app);
-                        draw_in(ui, app);
+                        draw_add(ui, app, &mut do_add_custom);
+                        draw_in(ui, app, &mut do_add_custom);
                     } else {
-                        draw_in(ui, app);
-                        draw_add(ui, app);
+                        draw_in(ui, app, &mut do_add_custom);
+                        draw_add(ui, app, &mut do_add_custom);
                     }
                 });
 
@@ -987,6 +1041,18 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                 // 3. Scrollable Visual App Catalog
                 ui.scroll().w_fill().h(260).children(|ui| {
                     ui.column().w_fill().gap(5).items_stretch().children(|ui| {
+                        if catalog.is_empty() {
+                            ui.column()
+                                .w_fill()
+                                .py(36)
+                                .gap(6)
+                                .items_center()
+                                .children(|ui| {
+                                    ui.icon(IconName::Search).text_color(pal.text_faint);
+                                    ui.text(t!("split-search-empty")).text_sm().muted();
+                                });
+                            return;
+                        }
                         for item in &catalog {
                             let (ico, ico_col) = app_process_badge(&item.exe);
                             let exe_lower = item.exe.to_ascii_lowercase();
@@ -1083,6 +1149,13 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
                                                                 Some((item.exe.clone(), act));
                                                         }
                                                     };
+                                                if cur_rule == Some(RuleAction::Block) {
+                                                    pill(
+                                                        ui,
+                                                        t!("rules-action-block").to_string(),
+                                                        pal.route_block,
+                                                    );
+                                                }
                                                 if rtl {
                                                     btn_state(
                                                         ui,
@@ -1158,16 +1231,33 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
     }
     if do_add_custom {
         let raw = app.split_custom_exe.clone();
-        let res = match cur_mode {
-            AppSplitMode::OnlySelected => app.ctrl.set_split_tunnel_app(&raw, true),
-            AppSplitMode::AllApps => app.ctrl.set_app_rule(&raw, Some(RuleAction::Direct)),
-        };
-        match res {
-            Ok(()) => app.split_custom_exe.clear(),
+        match crate::state::normalize_program_name(&raw) {
+            Ok(exe) => {
+                if cur_mode == AppSplitMode::AllApps && proc_rules.contains_key(&exe) {
+                    app.split_custom_exe.clear();
+                    ui.toast(t!("split-rule-already-exists", app = exe.as_str()));
+                } else {
+                    let res = match cur_mode {
+                        AppSplitMode::OnlySelected => app.ctrl.set_split_tunnel_app(&exe, true),
+                        AppSplitMode::AllApps => {
+                            app.ctrl.set_app_rule(&exe, Some(RuleAction::Direct))
+                        }
+                    };
+                    match res {
+                        Ok(()) => app.split_custom_exe.clear(),
+                        Err(e) => {
+                            ui.toast(e);
+                        }
+                    }
+                }
+            }
             Err(e) => {
                 ui.toast(e);
             }
         }
+    }
+    if do_reconnect {
+        app.trigger_connect();
     }
     if do_close {
         ui.close_dialog("split-tunnel");

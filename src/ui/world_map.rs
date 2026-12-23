@@ -214,6 +214,8 @@ pub fn world_tunnel_map(
     let route_pill_text: String = match &dest_code {
         Some(cc) => {
             if rtl {
+                // Canvas `p.text` shapes with LTR base paragraph direction: placing Destination
+                // before `←` and Origin (`ایران`) after visually renders `آلمان ← ایران` (Iran → Germany)!
                 format!(
                     "{} ← {}",
                     country_display_name(cc, true),
@@ -363,16 +365,13 @@ pub fn world_tunnel_map(
             );
         }
 
-        // 5. Crisp compact route pill anchored cleanly in the bottom ocean corner (never covers continents)
+        // 5. Crisp compact route pill anchored cleanly in the empty bottom-left South Pacific ocean
+        // corner in both LTR & RTL (never covers Australia / New Zealand on the bottom-right).
         let font = Font::ui(9.5);
         let tw = p.measure(font, &route_pill_text);
         let pill_w = tw + 12.0;
         let pill_h = 16.0;
-        let px = if rtl {
-            (w - pill_w - 4.0).max(4.0)
-        } else {
-            4.0
-        };
+        let px = 4.0;
         let py = (h - pill_h - 2.0).max(2.0);
         p.rounded(
             Rect::new(px, py, pill_w, pill_h),

@@ -10,24 +10,46 @@ use serde_json::Value;
 
 pub struct V2RayParseOutput {
     pub nodes: Vec<ServerNode>,
+    pub info_notices: Vec<String>,
     pub errors: Vec<String>,
 }
 
 pub fn parse_v2ray_json(text: &str, subscription_id: Option<String>) -> Option<V2RayParseOutput> {
     let doc: Value = serde_json::from_str(text).ok()?;
-    let list: Vec<&Value> = if let Some(arr) = doc.get("outbounds").and_then(|x| x.as_array()) {
-        arr.iter().collect()
+    let is_subscription = subscription_id.is_some();
+
+    // Collect `(outbound_json, fallback_remarks)` across single config, raw outbound array,
+    // AND multi-config Xray JSON arrays (`[{"remarks": "...", "outbounds": [...]}]`).
+    let mut items: Vec<(&Value, Option<String>)> = Vec::new();
+    if let Some(arr) = doc.get("outbounds").and_then(|x| x.as_array()) {
+        let remarks = val_str(&doc, "remarks");
+        for ob in arr {
+            items.push((ob, remarks.clone()));
+        }
     } else if let Some(arr) = doc.as_array() {
-        arr.iter().collect()
+        for elem in arr {
+            if let Some(obs) = elem.get("outbounds").and_then(|x| x.as_array()) {
+                let remarks = val_str(elem, "remarks");
+                for ob in obs {
+                    items.push((ob, remarks.clone()));
+                }
+            } else if elem.get("protocol").is_some() {
+                items.push((elem, val_str(elem, "remarks")));
+            }
+        }
+        if items.is_empty() {
+            return None;
+        }
     } else if doc.get("protocol").is_some() {
-        vec![&doc]
+        items.push((&doc, val_str(&doc, "remarks")));
     } else {
         return None;
-    };
+    }
 
     let mut nodes = Vec::new();
+    let mut info_notices = Vec::new();
     let mut errors = Vec::new();
-    for (idx, item) in list.into_iter().enumerate() {
+    for (idx, (item, fallback_remarks)) in items.into_iter().enumerate() {
         let proto = item
             .get("protocol")
             .and_then(|x| x.as_str())
@@ -39,12 +61,63 @@ pub fn parse_v2ray_json(text: &str, subscription_id: Option<String>) -> Option<V
         ) {
             continue;
         }
-        match parse_outbound(item, &proto, subscription_id.clone()) {
-            Ok(parsed) => nodes.extend(parsed),
-            Err(e) => errors.push(format!("JSON outbound #{}: {e}", idx + 1)),
+        match parse_outbound(item, &proto, fallback_remarks.as_deref(), subscription_id.clone()) {
+            Ok(parsed) => {
+                for node in parsed {
+                    if crate::parser::uri::is_placeholder_host(&node.server, is_subscription) {
+                        crate::parser::push_unique_notice(&mut info_notices, &node.name);
+                    } else {
+                        nodes.push(node);
+                    }
+                }
+            }
+            Err(e) => {
+                if let Some(notice) =
+                    extract_v2ray_placeholder_notice(item, fallback_remarks.as_deref(), is_subscription)
+                {
+                    crate::parser::push_unique_notice(&mut info_notices, &notice);
+                } else {
+                    errors.push(format!("JSON outbound #{}: {e}", idx + 1));
+                }
+            }
         }
     }
-    Some(V2RayParseOutput { nodes, errors })
+    Some(V2RayParseOutput {
+        nodes,
+        info_notices,
+        errors,
+    })
+}
+
+fn extract_v2ray_placeholder_notice(
+    v: &Value,
+    fallback_remarks: Option<&str>,
+    is_subscription: bool,
+) -> Option<String> {
+    let label = fallback_remarks
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| ptr_str(v, "/tag"))?;
+    let entry = v
+        .pointer("/settings/vnext/0")
+        .or_else(|| v.pointer("/settings/servers/0"))?;
+    let addr = val_str(entry, "address").unwrap_or_default();
+    let port = val_port(entry, "port");
+    let dummy_id = matches!(
+        entry.pointer("/users/0/id").and_then(|x| x.as_str()).map(str::trim),
+        Some("") | Some("0") | Some("00000000-0000-0000-0000-000000000000")
+    );
+    if crate::parser::uri::is_placeholder_host(&addr, is_subscription)
+        || matches!(port, None | Some(0))
+        || (is_subscription
+            && dummy_id
+            && (matches!(port, Some(1 | 100)) || addr == "1.1.1.1" || addr == "8.8.8.8"))
+    {
+        Some(label)
+    } else {
+        None
+    }
 }
 
 fn ptr_str(v: &Value, pointer: &str) -> Option<String> {
@@ -190,9 +263,14 @@ fn parse_stream_settings(
 fn parse_outbound(
     v: &Value,
     proto: &str,
+    fallback_remarks: Option<&str>,
     subscription_id: Option<String>,
 ) -> Result<Vec<ServerNode>, String> {
-    let tag = ptr_str(v, "/tag");
+    let tag = fallback_remarks
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| ptr_str(v, "/tag"));
     let default_tls = proto == "trojan";
     let (transport, tls) = parse_stream_settings(v.get("streamSettings"), default_tls)?;
 
@@ -382,4 +460,37 @@ fn parse_outbound(
     }
 
     Ok(nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_multi_config_xray_json_array_and_extracts_placeholder_notices() {
+        let json = r#"[
+            {
+                "remarks": "v3.7.0 | آپدیت کنید",
+                "outbounds": [{
+                    "protocol": "trojan",
+                    "tag": "info",
+                    "settings": { "servers": [{ "address": "0", "port": 100, "password": "x" }] }
+                }]
+            },
+            {
+                "remarks": "DE Edge",
+                "outbounds": [{
+                    "protocol": "trojan",
+                    "tag": "proxy",
+                    "settings": { "servers": [{ "address": "de.example.com", "port": 443, "password": "secret" }] },
+                    "streamSettings": { "network": "tcp", "security": "tls", "tlsSettings": { "serverName": "de.example.com" } }
+                }]
+            }
+        ]"#;
+        let out = parse_v2ray_json(json, Some("sub-json".into())).unwrap();
+        assert!(out.errors.is_empty(), "errors: {:?}", out.errors);
+        assert_eq!(out.nodes.len(), 1);
+        assert_eq!(out.nodes[0].name, "DE Edge");
+        assert_eq!(out.info_notices, vec!["v3.7.0 | آپدیت کنید"]);
+    }
 }

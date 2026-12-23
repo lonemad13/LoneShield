@@ -1,10 +1,11 @@
-//! Windows elevated startup scheduled task and visible application enumeration (for Gaming mode).
+//! Windows elevated startup scheduled task (with admin-ACL enforcement and env-var parameter
+//! passing) and visible application enumeration (for Gaming mode & Split Tunneling).
 
-use crate::win::{plain_path, ps_quote, run_ps};
+use crate::win::{is_path_admin_protected, plain_path, run_ps_with_env};
 use std::collections::BTreeMap;
 use std::path::Path;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HWND, LPARAM};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
@@ -26,28 +27,36 @@ pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
     }
     if enabled {
         let abs = std::fs::canonicalize(exe_path).unwrap_or_else(|_| exe_path.to_path_buf());
+        // Security (SEC-10): Refuse registering a `-RunLevel Highest` scheduled task for a binary
+        // residing in a user-writable directory (such as Downloads/Desktop), preventing silent EoP.
+        if !is_path_admin_protected(&abs) {
+            return Err(
+                "For security, elevated Windows autostart requires LoneShield to be installed in an administrator-protected folder (e.g. C:\\Program Files\\LoneShield)."
+                    .into(),
+            );
+        }
         let exe = plain_path(&abs);
-        // Quote the executable path explicitly in Task Scheduler to eliminate CWE-428 unquoted-path hazards.
+        // Quote the executable path explicitly in Task Scheduler (CWE-428) and pass via env var
+        // so NO path characters (quotes, Unicode quotes, `$`, backticks) ever touch PowerShell syntax.
         let quoted_exe = format!("\"{exe}\"");
         let script = format!(
             "$ErrorActionPreference = 'Stop'; \
              $id = [System.Security.Principal.WindowsIdentity]::GetCurrent(); \
              $user = $id.Name; \
-             $action = New-ScheduledTaskAction -Execute {exe} -Argument '--minimized'; \
+             $action = New-ScheduledTaskAction -Execute $env:LONESHIELD_AUTOSTART_EXE -Argument '--minimized'; \
              $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user; \
              $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest; \
              $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero); \
              Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null",
-            exe = ps_quote(&quoted_exe),
         );
-        run_ps(&script)?;
+        run_ps_with_env(&script, &[("LONESHIELD_AUTOSTART_EXE", &quoted_exe)])?;
     } else {
         let script = format!(
             "$ErrorActionPreference = 'Stop'; \
              $t = Get-ScheduledTask -TaskName '{TASK_NAME}' -ErrorAction SilentlyContinue; \
              if ($t) {{ Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false }}"
         );
-        run_ps(&script)?;
+        run_ps_with_env(&script, &[])?;
     }
     Ok(())
 }
@@ -69,7 +78,9 @@ pub fn running_programs() -> Vec<RunningApp> {
         if copied <= 0 {
             return BOOL(1);
         }
-        let title = String::from_utf16_lossy(&title_buf[..copied as usize]).trim().to_string();
+        let title = String::from_utf16_lossy(&title_buf[..copied as usize])
+            .trim()
+            .to_string();
         if title.is_empty() {
             return BOOL(1);
         }
@@ -124,43 +135,56 @@ pub fn running_programs() -> Vec<RunningApp> {
         .collect()
 }
 
-/// Curated popular desktop executables merged after live visible apps in the Split Tunneling
-/// picker so users can toggle browsers, messengers, dev tools, and launchers even when closed.
-const COMMON_DESKTOP_APPS: &[(&str, &str)] = &[
-    ("chrome.exe", "Google Chrome"),
-    ("msedge.exe", "Microsoft Edge"),
-    ("firefox.exe", "Mozilla Firefox"),
-    ("brave.exe", "Brave Browser"),
-    ("opera.exe", "Opera"),
-    ("vivaldi.exe", "Vivaldi"),
-    ("telegram.exe", "Telegram Desktop"),
-    ("discord.exe", "Discord"),
-    ("whatsapp.exe", "WhatsApp"),
-    ("slack.exe", "Slack"),
-    ("spotify.exe", "Spotify"),
-    ("code.exe", "Visual Studio Code"),
-    ("cursor.exe", "Cursor"),
-    ("windsurf.exe", "Windsurf"),
-    ("steam.exe", "Steam"),
-    ("epicgameslauncher.exe", "Epic Games Launcher"),
-    ("battle.net.exe", "Battle.net"),
-    ("idman.exe", "Internet Download Manager"),
-    ("qbittorrent.exe", "qBittorrent"),
-    ("eitaa.exe", "Eitaa (ایتا)"),
-    ("bale.exe", "Bale (بله)"),
-    ("rubika.exe", "Rubika (روبیکا)"),
-    ("shad.exe", "Shad (شاد)"),
+/// Curated popular desktop executables (with bilingual EN + FA labels so Persian search works
+/// for Chrome, Telegram, Eitaa, Bale, Rubika, etc., whether closed or currently running).
+const COMMON_DESKTOP_APPS: &[(&str, &str, &str)] = &[
+    ("chrome.exe", "Google Chrome", "کروم"),
+    ("msedge.exe", "Microsoft Edge", "اج"),
+    ("firefox.exe", "Mozilla Firefox", "فایرفاکس"),
+    ("brave.exe", "Brave Browser", "بریو"),
+    ("opera.exe", "Opera", "اپرا"),
+    ("vivaldi.exe", "Vivaldi", "ویوالدی"),
+    ("telegram.exe", "Telegram Desktop", "تلگرام"),
+    ("discord.exe", "Discord", "دیسکورد"),
+    ("whatsapp.exe", "WhatsApp", "واتساپ"),
+    ("slack.exe", "Slack", "اسلک"),
+    ("spotify.exe", "Spotify", "اسپاتیفای"),
+    ("code.exe", "Visual Studio Code", "وی‌اس کد"),
+    ("cursor.exe", "Cursor", "کرسر"),
+    ("windsurf.exe", "Windsurf", "ویندسرف"),
+    ("steam.exe", "Steam", "استیم"),
+    ("epicgameslauncher.exe", "Epic Games Launcher", "اپیک گیمز"),
+    ("battle.net.exe", "Battle.net", "بتل‌نت"),
+    ("idman.exe", "Internet Download Manager", "آی‌دی‌ام"),
+    ("qbittorrent.exe", "qBittorrent", "تورنت"),
+    ("eitaa.exe", "Eitaa", "ایتا"),
+    ("bale.exe", "Bale", "بله"),
+    ("rubika.exe", "Rubika", "روبیکا"),
+    ("shad.exe", "Shad", "شاد"),
+    ("soroushplus.exe", "Soroush+", "سروش"),
+    ("igap.exe", "iGap", "آی‌گپ"),
 ];
 
-/// Returns live running Windows apps merged with curated popular desktop apps (deduplicated by `.exe`).
+/// Returns live running Windows apps merged with curated popular desktop apps (deduplicated by `.exe`),
+/// preserving bilingual Persian search aliases even when those apps are currently open.
 pub fn discover_split_tunnel_apps() -> Vec<RunningApp> {
     let mut map: BTreeMap<String, String> = BTreeMap::new();
     for app in running_programs() {
         map.entry(app.exe).or_insert(app.title);
     }
-    for &(exe, label) in COMMON_DESKTOP_APPS {
-        map.entry(exe.to_string())
-            .or_insert_with(|| label.to_string());
+    for &(exe, en_label, fa_alias) in COMMON_DESKTOP_APPS {
+        let curated = format!("{en_label} ({fa_alias})");
+        match map.get_mut(exe) {
+            Some(existing) => {
+                // Keep live window title, but append Persian alias if missing so Persian search hits!
+                if !existing.contains(fa_alias) {
+                    existing.push_str(&format!(" ({fa_alias})"));
+                }
+            }
+            None => {
+                map.insert(exe.to_string(), curated);
+            }
+        }
     }
     map.into_iter()
         .map(|(exe, title)| RunningApp { exe, title })

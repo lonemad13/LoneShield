@@ -131,8 +131,9 @@ fn parse_transport_from_query(q: &HashMap<String, String>) -> Result<TransportCo
             Ok(TransportConfig::Tcp)
         }
         "ws" | "websocket" => {
-            let (path, max_early_data, early_data_header_name) =
+            let (path, max_early_data, default_eh) =
                 split_ws_early_data(non_empty(q.get("path")));
+            let early_data_header_name = non_empty(q.get("eh")).or(default_eh);
             Ok(TransportConfig::Ws {
                 path,
                 host: non_empty(q.get("host")),
@@ -383,7 +384,8 @@ fn parse_vmess(raw: &str) -> Result<ServerNode, String> {
             TransportConfig::Tcp
         }
         "ws" | "websocket" => {
-            let (clean_path, max_early_data, early_data_header_name) = split_ws_early_data(path);
+            let (clean_path, max_early_data, default_eh) = split_ws_early_data(path);
+            let early_data_header_name = str_field("eh").or(default_eh);
             TransportConfig::Ws {
                 path: clean_path,
                 host: host.clone(),
@@ -557,11 +559,27 @@ fn parse_shadowsocks(raw: &str) -> Result<ServerNode, String> {
 }
 
 fn parse_hysteria2(raw: &str) -> Result<ServerNode, String> {
-    // Normalize hy2:// to hysteria2:// for standard URL parsing.
-    let normalized = if raw.to_ascii_lowercase().starts_with("hy2://") {
-        format!("hysteria2://{}", &raw["hy2://".len()..])
+    // Normalize hy2:// to hysteria2:// and escape unencoded '/', '+', or extra '@' in the
+    // password segment before the final '@' prior to '?'/'#' so Url::parse never splits password.
+    let without_scheme = if raw.len() >= 6 && raw[..6].eq_ignore_ascii_case("hy2://") {
+        &raw[6..]
+    } else if raw.len() >= 12 && raw[..12].eq_ignore_ascii_case("hysteria2://") {
+        &raw[12..]
     } else {
-        raw.to_string()
+        raw
+    };
+    let head_end = without_scheme
+        .find(['?', '#'])
+        .unwrap_or(without_scheme.len());
+    let (auth_and_host, tail) = without_scheme.split_at(head_end);
+    let normalized = if let Some((userinfo, hostport)) = auth_and_host.rsplit_once('@') {
+        let safe_user = userinfo
+            .replace('/', "%2F")
+            .replace('+', "%2B")
+            .replace('@', "%40");
+        format!("hysteria2://{safe_user}@{hostport}{tail}")
+    } else {
+        format!("hysteria2://{without_scheme}")
     };
     let u = Url::parse(&normalized).map_err(|e| format!("Invalid Hysteria2 URI: {e}"))?;
     let (server, port) = extract_host_port_default(&u, Some(443))?;
@@ -572,8 +590,8 @@ fn parse_hysteria2(raw: &str) -> Result<ServerNode, String> {
     let q = query_map_ci(&u);
     let obfs_type = non_empty(q.get("obfs")).filter(|s| !s.eq_ignore_ascii_case("none"));
     let obfs_password = non_empty(q.get("obfs-password").or_else(|| q.get("obfspassword")));
-    let up_mbps = q.get("upmbps").and_then(|s| s.parse().ok());
-    let down_mbps = q.get("downmbps").and_then(|s| s.parse().ok());
+    let up_mbps = q.get("upmbps").and_then(|s| s.parse().ok()).filter(|&n| n > 0);
+    let down_mbps = q.get("downmbps").and_then(|s| s.parse().ok()).filter(|&n| n > 0);
 
     let tls = TlsConfig {
         enabled: true,
@@ -687,13 +705,9 @@ fn parse_wireguard(raw: &str) -> Result<ServerNode, String> {
         raw
     };
     // Base64 WireGuard private keys may contain unencoded `/` or `+` before `@`,
-    // which would confuse `Url::parse` unless percent-encoded in the userinfo segment.
+    // which would confuse `Url::parse`. Encode ONLY raw `/` and `+` (never double-encoding `%`).
     let normalized = if let Some((userinfo, rest)) = without_scheme.split_once('@') {
-        let encoded_user = if userinfo.contains('/') || userinfo.contains('+') {
-            pct_encode(userinfo)
-        } else {
-            userinfo.to_string()
-        };
+        let encoded_user = userinfo.replace('+', "%2B").replace('/', "%2F");
         format!("wireguard://{encoded_user}@{rest}")
     } else {
         format!("wireguard://{without_scheme}")
@@ -949,13 +963,13 @@ pub fn encode_uri(node: &ServerNode) -> String {
             security,
             alter_id,
         } => {
-            let (net, host, path) = match &node.transport {
-                TransportConfig::Tcp => ("tcp", String::new(), String::new()),
+            let (net, host, path, xhttp_mode, ws_eh) = match &node.transport {
+                TransportConfig::Tcp => ("tcp", String::new(), String::new(), None, None),
                 TransportConfig::Ws {
                     path,
                     host,
                     max_early_data,
-                    ..
+                    early_data_header_name,
                 } => {
                     let mut p = if path.is_some() || max_early_data.is_some_and(|ed| ed > 0) {
                         path.clone().unwrap_or_else(|| "/".to_string())
@@ -971,30 +985,42 @@ pub fn encode_uri(node: &ServerNode) -> String {
                             }
                         }
                     }
-                    ("ws", host.clone().unwrap_or_default(), p)
+                    let eh = early_data_header_name
+                        .as_deref()
+                        .filter(|h| !h.eq_ignore_ascii_case("Sec-WebSocket-Protocol"))
+                        .map(ToString::to_string);
+                    ("ws", host.clone().unwrap_or_default(), p, None, eh)
                 }
                 TransportConfig::Grpc { service_name } => (
                     "grpc",
                     String::new(),
                     service_name.clone().unwrap_or_default(),
+                    None,
+                    None,
                 ),
                 TransportConfig::HttpUpgrade { path, host } => (
                     "httpupgrade",
                     host.clone().unwrap_or_default(),
                     path.clone().unwrap_or_default(),
+                    None,
+                    None,
                 ),
                 TransportConfig::Http { path, host } => (
                     "h2",
                     host.clone().unwrap_or_default(),
                     path.clone().unwrap_or_default(),
+                    None,
+                    None,
                 ),
-                TransportConfig::Xhttp { path, host, .. } => (
+                TransportConfig::Xhttp { path, host, mode } => (
                     "xhttp",
                     host.clone().unwrap_or_default(),
                     path.clone().unwrap_or_default(),
+                    mode.clone(),
+                    None,
                 ),
             };
-            let payload = serde_json::json!({
+            let mut payload = serde_json::json!({
                 "v": "2",
                 "ps": node.name,
                 "add": node.server,
@@ -1012,6 +1038,14 @@ pub fn encode_uri(node: &ServerNode) -> String {
                 "fp": node.tls.fingerprint.clone().unwrap_or_default(),
                 "allowInsecure": node.tls.insecure,
             });
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(m) = xhttp_mode {
+                    obj.insert("mode".into(), Value::String(m));
+                }
+                if let Some(eh) = ws_eh {
+                    obj.insert("eh".into(), Value::String(eh));
+                }
+            }
             format!("vmess://{}", STANDARD.encode(payload.to_string().as_bytes()))
         }
         ProtocolConfig::Trojan { password } => {
@@ -1219,17 +1253,20 @@ pub fn extract_placeholder_remark(line: &str, is_subscription: bool) -> Option<S
             .and_then(|x| x.as_str())
             .map(str::trim)
             .unwrap_or("");
-        let port_zero = match v.get("port") {
-            Some(Value::Number(n)) => n.as_u64() == Some(0),
-            Some(Value::String(s)) => s.trim().is_empty() || s.trim() == "0",
-            None | Some(Value::Null) => true,
-            _ => false,
+        let port_num = match v.get("port") {
+            Some(Value::Number(n)) => n.as_u64(),
+            Some(Value::String(s)) => s.trim().parse::<u64>().ok(),
+            _ => None,
         };
-        let bad_id = match v.get("id").and_then(|x| x.as_str()).map(str::trim) {
-            None | Some("") | Some("0") | Some("00000000-0000-0000-0000-000000000000") => true,
-            Some(id) => !crate::state::is_valid_uuid(id),
-        };
-        if is_placeholder_host(add, is_subscription) || port_zero || bad_id {
+        let port_zero = matches!(port_num, None | Some(0));
+        let dummy_id = matches!(
+            v.get("id").and_then(|x| x.as_str()).map(str::trim),
+            None | Some("") | Some("0") | Some("00000000-0000-0000-0000-000000000000")
+        );
+        let dummy_combo = dummy_id
+            && (is_subscription
+                && (matches!(port_num, Some(1 | 100)) || add == "1.1.1.1" || add == "8.8.8.8"));
+        if is_placeholder_host(add, is_subscription) || port_zero || dummy_combo {
             return v
                 .get("ps")
                 .and_then(|x| x.as_str())
@@ -1261,17 +1298,43 @@ pub fn extract_placeholder_remark(line: &str, is_subscription: bool) -> Option<S
     if remark.is_empty() {
         return None;
     }
+    // Support legacy full-base64 `ss://base64(method:pass@0:100)#Remark` info placeholders!
+    if lower.starts_with("ss://") && !before_frag.contains('@') {
+        let body = before_frag["ss://".len()..]
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('/');
+        if let Some(decoded) = decode_base64_string(&pct_decode(body)) {
+            if let Some((_, hostport)) = decoded.rsplit_once('@') {
+                let (h, p) = match split_host_port(hostport) {
+                    Ok((h, p)) => (h, Some(p)),
+                    Err(_) => (hostport.split(':').next().unwrap_or("").to_string(), None),
+                };
+                if is_placeholder_host(&h, is_subscription) || p == Some(0) {
+                    return Some(remark);
+                }
+            }
+        }
+    }
     if let Ok(u) = Url::parse(before_frag) {
         let host = u.host_str().unwrap_or("");
-        let port_zero = u.port() == Some(0);
-        let invalid_uuid_user = (lower.starts_with("vless://") || lower.starts_with("tuic://"))
-            && !crate::state::is_valid_uuid(&pct_decode(u.username()));
-        if is_placeholder_host(host, is_subscription) || port_zero || invalid_uuid_user {
+        let port = u.port();
+        let port_zero = port == Some(0);
+        let user = pct_decode(u.username());
+        let dummy_uuid_user = (lower.starts_with("vless://") || lower.starts_with("tuic://"))
+            && matches!(
+                user.trim(),
+                "" | "0" | "00000000-0000-0000-0000-000000000000"
+            )
+            && is_subscription
+            && (matches!(port, Some(0 | 1 | 100)) || host == "1.1.1.1" || host == "8.8.8.8");
+        if is_placeholder_host(host, is_subscription) || port_zero || dummy_uuid_user {
             return Some(remark);
         }
     } else if before_frag.contains("@0:")
         || before_frag.contains("@0.0.0.0:")
-        || before_frag.contains("@127.0.0.1:")
+        || (is_subscription && before_frag.contains("@127.0.0.1:"))
         || before_frag.ends_with(":0")
         || before_frag.contains(":0?")
     {

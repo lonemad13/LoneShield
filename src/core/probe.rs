@@ -317,18 +317,24 @@ pub async fn measure_socks5_http_rtt(
 }
 
 /// Instant direct TCPing for a single node (v2rayN `Ctrl+P` / V2Box TCP Ping style).
-pub async fn measure_tcp_ping(node: &ServerNode) -> Result<u64, String> {
+/// When `physical_if_index` is supplied (while TUN is active), pins IPv4 sockets via
+/// `IP_UNICAST_IF` so TCPing measures direct physical-NIC latency instead of looping through TUN.
+pub async fn measure_tcp_ping(
+    node: &ServerNode,
+    physical_if_index: Option<u32>,
+) -> Result<u64, String> {
     let host = node.server.trim();
     if host.is_empty() || node.port == 0 || host == "0" || host == "0.0.0.0" {
         return Err("Invalid server host or port".into());
     }
     let addr = resolve_tcp_target(host, node.port).await?;
-    tcp_connect_rtt(addr).await
+    tcp_connect_rtt(addr, physical_if_index).await
 }
 
 /// Instant batch TCPing for all servers with shared DNS pre-resolution (finishes in < 0.5s!).
 pub async fn measure_batch_tcp_pings<F>(
     nodes: &[ServerNode],
+    physical_if_index: Option<u32>,
     on_result: F,
 ) -> Vec<(String, Option<u64>)>
 where
@@ -390,7 +396,9 @@ where
         };
         handles.push(tokio::spawn(async move {
             let _p = permit;
-            let ms = tcp_connect_rtt(SocketAddr::new(ip, port)).await.ok();
+            let ms = tcp_connect_rtt(SocketAddr::new(ip, port), physical_if_index)
+                .await
+                .ok();
             cb(&id, ms);
             (id, ms)
         }));
@@ -438,10 +446,20 @@ async fn resolve_tcp_target(host: &str, port: u16) -> Result<SocketAddr, String>
     Ok(SocketAddr::new(ip, port))
 }
 
-async fn tcp_connect_rtt(addr: SocketAddr) -> Result<u64, String> {
+async fn tcp_connect_rtt(addr: SocketAddr, physical_if_index: Option<u32>) -> Result<u64, String> {
+    use std::os::windows::io::AsRawSocket;
     for attempt in 0..2 {
         let start = Instant::now();
-        match tokio::time::timeout(Duration::from_secs(3), TcpStream::connect(addr)).await {
+        let conn_fut = async {
+            if let (SocketAddr::V4(_), Some(if_idx)) = (addr, physical_if_index) {
+                if let Ok(sock) = tokio::net::TcpSocket::new_v4() {
+                    let _ = crate::win::pin_socket_v4_to_if_index(sock.as_raw_socket(), if_idx);
+                    return sock.connect(addr).await;
+                }
+            }
+            TcpStream::connect(addr).await
+        };
+        match tokio::time::timeout(Duration::from_secs(3), conn_fut).await {
             Ok(Ok(_stream)) => return Ok((start.elapsed().as_millis() as u64).max(1)),
             Ok(Err(e)) if attempt == 1 => return Err(format!("TCP connect failed: {e}")),
             Err(_) if attempt == 1 => return Err("TCP connect timed out".into()),
@@ -643,9 +661,52 @@ where
     let Ok((mut child, _guard)) =
         spawn_probe_json(singbox_exe, runtime_dir, &cfg, clash_port, &secret).await
     else {
-        for (id, _) in &included {
-            on_result(id, None);
-            results.push((id.clone(), None));
+        // Fallback (TECH-06): If an unexpected edge-case node caused the shared batch sing-box
+        // process to fail startup, isolate and probe each candidate individually so one bad
+        // subscription node NEVER marks all healthy servers unreachable!
+        let fb_sem = Arc::new(Semaphore::new(4));
+        let sb_owned = Arc::new(singbox_exe.to_path_buf());
+        let rd_owned = Arc::new(runtime_dir.to_path_buf());
+        let dns_owned = Arc::new(direct_dns.to_string());
+        let iface_owned = Arc::new(physical_interface.map(ToString::to_string));
+        let url_owned = Arc::new(target_url.to_string());
+        let mut fb_handles = Vec::with_capacity(included.len());
+        for (id, _) in included {
+            let Some(node) = nodes.iter().find(|n| n.id == id).cloned() else {
+                on_result(&id, None);
+                results.push((id, None));
+                continue;
+            };
+            let Ok(permit) = fb_sem.clone().acquire_owned().await else {
+                break;
+            };
+            let sb = Arc::clone(&sb_owned);
+            let rd = Arc::clone(&rd_owned);
+            let dns = Arc::clone(&dns_owned);
+            let iface = Arc::clone(&iface_owned);
+            let url = Arc::clone(&url_owned);
+            let cb = Arc::clone(&on_result);
+            fb_handles.push(tokio::spawn(async move {
+                let _p = permit;
+                let latency = measure_relay_delay(
+                    &sb,
+                    &rd,
+                    &node,
+                    &dns,
+                    tls_fragment_default,
+                    iface.as_deref(),
+                    &url,
+                )
+                .await
+                .ok();
+                cb(&id, latency);
+                (id, latency)
+            }));
+        }
+        for h in fb_handles {
+            if let Ok(pair) = h.await {
+                results.push(pair);
+            }
         }
         return results;
     };
@@ -855,14 +916,24 @@ mod tests {
             "vless://11111111-2222-3333-4444-555555555555@127.0.0.1:{port}#LocalOK\n\
              trojan://pw@0:100#StatusInfo"
         );
-        let nodes = crate::parser::parse_import_text(&links, None).nodes;
-        assert_eq!(nodes.len(), 2);
+        let rep = crate::parser::parse_import_text(&links, None);
+        assert_eq!(rep.nodes.len(), 1);
+        assert_eq!(rep.info_notices, vec!["StatusInfo"]);
 
-        let ok_ms = measure_tcp_ping(&nodes[0]).await.unwrap();
+        // Also test direct rejection of a legacy placeholder node (0:100) if loaded from state.
+        let mut nodes = rep.nodes;
+        let mut placeholder = nodes[0].clone();
+        placeholder.id = crate::state::new_id();
+        placeholder.name = "StatusInfo".into();
+        placeholder.server = "0".into();
+        placeholder.port = 100;
+        nodes.push(placeholder);
+
+        let ok_ms = measure_tcp_ping(&nodes[0], None).await.unwrap();
         assert!((1..500).contains(&ok_ms));
-        assert!(measure_tcp_ping(&nodes[1]).await.is_err());
+        assert!(measure_tcp_ping(&nodes[1], None).await.is_err());
 
-        let batch = measure_batch_tcp_pings(&nodes, |_, _| {}).await;
+        let batch = measure_batch_tcp_pings(&nodes, None, |_, _| {}).await;
         assert_eq!(batch.len(), 2);
         let ok_res = batch.iter().find(|(id, _)| id == &nodes[0].id).unwrap().1;
         let bad_res = batch.iter().find(|(id, _)| id == &nodes[1].id).unwrap().1;

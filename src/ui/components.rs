@@ -682,9 +682,14 @@ fn pill_inner(ui: &mut Ui<'_>, text: String, color: Color, tooltip: Option<Strin
                     .text_sm()
                     .font_medium()
                     .text_color(color)
+                    .truncate()
                     .tooltip(tip);
             } else {
-                ui.text(&text).text_sm().font_medium().text_color(color);
+                ui.text(&text)
+                    .text_sm()
+                    .font_medium()
+                    .text_color(color)
+                    .truncate();
             }
         });
 }

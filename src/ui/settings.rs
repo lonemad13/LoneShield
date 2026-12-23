@@ -555,6 +555,11 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                                     d.ping_test_url = DEFAULT_PING_URL.to_string();
                                     d.geoip_url = DEFAULT_GEOIP_URL.to_string();
                                     d.geosite_url = DEFAULT_GEOSITE_URL.to_string();
+                                    d.singbox_path.clear();
+                                    d.proxy_port = 10808;
+                                    d.mtu = 9000;
+                                    d.log_level = "info".to_string();
+                                    d.failover_threshold = 3;
                                 }
                             }
 
@@ -875,11 +880,21 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
         .title(t!("settings-backup-pw-title-export"))
         .children(|ui| {
             ui.column().w(400).gap(12).items_stretch().children(|ui| {
+                let mut pw_submitted = false;
                 rtl_field(ui, t!("settings-backup-pw-label"), |ui| {
-                    ui.text_input(&mut app.backup_pw).password().w_fill();
+                    if ui.text_input(&mut app.backup_pw).password().w_fill().submitted() {
+                        pw_submitted = true;
+                    }
                 });
                 rtl_field(ui, t!("settings-backup-pw-confirm"), |ui| {
-                    ui.text_input(&mut app.backup_pw_confirm).password().w_fill();
+                    if ui
+                        .text_input(&mut app.backup_pw_confirm)
+                        .password()
+                        .w_fill()
+                        .submitted()
+                    {
+                        pw_submitted = true;
+                    }
                 });
                 let mismatch =
                     !app.backup_pw_confirm.is_empty() && app.backup_pw != app.backup_pw_confirm;
@@ -892,20 +907,34 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                 }
                 let valid =
                     app.backup_pw.chars().count() >= 6 && app.backup_pw == app.backup_pw_confirm;
+                if pw_submitted && valid {
+                    do_export = true;
+                }
                 rtl_dialog_actions(ui, |ui| {
-                    if ui.button(t!("action-cancel")).outline().clicked() {
-                        app.backup_pw.zeroize();
-                        app.backup_pw_confirm.zeroize();
-                        app.backup_export_path = None;
-                        ui.close_dialog("backup-export-pw");
-                    }
-                    if ui
-                        .button(t!("action-export"))
-                        .primary()
-                        .disabled(!valid)
-                        .clicked()
-                    {
-                        do_export = true;
+                    let mut draw_cancel = |ui: &mut Ui<'_>| {
+                        if ui.button(t!("action-cancel")).outline().clicked() {
+                            app.backup_pw.zeroize();
+                            app.backup_pw_confirm.zeroize();
+                            app.backup_export_path = None;
+                            ui.close_dialog("backup-export-pw");
+                        }
+                    };
+                    let mut draw_confirm = |ui: &mut Ui<'_>| {
+                        if ui
+                            .button(t!("action-export"))
+                            .primary()
+                            .disabled(!valid)
+                            .clicked()
+                        {
+                            do_export = true;
+                        }
+                    };
+                    if rtl {
+                        draw_confirm(ui);
+                        draw_cancel(ui);
+                    } else {
+                        draw_cancel(ui);
+                        draw_confirm(ui);
                     }
                 });
             });
@@ -932,22 +961,40 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
         .title(t!("settings-backup-pw-title-restore"))
         .children(|ui| {
             ui.column().w(400).gap(12).items_stretch().children(|ui| {
+                let mut pw_submitted = false;
                 rtl_field(ui, t!("settings-backup-pw-label"), |ui| {
-                    ui.text_input(&mut app.backup_pw).password().w_fill();
-                });
-                rtl_dialog_actions(ui, |ui| {
-                    if ui.button(t!("action-cancel")).outline().clicked() {
-                        app.backup_pw.zeroize();
-                        app.backup_restore_path = None;
-                        ui.close_dialog("backup-restore-pw");
+                    if ui.text_input(&mut app.backup_pw).password().w_fill().submitted() {
+                        pw_submitted = true;
                     }
-                    if ui
-                        .button(t!("action-import"))
-                        .primary()
-                        .disabled(app.backup_pw.chars().count() < 6)
-                        .clicked()
-                    {
-                        do_restore = true;
+                });
+                let valid = app.backup_pw.chars().count() >= 6;
+                if pw_submitted && valid {
+                    do_restore = true;
+                }
+                rtl_dialog_actions(ui, |ui| {
+                    let mut draw_cancel = |ui: &mut Ui<'_>| {
+                        if ui.button(t!("action-cancel")).outline().clicked() {
+                            app.backup_pw.zeroize();
+                            app.backup_restore_path = None;
+                            ui.close_dialog("backup-restore-pw");
+                        }
+                    };
+                    let mut draw_confirm = |ui: &mut Ui<'_>| {
+                        if ui
+                            .button(t!("action-import"))
+                            .primary()
+                            .disabled(!valid)
+                            .clicked()
+                        {
+                            do_restore = true;
+                        }
+                    };
+                    if rtl {
+                        draw_confirm(ui);
+                        draw_cancel(ui);
+                    } else {
+                        draw_cancel(ui);
+                        draw_confirm(ui);
                     }
                 });
             });
@@ -978,19 +1025,18 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
         if let Some(draft) = app.settings_draft.clone() {
             if let Err(err) = validate_network_draft(&draft) {
                 ui.toast(err);
-            } else {
-                app.update_settings(|s| {
-                    s.direct_dns = draft.direct_dns;
-                    s.proxy_dns = draft.proxy_dns;
-                    s.singbox_path = draft.singbox_path;
-                    s.proxy_port = draft.proxy_port;
-                    s.mtu = draft.mtu;
-                    s.ping_test_url = draft.ping_test_url;
-                    s.geoip_url = draft.geoip_url;
-                    s.geosite_url = draft.geosite_url;
-                    s.log_level = draft.log_level;
-                    s.failover_threshold = draft.failover_threshold;
-                });
+            } else if app.update_settings(|s| {
+                s.direct_dns = draft.direct_dns;
+                s.proxy_dns = draft.proxy_dns;
+                s.singbox_path = draft.singbox_path;
+                s.proxy_port = draft.proxy_port;
+                s.mtu = draft.mtu;
+                s.ping_test_url = draft.ping_test_url;
+                s.geoip_url = draft.geoip_url;
+                s.geosite_url = draft.geosite_url;
+                s.log_level = draft.log_level;
+                s.failover_threshold = draft.failover_threshold;
+            }) {
                 app.settings_draft = None;
                 ui.toast(t!("action-saved"));
             }
@@ -1011,16 +1057,13 @@ fn validate_network_draft(d: &crate::state::AppSettings) -> Result<(), String> {
     if !geosite.is_empty() && !geosite.starts_with("https://") {
         return Err("GeoSite URL must use https://".into());
     }
+    // Must stay strictly aligned with singbox.rs direct DNS compiler ("auto" or plain IP address).
     let ddns = d.direct_dns.trim();
     if !ddns.is_empty()
         && !ddns.eq_ignore_ascii_case("auto")
-        && !ddns.eq_ignore_ascii_case("local")
         && ddns.parse::<std::net::IpAddr>().is_err()
-        && !(ddns.starts_with("https://")
-            || ddns.starts_with("tls://")
-            || ddns.starts_with("udp://"))
     {
-        return Err("Direct DNS must be \"auto\", an IP address, or a DNS URL".into());
+        return Err("Direct DNS must be \"auto\" or a valid IP address (e.g. 178.22.122.100)".into());
     }
     let pdns = d.proxy_dns.trim();
     if !pdns.is_empty() && pdns.chars().any(char::is_whitespace) {

@@ -39,7 +39,7 @@ pub fn render_splash(
     if let SplashState::Checking { started } = state {
         if started.elapsed() >= Duration::from_secs(5) {
             *state = SplashState::Hidden;
-            return SplashAction::None;
+            return SplashAction::Skip;
         }
         ui.request_repaint_after(Duration::from_millis(80));
     }
@@ -183,6 +183,7 @@ pub fn render_splash(
                             ui.progress(progress.fraction().map(f64::from)).w_fill();
                             ui.request_repaint_after(Duration::from_millis(120));
                             if ui.button(t!("action-cancel")).ghost().small().clicked() {
+                                progress.cancel();
                                 action = SplashAction::Skip;
                             }
                         }

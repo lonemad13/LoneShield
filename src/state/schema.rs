@@ -55,7 +55,9 @@ pub fn normalize_program_name(input: &str) -> Result<String, String> {
         || name.len() > 255
         || !name.ends_with(".exe")
         || name.starts_with('.')
-        || name.contains([':', '*', '?', '"', '<', '>', '|'])
+        || name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
     {
         return Err("Enter a valid Windows executable name such as chrome.exe".into());
     }
@@ -348,6 +350,9 @@ impl ServerNode {
         if self.name.trim().is_empty() {
             return Err("Server name is required".into());
         }
+        if self.server != self.server.trim() {
+            return Err("Server address must not have leading or trailing whitespace".into());
+        }
         validate_host(&self.server)?;
         if self.port == 0 {
             return Err("Server port must be between 1 and 65535".into());
@@ -539,19 +544,37 @@ impl RoutingRule {
         self.value = match self.kind {
             RuleKind::Domain | RuleKind::DomainSuffix => {
                 let lower = raw.to_ascii_lowercase();
-                let no_scheme = lower
-                    .strip_prefix("https://")
-                    .or_else(|| lower.strip_prefix("http://"))
-                    .unwrap_or(&lower);
-                let host_port = no_scheme
+                let no_scheme = match lower.split_once("://") {
+                    Some((_, rest)) => rest,
+                    None => lower.as_str(),
+                };
+                let authority = no_scheme
                     .split(['/', '?', '#'])
                     .next()
                     .unwrap_or("");
-                let host_only = host_port
-                    .split(':')
-                    .next()
-                    .unwrap_or("")
-                    .trim_matches('.');
+                let host_port = match authority.rsplit_once('@') {
+                    Some((_, h)) => h,
+                    None => authority,
+                };
+                if host_port.starts_with('[') || host_port.parse::<IpAddr>().is_ok() {
+                    return Err(format!(
+                        "Use IP rule kind for IP addresses instead of Domain: {raw}"
+                    ));
+                }
+                let host_only = match host_port.rsplit_once(':') {
+                    Some((h, port))
+                        if !h.contains(':') && port.chars().all(|c| c.is_ascii_digit()) =>
+                    {
+                        h
+                    }
+                    _ => host_port,
+                }
+                .trim_matches('.');
+                if host_only.parse::<IpAddr>().is_ok() {
+                    return Err(format!(
+                        "Use IP rule kind for IP addresses instead of Domain: {raw}"
+                    ));
+                }
                 if host_only.is_empty()
                     || host_only.len() > 253
                     || !host_only
@@ -851,6 +874,68 @@ impl AppSettings {
         changed
     }
 
+    /// Clamps numeric bounds and trims/normalizes all string & list settings.
+    pub fn clamp_and_normalize(&mut self) {
+        self.mtu = self.mtu.clamp(1280, 9000);
+        self.proxy_port = self.proxy_port.max(1024);
+        self.lan_port = self.lan_port.max(1024);
+        self.failover_threshold = self.failover_threshold.clamp(1, 20);
+        let trimmed_ping = self.ping_test_url.trim();
+        if trimmed_ping.is_empty() {
+            self.ping_test_url = DEFAULT_PING_URL.to_string();
+        } else if trimmed_ping.len() != self.ping_test_url.len() {
+            self.ping_test_url = trimmed_ping.to_string();
+        }
+        if self.geoip_url.trim().is_empty() {
+            self.geoip_url = DEFAULT_GEOIP_URL.to_string();
+        } else {
+            self.geoip_url = self.geoip_url.trim().to_string();
+        }
+        if self.geosite_url.trim().is_empty() {
+            self.geosite_url = DEFAULT_GEOSITE_URL.to_string();
+        } else {
+            self.geosite_url = self.geosite_url.trim().to_string();
+        }
+        let dd = self.direct_dns.trim();
+        if dd.is_empty()
+            || (!dd.eq_ignore_ascii_case(AUTO_DNS) && dd.parse::<IpAddr>().is_err())
+        {
+            self.direct_dns = AUTO_DNS.to_string();
+        } else {
+            self.direct_dns = dd.to_string();
+        }
+        if self.proxy_dns.trim().is_empty() {
+            self.proxy_dns = "1.1.1.1".to_string();
+        } else {
+            self.proxy_dns = self.proxy_dns.trim().to_string();
+        }
+        if !matches!(
+            self.log_level.trim().to_ascii_lowercase().as_str(),
+            "trace" | "debug" | "info" | "warn" | "error" | "fatal" | "panic"
+        ) {
+            self.log_level = "info".to_string();
+        } else {
+            self.log_level = self.log_level.trim().to_ascii_lowercase();
+        }
+        let mut clean_games: Vec<String> = self
+            .games
+            .iter()
+            .filter_map(|g| normalize_program_name(g).ok())
+            .collect();
+        clean_games.sort();
+        clean_games.dedup();
+        self.games = clean_games;
+
+        let mut clean_split: Vec<String> = self
+            .split_tunnel_apps
+            .iter()
+            .filter_map(|a| normalize_program_name(a).ok())
+            .collect();
+        clean_split.sort();
+        clean_split.dedup();
+        self.split_tunnel_apps = clean_split;
+    }
+
     /// Returns a comparable signature of the active LAN sharing config, or `None` when disabled.
     pub fn lan_config_signature(&self) -> Option<String> {
         if !self.lan_share {
@@ -935,6 +1020,36 @@ pub struct PersistedState {
     pub settings: AppSettings,
     pub active_server_id: Option<String>,
     pub traffic_history: Vec<DayTraffic>,
+}
+
+impl PersistedState {
+    /// Sanitizes loaded or restored state: clamps settings, normalizes rules & app lists,
+    /// trims/validates servers and subscription URLs, and repairs dangling active server pointers.
+    pub fn sanitize(&mut self) {
+        self.settings.clamp_and_normalize();
+        self.servers.retain_mut(|s| {
+            s.server = s.server.trim().to_string();
+            s.name = s.name.trim().to_string();
+            s.validate().is_ok()
+        });
+        self.subscriptions.retain_mut(|sub| {
+            sub.url = sub.url.trim().to_string();
+            url::Url::parse(&sub.url)
+                .ok()
+                .is_some_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+        });
+        self.rules = std::mem::take(&mut self.rules)
+            .into_iter()
+            .filter_map(|r| r.normalize().ok())
+            .collect();
+        if let Some(active) = &self.active_server_id {
+            if !self.servers.iter().any(|s| &s.id == active) {
+                self.active_server_id = self.servers.first().map(|s| s.id.clone());
+            }
+        } else {
+            self.active_server_id = self.servers.first().map(|s| s.id.clone());
+        }
+    }
 }
 
 impl Default for PersistedState {
@@ -1071,5 +1186,63 @@ mod tests {
             ..Default::default()
         };
         assert!(!future_ms.is_expired());
+    }
+
+    #[test]
+    fn rule_normalization_handles_userinfo_ipv6_control_chars_and_settings_clamp() {
+        let userinfo = RoutingRule {
+            id: "u1".into(),
+            kind: RuleKind::Domain,
+            value: "https://user:secret@sub.example.com:8443/path?x=1".into(),
+            action: RuleAction::Direct,
+            enabled: true,
+            program: None,
+        }
+        .normalize()
+        .unwrap();
+        assert_eq!(userinfo.value, "sub.example.com");
+
+        let bare_userinfo = RoutingRule {
+            id: "u2".into(),
+            kind: RuleKind::DomainSuffix,
+            value: "user:pass@example.org".into(),
+            action: RuleAction::Proxy,
+            enabled: true,
+            program: None,
+        }
+        .normalize()
+        .unwrap();
+        assert_eq!(bare_userinfo.value, "example.org");
+
+        // IPv6 literals must be rejected by Domain rules instead of truncating to "2001".
+        let ipv6_in_domain = RoutingRule {
+            id: "u3".into(),
+            kind: RuleKind::Domain,
+            value: "2001:db8::1".into(),
+            action: RuleAction::Direct,
+            enabled: true,
+            program: None,
+        };
+        assert!(ipv6_in_domain.normalize().is_err());
+
+        // Control chars in process names must be rejected.
+        assert!(normalize_program_name("evil\napp.exe").is_err());
+        assert!(normalize_program_name("evil\0app.exe").is_err());
+
+        // Settings clamping fixes out-of-bounds persisted values.
+        let mut s = AppSettings {
+            mtu: 0,
+            proxy_port: 80,
+            lan_port: 0,
+            failover_threshold: 99,
+            direct_dns: "https://1.1.1.1/dns-query".into(),
+            ..Default::default()
+        };
+        s.clamp_and_normalize();
+        assert_eq!(s.mtu, 1280);
+        assert_eq!(s.proxy_port, 1024);
+        assert_eq!(s.lan_port, 1024);
+        assert_eq!(s.failover_threshold, 20);
+        assert_eq!(s.direct_dns, AUTO_DNS);
     }
 }

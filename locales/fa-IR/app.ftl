@@ -220,7 +220,7 @@ route-reason-iran = دامنه ایرانی .ir
 route-reason-split-proxy = تفکیک برنامه‌ها (برنامه انتخابی: { $app })
 route-reason-split-bypass = تفکیک برنامه‌ها (خارج از لیست برنامه‌های انتخابی)
 route-reason-global = پیش‌فرض حالت سراسری
-route-reason-smart = پیش‌فرض هوشمند (خارجی → پروکسی؛ سایت‌ها و آی‌پی‌های ایرانی هنگام اجرا)
+route-reason-smart = پیش‌فرض هوشمند (خارجی ← پروکسی؛ سایت‌ها و آی‌پی‌های ایرانی هنگام اجرا)
 rules-custom-card = قوانین سفارشی ({ $count })
 rules-col-on = فعال
 rules-col-type = نوع
@@ -255,6 +255,9 @@ split-mode-only-desc = فقط برنامه‌های انتخاب‌شده (هم�
 split-empty-whitelist-warn = برای فعال شدن این حالت حداقل یک برنامه انتخاب کنید؛ در غیر این صورت مسیریابی عادی می‌ماند.
 split-search-placeholder = جستجوی برنامه در حال اجرا یا محبوب…
 split-custom-placeholder = افزودن فایل اجرایی سفارشی (مثلاً obs64.exe)
+split-search-empty = هیچ برنامه‌ای با این جست‌وجو پیدا نشد.
+split-gaming-note = در حالت گیمینگ، بازی‌های لیست‌شده پیش از قوانین تفکیک مستقیماً عبور می‌کنند.
+split-rule-already-exists = برای { $app } از قبل قانون ثبت شده است؛ می‌توانید مستقیم در لیست تغییرش دهید.
 
 # اشتراک‌گذاری روی شبکه محلی (LAN) و مرکز ابزارها
 tools-title = ابزارهای شبکه
@@ -430,6 +433,7 @@ toast-fastest-selected = سریع‌ترین سرور انتخاب شد ({ $ms }
 toast-lan-creds-required = نام کاربری و رمز عبور حداقل ۶ کاراکتری الزامی است
 toast-clipboard-empty = کلیپ‌بورد خالی است
 toast-dead-removed = تعداد { $count } سرور بدون پاسخ حذف شد
+toast-update-cancelled = دانلود بروزرسانی لغو شد.
 
 # اسپلش و نوار اعلان (Tray)
 splash-checking = در حال بررسی بروزرسانی…

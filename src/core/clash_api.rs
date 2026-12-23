@@ -74,9 +74,11 @@ struct ClashConn {
 struct ClashMeta {
     #[serde(default)]
     network: String,
+    #[serde(rename = "type", default)]
+    conn_type: String,
     #[serde(default)]
     host: String,
-    #[serde(default)]
+    #[serde(rename = "destinationIP", alias = "destinationIp", default)]
     destination_ip: String,
     #[serde(default)]
     destination_port: String,
@@ -114,6 +116,7 @@ pub struct ClashMonitor {
     open_app_counts: HashMap<String, usize>,
     open_host_counts: HashMap<(String, String), usize>,
     cached_apps: Arc<Vec<AppStats>>,
+    apps_dirty: bool,
     direct_up_total: u64,
     direct_down_total: u64,
     proxy_up_total: u64,
@@ -141,6 +144,7 @@ impl ClashMonitor {
             open_app_counts: HashMap::with_capacity(16),
             open_host_counts: HashMap::with_capacity(32),
             cached_apps: Arc::new(Vec::new()),
+            apps_dirty: false,
             direct_up_total: 0,
             direct_down_total: 0,
             proxy_up_total: 0,
@@ -178,14 +182,14 @@ impl ClashMonitor {
         let mut delta_dir_down = 0u64;
         let mut delta_prx_up = 0u64;
         let mut delta_prx_down = 0u64;
-        let mut apps_dirty = false;
 
         for c in body.connections {
             let process = extract_process(&c.metadata);
             let host = extract_host(&c.metadata);
             // Skip internal LoneShield background/diagnostic/probe traffic so it never clutters
-            // Active Applications or Connection Logs.
-            if c.metadata.inbound_name.eq_ignore_ascii_case("probe-in")
+            // Active Applications or Connection Logs (sing-box 1.14 reports `type: "mixed/probe-in"`).
+            if c.metadata.conn_type.ends_with("/probe-in")
+                || c.metadata.inbound_name.eq_ignore_ascii_case("probe-in")
                 || (process == "loneshield.exe"
                     && matches!(
                         host.as_str(),
@@ -222,7 +226,7 @@ impl ClashMonitor {
                     (du, dd)
                 }
                 None => {
-                    apps_dirty = true;
+                    self.apps_dirty = true;
                     logbook.push_connection(LogEntry {
                         id: c.id.clone(),
                         timestamp_ms: now_ms(),
@@ -268,7 +272,7 @@ impl ClashMonitor {
 
             let delta_total = du.saturating_add(dd);
             if delta_total > 0 {
-                apps_dirty = true;
+                self.apps_dirty = true;
             }
             if delta_total > 0 || self.apps.len() < MAX_TRACKED_APPS {
                 if self.apps.len() >= MAX_TRACKED_APPS && !self.apps.contains_key(&process) {
@@ -299,7 +303,7 @@ impl ClashMonitor {
             .cloned()
             .collect();
         if !closed_ids.is_empty() {
-            apps_dirty = true;
+            self.apps_dirty = true;
         }
         for id in closed_ids {
             if let Some(done) = self.active.remove(&id) {
@@ -342,7 +346,7 @@ impl ClashMonitor {
         let total_up_delta = delta_dir_up.saturating_add(delta_prx_up);
         let total_down_delta = delta_dir_down.saturating_add(delta_prx_down);
 
-        if build_app_list && (apps_dirty || (self.cached_apps.is_empty() && !self.apps.is_empty())) {
+        if build_app_list && (self.apps_dirty || (self.cached_apps.is_empty() && !self.apps.is_empty())) {
             let mut app_list: Vec<AppStats> = self
                 .apps
                 .iter()
@@ -381,6 +385,7 @@ impl ClashMonitor {
             });
             app_list.truncate(25);
             self.cached_apps = Arc::new(app_list);
+            self.apps_dirty = false;
         }
 
         Ok(TrafficTick {
@@ -437,23 +442,33 @@ fn extract_host(meta: &ClashMeta) -> String {
     }
 }
 
-/// Standalone non-blocking Clash delay probe with proper 7-second HTTP timeout (> 5s probe timeout).
+/// Standalone non-blocking Clash delay probe reusing a single shared loopback HTTP client
+/// with a 7-second HTTP timeout (> 5s probe timeout).
 pub async fn probe_proxy_delay(
     port: u16,
     secret: &str,
     outbound_tag: &str,
     target_url: &str,
 ) -> Result<u64, String> {
+    use std::sync::OnceLock;
+    static SHARED_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
     let url = if target_url.trim().is_empty() {
         DELAY_TEST_URL
     } else {
         target_url.trim()
     };
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(7))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = SHARED_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .pool_max_idle_per_host(2)
+                .timeout(Duration::from_secs(7))
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
     let resp = client
         .get(format!(
             "http://127.0.0.1:{port}/proxies/{outbound_tag}/delay"
