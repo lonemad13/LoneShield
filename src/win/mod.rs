@@ -46,9 +46,9 @@ use windows::Win32::Security::{
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, GetFileAttributesW, GetFileInformationByHandle, MoveFileExW,
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, OPEN_EXISTING,
-    WRITE_DAC, WRITE_OWNER,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING,
+    MOVEFILE_WRITE_THROUGH, OPEN_EXISTING, READ_CONTROL, WRITE_DAC, WRITE_OWNER,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -61,8 +61,9 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, FindWindowW,
-    GetMessageW, PostMessageW, RegisterClassW, TranslateMessage, MSG, MSGFLT_ALLOW,
-    WINDOW_EX_STYLE, WM_APP, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW, WS_OVERLAPPED,
+    GetMessageW, MessageBoxW, PostMessageW, RegisterClassW, TranslateMessage, MB_ICONERROR, MB_OK,
+    MSG, MSGFLT_ALLOW, WINDOW_EX_STYLE, WM_APP, WM_ENDSESSION, WM_QUERYENDSESSION, WNDCLASSW,
+    WS_OVERLAPPED,
 };
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -368,11 +369,17 @@ fn apply_admin_only_dacl(path: &Path) -> Result<(), String> {
         }
 
         // Open handle with FILE_FLAG_OPEN_REPARSE_POINT so we verify and set security on the
-        // exact directory object without ever following an attacker-planted junction!
+        // exact directory object without ever following an attacker-planted junction.
+        // CRITICAL: `SetSecurityInfo(..., PROTECTED_DACL_SECURITY_INFORMATION, ...)` requires
+        // `READ_CONTROL` and `FILE_LIST_DIRECTORY` (in addition to `WRITE_DAC | WRITE_OWNER`) to
+        // read the existing descriptor and propagate inheritable ACEs — omitting them causes
+        // `ERROR_ACCESS_DENIED (5)` even when elevated!
         let w_path = to_wide(&plain_path(path));
+        let desired_access =
+            (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC | WRITE_OWNER).0;
         let handle = CreateFileW(
             PCWSTR(w_path.as_ptr()),
-            (WRITE_DAC | WRITE_OWNER).0,
+            desired_access,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             None,
             OPEN_EXISTING,
@@ -415,10 +422,24 @@ fn apply_admin_only_dacl(path: &Path) -> Result<(), String> {
             None,
         );
         if err == ERROR_SUCCESS {
+            return Ok(());
+        }
+        // Fallback if token cannot reassign Owner without SeRestorePrivilege while Owner is
+        // already a privileged SID (Administrators/SYSTEM/TrustedInstaller): still enforce DACL!
+        let dacl_err = SetSecurityInfo(
+            handle,
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            PSID::default(),
+            PSID::default(),
+            Some(dacl_ptr),
+            None,
+        );
+        if dacl_err == ERROR_SUCCESS && security_is_admin_only(path, false) {
             Ok(())
         } else {
             Err(format!(
-                "SetSecurityInfo failed on {}: {err:?}",
+                "SetSecurityInfo failed on {}: owner+dacl={err:?}, dacl={dacl_err:?}",
                 path.display()
             ))
         }
@@ -1226,6 +1247,21 @@ pub fn spawn_shutdown_listener(
     let _ = ready_rx.recv_timeout(Duration::from_millis(200));
 }
 
+/// Shows a native Win32 error dialog so fatal startup failures in `windows_subsystem = "windows"`
+/// release builds are always visible to the user instead of exiting silently.
+pub fn show_fatal_error_dialog(title: &str, message: &str) {
+    let w_title = to_wide(title);
+    let w_msg = to_wide(message);
+    unsafe {
+        let _ = MessageBoxW(
+            HWND::default(),
+            PCWSTR(w_msg.as_ptr()),
+            PCWSTR(w_title.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 /// Shared timeout helper for safe external HTTP clients.
 #[allow(dead_code)]
 pub fn default_http_timeout() -> Duration {
@@ -1272,5 +1308,74 @@ mod tests {
         assert!(is_unsafe_redirect_host("64:ff9b::127.0.0.1"));
         assert!(!is_unsafe_redirect_host("github.com"));
         assert!(!is_unsafe_redirect_host("1.1.1.1"));
+    }
+
+    #[test]
+    fn admin_protection_and_protected_dacl_handle_work_on_windows() {
+        // Real Windows system binaries must pass ancestor + owner + DACL verification,
+        // while user-writable temp directories must be rejected.
+        let sys_exe = windows_dir().join("System32").join("cmd.exe");
+        assert!(
+            is_path_admin_protected(&sys_exe),
+            "expected {} to be admin-protected",
+            sys_exe.display()
+        );
+        let tmp = std::env::temp_dir().join(format!("ls-acl-test-{}", crate::state::new_id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        assert!(!is_path_admin_protected(&tmp));
+
+        // Regression test: opening directory with READ_CONTROL | FILE_LIST_DIRECTORY | WRITE_DAC
+        // must allow `SetSecurityInfo(..., PROTECTED_DACL_SECURITY_INFORMATION)` without ACCESS_DENIED (5).
+        unsafe {
+            let sddl = to_wide("D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)");
+            let mut sd = PSECURITY_DESCRIPTOR::default();
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(sddl.as_ptr()),
+                SDDL_REVISION_1,
+                &mut sd,
+                None,
+            )
+            .unwrap();
+            let mut present = windows::Win32::Foundation::BOOL(0);
+            let mut dacl: *mut ACL = std::ptr::null_mut();
+            let mut def = windows::Win32::Foundation::BOOL(0);
+            GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut def).unwrap();
+            let w_path = to_wide(&plain_path(&tmp));
+            let h = CreateFileW(
+                PCWSTR(w_path.as_ptr()),
+                (FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | READ_CONTROL | WRITE_DAC).0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                None,
+            )
+            .unwrap();
+            let err = SetSecurityInfo(
+                h,
+                SE_FILE_OBJECT,
+                DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                PSID::default(),
+                PSID::default(),
+                Some(dacl),
+                None,
+            );
+            let _ = CloseHandle(h);
+            let _ = LocalFree(HLOCAL(sd.0));
+            assert_eq!(err, ERROR_SUCCESS, "SetSecurityInfo must succeed (got {err:?})");
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn single_instance_guard_blocks_duplicate_launch_in_same_scope() {
+        let scope = format!("loneshield-test-scope-{}", crate::state::new_id());
+        let first = SingleInstanceGuard::acquire(&scope).unwrap();
+        assert!(first.is_some());
+        let second = SingleInstanceGuard::acquire(&scope).unwrap();
+        assert!(second.is_none());
+        drop(first);
+        let third = SingleInstanceGuard::acquire(&scope).unwrap();
+        assert!(third.is_some());
     }
 }

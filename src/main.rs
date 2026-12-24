@@ -64,7 +64,11 @@ fn main() {
             Ok(Some(guard)) => Some(guard),
             Ok(None) => return, // Signaled existing instance to focus; exit cleanly.
             Err(e) => {
-                eprintln!("LoneShield: single-instance lock unavailable ({e}); exiting to protect state.");
+                let msg = format!(
+                    "Single-instance lock unavailable; exiting to protect state.\n\n{e}"
+                );
+                eprintln!("LoneShield: {msg}");
+                win::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
                 return;
             }
         }
@@ -83,7 +87,9 @@ fn main() {
     {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("LoneShield: failed to initialize async runtime: {e}");
+            let msg = format!("Failed to initialize async runtime:\n\n{e}");
+            eprintln!("LoneShield: {msg}");
+            win::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
             return;
         }
     };
@@ -110,7 +116,9 @@ fn main() {
     let (ctrl, warning) = match service::AppController::initialize() {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("LoneShield: initialization failed: {e}");
+            let msg = format!("Failed to initialize LoneShield:\n\n{e}");
+            eprintln!("LoneShield: {msg}");
+            win::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
             return;
         }
     };
@@ -156,7 +164,9 @@ fn main() {
     let exit_ctrl = std::sync::Arc::clone(&ctrl);
     let app = ui::LoneShieldApp::new(ctrl, rt, instance, start_hidden, warning);
     if let Err(e) = cpui::run_in_background(ui::shared_options(initial_dark), app) {
-        eprintln!("LoneShield: fatal UI error: {e:?}");
+        let msg = format!("Fatal UI error:\n\n{e:?}");
+        eprintln!("LoneShield: {msg}");
+        win::show_fatal_error_dialog("LoneShield — UI Error", &msg);
     }
 
     // Safety-net cleanup if UI event loop exits without going through `pending_quit`.
