@@ -87,9 +87,39 @@ class CoreUnitTests {
             ),
         )
         val inbounds = cfg.getJSONArray("inbounds")
+        assertEquals(2, inbounds.length())
         assertEquals("tun", inbounds.getJSONObject(0).getString("type"))
         assertEquals("gvisor", inbounds.getJSONObject(0).getString("stack"))
         assertEquals("ir.eitaa.messenger", inbounds.getJSONObject(0).getJSONArray("exclude_package").getString(1))
+        assertEquals("probe-in", inbounds.getJSONObject(1).getString("tag"))
+
+        val dns = cfg.getJSONObject("dns")
+        assertFalse(dns.getBoolean("independent_cache"))
+        val dnsServers = dns.getJSONArray("servers")
+        val directDns = (0 until dnsServers.length()).map { dnsServers.getJSONObject(it) }
+            .first { it.getString("tag") == "dns-direct" }
+        assertEquals("udp", directDns.getString("type"))
+        assertEquals("217.218.155.155", directDns.getString("server"))
+
+        // Auto DNS compiles to `local` (backed by AndroidLocalDnsTransport)
+        val autoCfg = SingBoxConfigCompiler.compile(
+            SingBoxConfigCompiler.CompileInput(
+                node = node,
+                allNodes = listOf(node),
+                settings = AppSettings(routingMode = RoutingMode.SMART),
+                rules = emptyList(),
+                geoipPath = null,
+                geositePath = null,
+                directDns = "auto",
+                probePort = 18081,
+                probeSecret = "xyz",
+            ),
+        )
+        val autoDnsServers = autoCfg.getJSONObject("dns").getJSONArray("servers")
+        val autoDirect = (0 until autoDnsServers.length()).map { autoDnsServers.getJSONObject(it) }
+            .first { it.getString("tag") == "dns-direct" }
+        assertEquals("local", autoDirect.getString("type"))
+
         val route = cfg.getJSONObject("route")
         assertEquals(2, route.getJSONArray("rule_set").length())
         // Ensure find_process is NOT enabled on Android for lowest CPU/RAM!
@@ -101,13 +131,13 @@ class CoreUnitTests {
         val node = UriParser.parseUri("trojan://pw@de.example.com:443?sni=de.example.com#DE")!!
         val state = PersistedState(
             servers = listOf(node),
-            settings = AppSettings(language = Language.FA, lanShare = true, lanPort = 10888),
+            settings = AppSettings(language = Language.FA, killSwitch = true),
             activeServerId = node.id,
         )
         val blob = BackupCrypto.encryptBackup(state, "StrongPass123")
         val restored = BackupCrypto.decryptBackup(blob, "StrongPass123")
         assertEquals(Language.FA, restored.settings.language)
-        assertEquals(10888, restored.settings.lanPort)
+        assertTrue(restored.settings.killSwitch)
         assertEquals(1, restored.servers.size)
         assertEquals("de.example.com", restored.servers[0].server)
 

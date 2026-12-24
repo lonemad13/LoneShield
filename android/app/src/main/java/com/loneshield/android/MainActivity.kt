@@ -1,6 +1,7 @@
 package com.loneshield.android
 
 import android.Manifest
+import android.content.ComponentCallbacks2
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
@@ -27,7 +28,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
@@ -43,8 +43,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.loneshield.android.ui.AppStateHolder
 import com.loneshield.android.ui.components.LsIcons
@@ -122,50 +124,65 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalLanguage provides settings.language) {
                 LoneShieldTheme(darkMode = settings.darkMode, isRtl = settings.language.isRtl) {
                     val pal = LocalLoneShieldPalette.current
-                    Scaffold(
-                        modifier = Modifier.fillMaxSize().background(pal.bg),
-                        containerColor = pal.bg,
-                        snackbarHost = { SnackbarHost(snackbarHostState) },
-                        topBar = {
-                            TopHeaderBar(
-                                darkMode = settings.darkMode,
-                                langLabel = if (settings.language.isRtl) "EN" else "FA",
-                                onToggleTheme = { holder.updateSettings { it.copy(darkMode = !it.darkMode) } },
-                                onToggleLang = { holder.updateSettings { it.copy(language = it.language.toggle()) } },
-                            )
-                        },
-                        bottomBar = {
-                            BottomNavBar(activeTab = activeTab, onSelect = { activeTab = it })
-                        },
-                    ) { innerPadding ->
-                        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                            when (activeTab) {
-                                0 -> HomeScreen(
-                                    state = state,
-                                    holder = holder,
-                                    onConnectClick = { requestConnectVpn() },
-                                    onOpenServers = { activeTab = 1 },
-                                )
-                                1 -> ServersScreen(
-                                    state = state,
-                                    holder = holder,
-                                    onRequestScanQr = { requestOpenQrScanner() },
-                                )
-                                2 -> RulesScreen(state = state, holder = holder)
-                                else -> ToolsSettingsScreen(
-                                    state = state,
-                                    holder = holder,
-                                    onRequestExportBackup = { pw ->
-                                        pendingBackupPassword = pw
-                                        exportBackupLauncher.launch("loneshield-backup.lsbackup")
-                                    },
-                                    onRequestImportBackup = { pw ->
-                                        pendingBackupPassword = pw
-                                        importBackupLauncher.launch(arrayOf("*/*"))
-                                    },
+                    Box(modifier = Modifier.fillMaxSize().background(pal.bg)) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            // Configs tab (1) uses V2Box's own full-bleed top bar; other tabs use LoneShield header
+                            if (activeTab != 1) {
+                                TopHeaderBar(
+                                    darkMode = settings.darkMode,
+                                    langLabel = if (settings.language.isRtl) "EN" else "FA",
+                                    onToggleTheme = { holder.updateSettings { it.copy(darkMode = !it.darkMode) } },
+                                    onToggleLang = { holder.updateSettings { it.copy(language = it.language.toggle()) } },
                                 )
                             }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                when (activeTab) {
+                                    0 -> HomeScreen(
+                                        state = state,
+                                        holder = holder,
+                                        onConnectClick = { requestConnectVpn() },
+                                        onOpenServers = { activeTab = 1 },
+                                    )
+                                    1 -> ServersScreen(
+                                        state = state,
+                                        holder = holder,
+                                        onRequestScanQr = { requestOpenQrScanner() },
+                                    )
+                                    2 -> RulesScreen(state = state, holder = holder)
+                                    else -> ToolsSettingsScreen(
+                                        state = state,
+                                        holder = holder,
+                                        onRequestExportBackup = { pw ->
+                                            pendingBackupPassword = pw
+                                            exportBackupLauncher.launch("loneshield-backup.lsbackup")
+                                        },
+                                        onRequestImportBackup = { pw ->
+                                            pendingBackupPassword = pw
+                                            importBackupLauncher.launch(arrayOf("*/*"))
+                                        },
+                                    )
+                                }
+                            }
                         }
+
+                        // Snackbar above floating bottom nav
+                        SnackbarHost(
+                            hostState = snackbarHostState,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = 82.dp),
+                        )
+
+                        // V2Box-style Floating Capsule Bottom Navigation Bar
+                        FloatingCapsuleBottomNav(
+                            activeTab = activeTab,
+                            onSelect = { activeTab = it },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(horizontal = 18.dp, vertical = 10.dp),
+                        )
                     }
 
                     if (showQrScanner) {
@@ -189,7 +206,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         holder.onBackground()
+        holder.trimUiMemory()
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN && ::holder.isInitialized) {
+            holder.trimUiMemory()
+        }
     }
 
     override fun onDestroy() {
@@ -283,58 +308,57 @@ private fun TopHeaderBar(
 }
 
 @Composable
-private fun BottomNavBar(
+private fun FloatingCapsuleBottomNav(
     activeTab: Int,
     onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val pal = LocalLoneShieldPalette.current
     val items = listOf(
-        Triple(0, LsIcons.Shield, tr("Home", "خانه")),
-        Triple(1, LsIcons.Servers, tr("Servers", "سرورها")),
+        Triple(0, LsIcons.Home, tr("Home", "خانه")),
+        Triple(1, LsIcons.MenuList, tr("Configs", "سرورها")),
         Triple(2, LsIcons.Rules, tr("Rules", "قوانین")),
-        Triple(3, LsIcons.Tools, tr("Tools", "تنظیمات")),
+        Triple(3, LsIcons.SettingsGear, tr("Settings", "تنظیمات")),
     )
+    val capsuleBg = if (pal.isDark) Color(0xEB15151E) else Color(0xF5FFFFFF)
+    val selectedPillBg = if (pal.isDark) Color(0xFF252534) else pal.primarySubtle
+    val borderCol = if (pal.isDark) Color(0xFF323244) else pal.borderStrong
+
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .background(pal.surface)
-            .border(1.dp, pal.border)
-            .navigationBarsPadding()
-            .padding(vertical = 8.dp, horizontal = 6.dp),
-        horizontalArrangement = Arrangement.SpaceAround,
+            .clip(RoundedCornerShape(50))
+            .background(capsuleBg)
+            .border(1.dp, borderCol, RoundedCornerShape(50))
+            .padding(horizontal = 6.dp, vertical = 5.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         for ((idx, icon, label) in items) {
-            BottomNavItem(icon = icon, label = label, selected = activeTab == idx) { onSelect(idx) }
+            val selected = activeTab == idx
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(50))
+                    .background(if (selected) selectedPillBg else Color.Transparent)
+                    .clickable { onSelect(idx) }
+                    .padding(vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = if (selected) pal.primaryBright else pal.text,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = label,
+                    color = if (selected) pal.primaryBright else pal.text,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                )
+            }
         }
-    }
-}
-
-@Composable
-private fun BottomNavItem(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val pal = LocalLoneShieldPalette.current
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(if (selected) pal.primarySubtle else pal.surface)
-            .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = if (selected) pal.primaryBright else pal.textMuted,
-            modifier = Modifier.size(21.dp),
-        )
-        Text(
-            text = label,
-            color = if (selected) pal.primaryBright else pal.textMuted,
-            style = MaterialTheme.typography.labelSmall,
-        )
     }
 }

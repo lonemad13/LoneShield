@@ -16,13 +16,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Pure sing-box 1.14.8 JSON config compiler optimized specifically for low-RAM Android `libbox`.
- * - Uses `gvisor` TUN stack + `cache_file` + zero `find_process` overhead (Android split
- *   tunneling is enforced natively at kernel VpnService level via `addAllowedApplication` /
- *   `addDisallowedApplication`!).
- * - Supports all 7 protocols, Smart Iran Routing (`geoip-ir.srs` & `geosite-ir.srs`), all 5 packs,
- *   anti-DNS-poisoning split DNS, IPv6 leak blocking, `urltest` auto-fastest, internal `probe-in`
- *   for exact Real Delay measurement, and optional Hotspot/LAN proxy sharing.
+ * Pure sing-box 1.14.8 JSON config compiler optimized for low-RAM Android `libbox`:
+ * - Always resolves physical DNS IP cleanly (`input.directDns`) so relay domains & Iranian sites
+ *   never stall on missing `/etc/resolv.conf`.
+ * - Disables redundant `independent_cache` and desktop `find_process` to slash Go heap footprint.
+ * - Supports all 7 protocols, Smart Iran Routing, 5 packs, anti-DNS-poisoning split DNS, IPv6 leak
+ *   blocking, `urltest` auto-fastest, internal `probe-in` for exact 1-RTT Real Delay, and an
+ *   ultra-lean fail-closed Kill Switch blackhole config.
  */
 object SingBoxConfigCompiler {
     const val OUTBOUND_DIRECT = "direct"
@@ -87,7 +87,7 @@ object SingBoxConfigCompiler {
                 put("tag", OUTBOUND_PROXY)
                 put("outbounds", tags)
                 put("url", settings.pingTestUrl.ifBlank { "http://cp.cloudflare.com/generate_204" })
-                put("interval", "3m")
+                put("interval", "5m")
                 put("tolerance", 60)
             })
         } else {
@@ -98,7 +98,7 @@ object SingBoxConfigCompiler {
             usedNodes.add(single)
         }
 
-        // Inbounds: Android TUN + internal probe-in + optional Hotspot LAN mixed-in
+        // Inbounds: Android TUN + internal loopback probe-in (LAN sharing removed per user request)
         val inbounds = JSONArray()
         val tunAddr = JSONArray().put("172.19.0.1/30")
         if (settings.blockIpv6Leaks) tunAddr.put("fdfe:dcba:9876::1/126")
@@ -123,17 +123,6 @@ object SingBoxConfigCompiler {
             put("listen_port", input.probePort)
             put("users", JSONArray().put(JSONObject().put("username", PROBE_AUTH_USER).put("password", input.probeSecret)))
         })
-        if (settings.lanShare) {
-            inbounds.put(JSONObject().apply {
-                put("type", "mixed")
-                put("tag", "lan-in")
-                put("listen", "0.0.0.0")
-                put("listen_port", settings.lanPort.coerceIn(1024, 65535))
-                if (settings.lanAuth && settings.lanPassword.isNotBlank()) {
-                    put("users", JSONArray().put(JSONObject().put("username", settings.lanUser.ifBlank { "loneshield" }).put("password", settings.lanPassword)))
-                }
-            })
-        }
 
         // Expand built-in packs + user custom rules
         val effectiveRules = mutableListOf<RoutingRule>()
@@ -148,28 +137,28 @@ object SingBoxConfigCompiler {
         }
 
         val dnsStrategy = if (settings.blockIpv6Leaks) "ipv4_only" else "prefer_ipv4"
-        val directDnsIp = input.directDns.trim().takeIf { it.isNotEmpty() && !it.equals(AUTO_DNS, true) }
-            ?: FALLBACK_DIRECT_DNS
+        // CRITICAL FIX: honor resolved `input.directDns` IP! Only emit `"type": "local"` if explicitly `"auto"`.
+        val resolvedDirectDns = input.directDns.trim()
+        val directServerObj = if (resolvedDirectDns.equals(AUTO_DNS, true) || resolvedDirectDns.isEmpty()) {
+            JSONObject().put("tag", DNS_DIRECT).put("type", "local")
+        } else if (isIpLiteral(resolvedDirectDns)) {
+            JSONObject().put("tag", DNS_DIRECT).put("type", "udp").put("server", resolvedDirectDns)
+        } else {
+            JSONObject().put("tag", DNS_DIRECT).put("type", "udp").put("server", FALLBACK_DIRECT_DNS)
+        }
 
         val dnsServers = JSONArray().apply {
-            // Proxy DNS (anti-poisoning DoT / DoH / UDP detoured through proxy)
             put(buildProxyDnsServer(settings.proxyDns, settings.proxyDnsProtocol))
-            // Direct DNS (platform local or configured ISP IP)
-            if (settings.directDns.equals(AUTO_DNS, true)) {
-                put(JSONObject().put("tag", DNS_DIRECT).put("type", "local"))
-            } else {
-                put(JSONObject().put("tag", DNS_DIRECT).put("type", "udp").put("server", directDnsIp))
-            }
+            put(directServerObj)
         }
 
         val dnsRules = JSONArray()
-        // Bootstrap relay hostnames via direct DNS so proxy can dial cleanly
+        // Bootstrap relay hostnames via direct DNS so proxy can connect cleanly without loop!
         val relayDomains = usedNodes.map { it.server.trim().lowercase() }
             .filter { it.isNotEmpty() && !isIpLiteral(it) }.distinct()
         if (relayDomains.isNotEmpty()) {
             dnsRules.put(JSONObject().put("domain", JSONArray(relayDomains)).put("action", "route").put("server", DNS_DIRECT))
         }
-        // Probe inbound always resolves through proxy DNS
         dnsRules.put(JSONObject().put("inbound", JSONArray().put(INBOUND_PROBE)).put("action", "route").put("server", DNS_PROXY))
 
         val ruleSets = JSONArray()
@@ -208,7 +197,7 @@ object SingBoxConfigCompiler {
         routeRules.put(JSONObject().put("inbound", JSONArray().put(INBOUND_PROBE)).put("outbound", OUTBOUND_PROXY))
         routeRules.put(JSONObject().put("ip_is_private", true).put("outbound", OUTBOUND_DIRECT))
 
-        // Block rules ALWAYS come first (even before Iran!)
+        // Block rules ALWAYS come first
         emitGroupedRules(effectiveRules.filter { it.action == RuleAction.BLOCK }, routeRules)
 
         if (settings.blockIpv6Leaks) {
@@ -220,9 +209,6 @@ object SingBoxConfigCompiler {
             irRules.add(JSONObject().put("domain_suffix", JSONArray().put("ir")).put("outbound", OUTBOUND_DIRECT))
             if (hasDatasets) {
                 irRules.add(JSONObject().put("rule_set", JSONArray().put("geosite-ir")).put("outbound", OUTBOUND_DIRECT))
-                if (settings.lanShare) {
-                    irRules.add(JSONObject().put("inbound", JSONArray().put("lan-in")).put("action", "resolve").put("strategy", dnsStrategy))
-                }
                 irRules.add(JSONObject().put("rule_set", JSONArray().put("geoip-ir")).put("outbound", OUTBOUND_DIRECT))
             }
             val nonBlock = effectiveRules.filter { it.action != RuleAction.BLOCK }
@@ -234,7 +220,6 @@ object SingBoxConfigCompiler {
                 emitGroupedRules(nonBlock, routeRules)
             }
         } else {
-            // Global mode still honors explicit user Direct/Proxy custom rules
             emitGroupedRules(input.rules.filter { it.enabled && it.action != RuleAction.BLOCK && it.kind != RuleKind.PROCESS_NAME }, routeRules)
         }
 
@@ -247,13 +232,13 @@ object SingBoxConfigCompiler {
         }
 
         val root = JSONObject().apply {
-            put("log", JSONObject().put("level", settings.logLevel).put("timestamp", true))
+            put("log", JSONObject().put("level", settings.logLevel.ifBlank { "error" }).put("timestamp", true))
             put("dns", JSONObject().apply {
                 put("servers", dnsServers)
                 put("rules", dnsRules)
                 put("final", if (settings.dnsPrivate) DNS_PROXY else DNS_DIRECT)
                 put("strategy", dnsStrategy)
-                put("independent_cache", true)
+                put("independent_cache", false)
             })
             put("inbounds", inbounds)
             put("outbounds", outbounds)
@@ -271,6 +256,9 @@ object SingBoxConfigCompiler {
         return JSONObject().apply {
             put("tag", DNS_PROXY)
             put("detour", OUTBOUND_PROXY)
+            if (!isIpLiteral(cleaned)) {
+                put("domain_resolver", DNS_DIRECT)
+            }
             when (proto) {
                 DnsProtocol.UDP -> {
                     put("type", "udp")

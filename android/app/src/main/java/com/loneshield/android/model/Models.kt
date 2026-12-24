@@ -2,7 +2,6 @@ package com.loneshield.android.model
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.security.SecureRandom
 import java.util.UUID
 
 const val STATE_SCHEMA_VERSION = 1
@@ -15,14 +14,6 @@ const val DEFAULT_GEOSITE_URL = "https://raw.githubusercontent.com/Chocolate4U/I
 fun newId(): String = UUID.randomUUID().toString()
 fun nowMs(): Long = System.currentTimeMillis()
 fun nowSecs(): Long = nowMs() / 1000L
-
-fun generateLanPassword(): String {
-    val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
-    val rng = SecureRandom()
-    return buildString(10) {
-        repeat(10) { append(alphabet[rng.nextInt(alphabet.length)]) }
-    }
-}
 
 enum class Language(val wire: String) {
     EN("en"),
@@ -306,8 +297,9 @@ data class AppSettings(
     val geoipUrl: String = DEFAULT_GEOIP_URL,
     val geositeUrl: String = DEFAULT_GEOSITE_URL,
     val autoUpdateDatasets: Boolean = true,
-    val logLevel: String = "warn",
+    val logLevel: String = "error",
     val mtu: Int = 1400,
+    val killSwitch: Boolean = false,
     val blockIpv6Leaks: Boolean = true,
     val tlsFragmentDefault: Boolean = false,
     val autoSelectFastest: Boolean = false,
@@ -317,16 +309,10 @@ data class AppSettings(
     val pingTestUrl: String = DEFAULT_PING_URL,
     val enabledPacks: List<String> = listOf("iran_apps"),
     val appSplitMode: AppSplitMode = AppSplitMode.ALL_APPS,
-    /** Package names selected for whitelist (ONLY_SELECTED) or excluded (ALL_APPS). */
+    /** Package names selected for whitelist (ONLY_SELECTED). */
     val splitTunnelApps: List<String> = emptyList(),
     /** Package names excluded from VPN when appSplitMode == ALL_APPS. */
     val excludedApps: List<String> = emptyList(),
-    /** Optional LAN / Hotspot mixed HTTP+SOCKS5 proxy share on 0.0.0.0:<lanPort>. */
-    val lanShare: Boolean = false,
-    val lanPort: Int = 10809,
-    val lanAuth: Boolean = true,
-    val lanUser: String = "loneshield",
-    val lanPassword: String = "",
 )
 
 data class PersistedState(
@@ -661,6 +647,7 @@ object StateCodec {
         put("autoUpdateDatasets", s.autoUpdateDatasets)
         put("logLevel", s.logLevel)
         put("mtu", s.mtu)
+        put("killSwitch", s.killSwitch)
         put("blockIpv6Leaks", s.blockIpv6Leaks)
         put("tlsFragmentDefault", s.tlsFragmentDefault)
         put("autoSelectFastest", s.autoSelectFastest)
@@ -672,11 +659,6 @@ object StateCodec {
         put("appSplitMode", s.appSplitMode.wire)
         put("splitTunnelApps", JSONArray(s.splitTunnelApps))
         put("excludedApps", JSONArray(s.excludedApps))
-        put("lanShare", s.lanShare)
-        put("lanPort", s.lanPort)
-        put("lanAuth", s.lanAuth)
-        put("lanUser", s.lanUser)
-        put("lanPassword", s.lanPassword)
     }
 
     private fun decodeSettings(o: JSONObject): AppSettings {
@@ -699,8 +681,9 @@ object StateCodec {
             geoipUrl = o.optNonBlank("geoipUrl") ?: DEFAULT_GEOIP_URL,
             geositeUrl = o.optNonBlank("geositeUrl") ?: DEFAULT_GEOSITE_URL,
             autoUpdateDatasets = o.optBoolean("autoUpdateDatasets", true),
-            logLevel = o.optNonBlank("logLevel") ?: "warn",
+            logLevel = o.optNonBlank("logLevel") ?: "error",
             mtu = o.optInt("mtu", 1400).coerceIn(1280, 1500),
+            killSwitch = o.optBoolean("killSwitch", false),
             blockIpv6Leaks = o.optBoolean("blockIpv6Leaks", true),
             tlsFragmentDefault = o.optBoolean("tlsFragmentDefault", false),
             autoSelectFastest = o.optBoolean("autoSelectFastest", false),
@@ -712,11 +695,6 @@ object StateCodec {
             appSplitMode = AppSplitMode.fromWire(o.optString("appSplitMode", "all_apps")),
             splitTunnelApps = splitApps,
             excludedApps = excludedApps,
-            lanShare = o.optBoolean("lanShare", false),
-            lanPort = o.optInt("lanPort", 10809).coerceIn(1024, 65535),
-            lanAuth = o.optBoolean("lanAuth", true),
-            lanUser = o.optNonBlank("lanUser") ?: "loneshield",
-            lanPassword = o.optString("lanPassword", ""),
         )
     }
 

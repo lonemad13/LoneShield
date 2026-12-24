@@ -39,16 +39,16 @@ data class LoneShieldPalette(
 
 val DarkPalette = LoneShieldPalette(
     isDark = true,
-    bg = Color(0xFF090714),
-    surface = Color(0xFF120F24),
-    surfaceElevated = Color(0xFF1B1632),
-    border = Color(0xFF282247),
-    borderStrong = Color(0xFF3E356B),
-    text = Color(0xFFF3F1FF),
-    textMuted = Color(0xFF9F98C4),
+    bg = Color(0xFF05050A),
+    surface = Color(0xFF13131C),
+    surfaceElevated = Color(0xFF1C1C29),
+    border = Color(0xFF28263A),
+    borderStrong = Color(0xFF3E3A5C),
+    text = Color(0xFFF4F3FA),
+    textMuted = Color(0xFF9895B0),
     primary = Color(0xFF8B5CF6),
-    primaryBright = Color(0xFFA78BFA),
-    primarySubtle = Color(0x268B5CF6),
+    primaryBright = Color(0xFF7DD3FC),
+    primarySubtle = Color(0x2B38BDF8),
     success = Color(0xFF10B981),
     warning = Color(0xFFF59E0B),
     danger = Color(0xFFEF4444),
@@ -57,16 +57,16 @@ val DarkPalette = LoneShieldPalette(
 
 val LightPalette = LoneShieldPalette(
     isDark = false,
-    bg = Color(0xFFF6F4FC),
+    bg = Color(0xFFF4F4F9),
     surface = Color(0xFFFFFFFF),
-    surfaceElevated = Color(0xFFF0ECF9),
-    border = Color(0xFFE3DCF5),
-    borderStrong = Color(0xFFCBBEEB),
-    text = Color(0xFF18122B),
-    textMuted = Color(0xFF635A85),
+    surfaceElevated = Color(0xFFECEBF5),
+    border = Color(0xFFDFDDF0),
+    borderStrong = Color(0xFFC5C0E2),
+    text = Color(0xFF141224),
+    textMuted = Color(0xFF64607E),
     primary = Color(0xFF7C3AED),
-    primaryBright = Color(0xFF8B5CF6),
-    primarySubtle = Color(0x1A7C3AED),
+    primaryBright = Color(0xFF0284C7),
+    primarySubtle = Color(0x1F0284C7),
     success = Color(0xFF059669),
     warning = Color(0xFFD97706),
     danger = Color(0xFFDC2626),
@@ -75,11 +75,9 @@ val LightPalette = LoneShieldPalette(
 
 val LocalLoneShieldPalette = staticCompositionLocalOf { DarkPalette }
 
+/** Load variable font ONCE (instead of 4 duplicate instances) to slash Compose glyph-atlas RAM! */
 val VazirmatnFamily = FontFamily(
-    Font(R.font.vazirmatn, FontWeight.Normal),
-    Font(R.font.vazirmatn, FontWeight.Medium),
-    Font(R.font.vazirmatn, FontWeight.SemiBold),
-    Font(R.font.vazirmatn, FontWeight.Bold),
+    Font(R.font.vazirmatn),
 )
 
 private val LoneShieldTypography = Typography(

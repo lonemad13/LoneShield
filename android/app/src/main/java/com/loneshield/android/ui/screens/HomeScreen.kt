@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -79,7 +80,7 @@ fun HomeScreen(
         targetValue = when (vpn.state) {
             VpnState.CONNECTED -> pal.success
             VpnState.STARTING, VpnState.STOPPING -> pal.warning
-            VpnState.ERROR -> pal.danger
+            VpnState.ERROR, VpnState.KILL_SWITCH_LOCKED -> pal.danger
             VpnState.DISCONNECTED -> pal.primary
         },
         label = "orb",
@@ -122,6 +123,7 @@ fun HomeScreen(
                         VpnState.CONNECTED -> tr("Protected · Connected", "محافظت‌شده · متصل")
                         VpnState.STARTING -> tr("Connecting...", "در حال اتصال...")
                         VpnState.STOPPING -> tr("Disconnecting...", "در حال قطع...")
+                        VpnState.KILL_SWITCH_LOCKED -> tr("Kill Switch Locked", "کیل‌سوئیچ فعال · شبکه قفل")
                         VpnState.ERROR -> tr("Connection Error", "خطا در اتصال")
                         VpnState.DISCONNECTED -> tr("Not Connected", "متصل نیست")
                     }
@@ -138,7 +140,11 @@ fun HomeScreen(
                         .background(orbColor.copy(alpha = 0.14f))
                         .border(2.dp, orbColor.copy(alpha = 0.55f), CircleShape)
                         .clickable {
-                            if (vpn.state.isActive) holder.stopVpn() else onConnectClick()
+                            when {
+                                vpn.state == VpnState.KILL_SWITCH_LOCKED -> holder.unlockKillSwitch()
+                                vpn.state.isActive -> holder.stopVpn()
+                                else -> onConnectClick()
+                            }
                         },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -150,7 +156,7 @@ fun HomeScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = LsIcons.Power,
+                            imageVector = if (vpn.state == VpnState.KILL_SWITCH_LOCKED) LsIcons.Lock else LsIcons.Power,
                             contentDescription = "Toggle VPN",
                             tint = Color.White,
                             modifier = Modifier.size(44.dp),
@@ -160,7 +166,15 @@ fun HomeScreen(
 
                 Spacer(Modifier.height(14.dp))
 
-                if (vpn.state == VpnState.CONNECTED && vpn.connectedAtMs > 0L) {
+                if (vpn.state == VpnState.KILL_SWITCH_LOCKED) {
+                    Text(
+                        text = tr("Traffic blocked to prevent leaks · Tap orb to unlock", "ترافیک برای جلوگیری از نشت مسدود شد · برای باز کردن لمس کنید"),
+                        color = pal.danger,
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                } else if (vpn.state == VpnState.CONNECTED && vpn.connectedAtMs > 0L) {
                     val elapsed = formatDuration((nowTick - vpn.connectedAtMs).coerceAtLeast(0L))
                     val memLabel = if (vpn.memoryBytes > 0L) " · RAM ${formatBytes(vpn.memoryBytes)}" else ""
                     Text(
@@ -297,6 +311,12 @@ fun HomeScreen(
                 },
             )
             QuickSwitchRow(
+                title = tr("Kill Switch", "کیل‌سوئیچ"),
+                subtitle = tr("Block traffic if tunnel drops unexpectedly", "مسدودسازی شبکه هنگام قطع ناگهانی تونل"),
+                checked = settings.killSwitch,
+                onCheckedChange = { on -> holder.updateSettings { it.copy(killSwitch = on) } },
+            )
+            QuickSwitchRow(
                 title = tr("Auto Fastest Server", "انتخاب خودکار سریع‌ترین سرور"),
                 subtitle = tr("Native sing-box urltest", "تست خودکار هوشمند"),
                 checked = settings.autoSelectFastest,
@@ -358,6 +378,7 @@ fun HomeScreen(
                 }
             }
         }
+        Spacer(Modifier.navigationBarsPadding().height(92.dp))
     }
 }
 

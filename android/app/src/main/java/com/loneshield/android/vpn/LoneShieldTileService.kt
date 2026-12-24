@@ -88,11 +88,12 @@ class LoneShieldTileService : TileService() {
             tile.subtitle = when (currentState) {
                 VpnState.CONNECTED -> currentServer.ifBlank { "Connected" }
                 VpnState.STARTING -> "Connecting..."
+                VpnState.KILL_SWITCH_LOCKED -> "Kill Switch"
                 else -> "Off"
             }
         }
         tile.state = when (currentState) {
-            VpnState.CONNECTED, VpnState.STARTING -> Tile.STATE_ACTIVE
+            VpnState.CONNECTED, VpnState.STARTING, VpnState.KILL_SWITCH_LOCKED -> Tile.STATE_ACTIVE
             else -> Tile.STATE_INACTIVE
         }
         tile.updateTile()

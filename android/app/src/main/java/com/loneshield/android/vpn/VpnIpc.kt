@@ -7,9 +7,10 @@ enum class VpnState(val code: Int) {
     STARTING(1),
     CONNECTED(2),
     STOPPING(3),
-    ERROR(4);
+    ERROR(4),
+    KILL_SWITCH_LOCKED(5);
 
-    val isActive: Boolean get() = this == STARTING || this == CONNECTED
+    val isActive: Boolean get() = this == STARTING || this == CONNECTED || this == KILL_SWITCH_LOCKED
 
     companion object {
         fun fromCode(code: Int): VpnState = entries.find { it.code == code } ?: DISCONNECTED
@@ -72,6 +73,7 @@ data class VpnStatusSnapshot(
 object VpnIpc {
     const val ACTION_START = "com.loneshield.android.vpn.START"
     const val ACTION_STOP = "com.loneshield.android.vpn.STOP"
+    const val ACTION_UNLOCK_KILL_SWITCH = "com.loneshield.android.vpn.UNLOCK_KS"
     const val ACTION_STATE_BROADCAST = "com.loneshield.android.vpn.STATE_CHANGED"
 
     const val MSG_REGISTER_CLIENT = 1

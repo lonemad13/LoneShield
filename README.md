@@ -89,7 +89,7 @@ All installers bundle `sing-box` automatically and include a `.sha256` checksum 
 #### Android (7.0+)
 - **Recommended (most modern phones):** Download **`LoneShield_1.0.0_android-arm64-v8a.apk`**
 - **Universal (arm64 + armv7):** Download **`LoneShield_1.0.0_android-universal.apk`**
-- Built with an isolated `:vpn` service process, `sing-box` `with_low_memory` core + `28 MiB` Go memory cap, screen-off pause/wake, native kernel Per-App Split Tunneling (with automatic Iranian banking & messenger bypass), Camera QR scanner, Quick Settings Tile, and `.lsbackup` compatibility with Windows & Linux!
+- Built with an isolated `:vpn` service process, `sing-box` `with_low_memory` core (`GOGC=20`, `GOMEMLIMIT=16MiB`, `20 MiB` OOM cap, zero `clash_api`), screen-off pause/wake, fail-closed in-app **Kill Switch**, V2Box-style grouped Configs UI, native kernel Per-App Split Tunneling (with automatic Iranian banking & messenger bypass), Camera QR scanner, Quick Settings Tile, and `.lsbackup` compatibility with Windows & Linux!
 
 ### Features
 
@@ -180,7 +180,7 @@ bash scripts/build-linux-packages.sh 1.0.0 target/release/loneshield dist/bin/si
 **اندروید (نسخه ۷ به بالا):**
 - **پیشنهادی (اغلب گوشی‌های جدید):** فایل **`LoneShield_1.0.0_android-arm64-v8a.apk`**
 - **همگانی (همه پردازنده‌ها):** فایل **`LoneShield_1.0.0_android-universal.apk`**
-- مجهز به پردازش مجزای `:vpn` با محدودیت رم ۲۸ مگابایتی (`with_low_memory`)، توقف خودکار در خاموشی صفحه برای حفظ باتری، اسکنر QR دوربین، کاشی تنظیمات سریع، تفکیک اپلیکیشن‌های گوشی و همراه بانک‌های ایرانی، و سازگاری کامل بکاپ `.lsbackup` با ویندوز و لینوکس!
+- مجهز به پردازش مجزای `:vpn` با تنظیمات رم فوق‌العاده کم (`GOGC=20` و `GOMEMLIMIT=16MiB`)، **کیل‌سوئیچ واقعی درون‌برنامه‌ای**، صفحه سرورهای گروه‌بندی‌شده مشابه V2Box، توقف خودکار در خاموشی صفحه برای حفظ باتری، اسکنر QR دوربین، کاشی تنظیمات سریع، تفکیک اپلیکیشن‌های گوشی و همراه بانک‌های ایرانی، و سازگاری کامل بکاپ `.lsbackup` با ویندوز و لینوکس!
 
 ### امکانات کاربردی
 

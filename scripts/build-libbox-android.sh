@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Compiles official sing-box libbox.aar for Android (arm64-v8a + armeabi-v7a) with `with_low_memory`
-# enabled and unused enterprise protocols omitted for minimal APK size and lowest mobile RAM usage.
+# enabled and unused desktop/enterprise modules (clash_api, tailscale, openvpn, usbip) omitted for
+# minimal APK size and lowest mobile RAM footprint.
 set -euo pipefail
 
 VERSION="${1:-1.14.8}"
@@ -39,13 +40,13 @@ echo "Cloning SagerNet/sing-box v${VERSION} ..."
 git clone --depth 1 --branch "v${VERSION}" https://github.com/SagerNet/sing-box.git "${WORK_DIR}/sing-box"
 
 cd "${WORK_DIR}/sing-box"
-# Ensure gomobile package is linked in go.mod / bind environment cleanly
 go mod download
 
-TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_low_memory,badlinkname,tfogo_checklinkname0"
+# Omit with_clash_api, with_tailscale, with_openvpn, with_openconnect, with_usbip, with_naive_outbound
+TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_low_memory,badlinkname,tfogo_checklinkname0"
 LDFLAGS="-s -w -buildid= -X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' -checklinkname=0"
 
-echo "Binding lean libbox.aar (arm64 + arm, with_low_memory) ..."
+echo "Binding ultra-lean libbox.aar (arm64 + arm, with_low_memory, no clash_api) ..."
 gomobile bind -v \
   -o "${OUT_ABS}" \
   -target "android/arm64,android/arm" \

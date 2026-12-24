@@ -12,8 +12,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -46,10 +46,10 @@ import com.loneshield.android.model.DnsProtocol
 import com.loneshield.android.model.Language
 import com.loneshield.android.ui.AppStateHolder
 import com.loneshield.android.ui.UiState
-import com.loneshield.android.ui.components.QrCodeImage
 import com.loneshield.android.ui.i18n.LocalLanguage
 import com.loneshield.android.ui.i18n.tr
 import com.loneshield.android.ui.theme.LocalLoneShieldPalette
+import com.loneshield.android.vpn.VpnState
 
 @Composable
 fun ToolsSettingsScreen(
@@ -123,16 +123,27 @@ fun ToolsSettingsScreen(
             }
         }
 
-        // ─── Native Android Kill Switch Shortcut ───
-        SectionCard(title = tr("Android Always-On VPN & Kill Switch", "کیل‌سوئیچ بومی اندروید")) {
-            Text(
-                text = tr(
-                    "Android provides a kernel-level Kill Switch built into VPN Settings (enable 'Always-on VPN' and 'Block connections without VPN').",
-                    "اندروید کیل‌سوئیچ سطح کرنل داخلی دارد؛ با دکمه زیر وارد تنظیمات VPN گوشی شده و گزینه‌های Always-on VPN و Block connections without VPN را فعال کنید.",
+        // ─── In-App Kill Switch + Optional Android Always-On Shortcut ───
+        SectionCard(title = tr("Kill Switch", "کیل‌سوئیچ (محافظت ضدنشت)")) {
+            QuickSwitchRow(
+                title = tr("Enable Kill Switch", "فعال‌سازی کیل‌سوئیچ"),
+                subtitle = tr(
+                    "Fail-closed blackhole TUN blocks all traffic if the VPN fails or drops unexpectedly.",
+                    "در صورت قطع ناگهانی یا خطای تونل، تمام ترافیک مسدود می‌ماند تا آی‌پی واقعی نشت نکند.",
                 ),
-                color = pal.textMuted,
-                style = MaterialTheme.typography.bodySmall,
+                checked = settings.killSwitch,
+                onCheckedChange = { on -> holder.updateSettings { it.copy(killSwitch = on) } },
             )
+            if (state.vpn.state == VpnState.KILL_SWITCH_LOCKED) {
+                Button(
+                    onClick = { holder.unlockKillSwitch() },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ButtonDefaults.buttonColors(containerColor = pal.danger),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text(tr("Unlock Network Now", "باز کردن قفل شبکه"), color = Color.White)
+                }
+            }
             OutlinedButton(
                 onClick = {
                     runCatching {
@@ -141,36 +152,7 @@ fun ToolsSettingsScreen(
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(tr("Open Android VPN Settings", "باز کردن تنظیمات VPN اندروید"), color = pal.primaryBright)
-            }
-        }
-
-        // ─── Hotspot / LAN Proxy Sharing ───
-        SectionCard(title = tr("Hotspot & LAN Sharing", "اشتراک شبکه محلی (Hotspot / LAN)")) {
-            QuickSwitchRow(
-                title = tr("Enable LAN Proxy Listener", "فعال‌سازی اشتراک پروکسی محلی"),
-                subtitle = tr(
-                    "Share VPN on 0.0.0.0:${settings.lanPort} (HTTP & SOCKS5)",
-                    "اشتراک پروکسی HTTP/SOCKS5 روی پورت ${settings.lanPort}",
-                ),
-                checked = settings.lanShare,
-                onCheckedChange = { on -> holder.updateSettings { it.copy(lanShare = on) } },
-            )
-            if (settings.lanShare) {
-                val lanIp = remember(settings.lanShare) { holder.localLanIpv4() ?: "192.168.43.1" }
-                val proxyUri = if (settings.lanAuth && settings.lanPassword.isNotBlank()) {
-                    "http://${settings.lanUser}:${settings.lanPassword}@$lanIp:${settings.lanPort}"
-                } else {
-                    "http://$lanIp:${settings.lanPort}"
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    QrCodeImage(proxyUri, modifier = Modifier.size(160.dp))
-                    Spacer(Modifier.height(6.dp))
-                    Text("$lanIp:${settings.lanPort}", color = pal.primaryBright, style = MaterialTheme.typography.titleMedium)
-                    if (settings.lanAuth) {
-                        Text("${settings.lanUser} / ${settings.lanPassword}", color = pal.textMuted, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
+                Text(tr("Android Always-on VPN Settings", "تنظیمات Always-on VPN اندروید"), color = pal.primaryBright)
             }
         }
 
@@ -283,6 +265,7 @@ fun ToolsSettingsScreen(
                 }
             }
         }
+        Spacer(Modifier.navigationBarsPadding().height(92.dp))
     }
 
     if (showLogsDialog) {

@@ -29,7 +29,6 @@ import com.loneshield.android.model.RuleAction
 import com.loneshield.android.model.RuleKind
 import com.loneshield.android.model.ServerNode
 import com.loneshield.android.model.Subscription
-import com.loneshield.android.model.generateLanPassword
 import com.loneshield.android.model.newId
 import com.loneshield.android.parser.ImportParser
 import com.loneshield.android.parser.SubscriptionFetcher
@@ -49,8 +48,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.net.Inet4Address
-import java.net.NetworkInterface
 
 data class InstalledAppItem(
     val packageName: String,
@@ -128,19 +125,14 @@ class AppStateHolder(private val appContext: Context) {
         scope.launch {
             val (loaded, warn) = withContext(Dispatchers.IO) { store.load() }
             val ds = withContext(Dispatchers.IO) { datasetMgr.status() }
-            var initial = loaded
-            if (initial.settings.lanPassword.isBlank()) {
-                initial = initial.copy(settings = initial.settings.copy(lanPassword = generateLanPassword()))
-                withContext(Dispatchers.IO) { store.save(initial) }
-            }
-            _ui.update { it.copy(persisted = initial, datasets = ds, toastMessage = warn) }
+            _ui.update { it.copy(persisted = loaded, datasets = ds, toastMessage = warn) }
 
             // Background daily dataset refresh (non-blocking)
-            if (initial.settings.autoUpdateDatasets && datasetMgr.needsDailyRefresh()) {
+            if (loaded.settings.autoUpdateDatasets && datasetMgr.needsDailyRefresh()) {
                 refreshDatasets(silent = true)
             }
             // Optional startup subscription refresh + ping
-            if (initial.settings.autoRefreshOnStartup && initial.subscriptions.isNotEmpty()) {
+            if (loaded.settings.autoRefreshOnStartup && loaded.subscriptions.isNotEmpty()) {
                 refreshAllSubscriptions(silent = true, pingAfter = true)
             }
         }
@@ -167,6 +159,24 @@ class AppStateHolder(private val appContext: Context) {
     fun clearInstalledAppsCache() {
         // Free PackageManager list memory as soon as the app picker closes
         _ui.update { it.copy(installedApps = emptyList()) }
+    }
+
+    /** Called on `onTrimMemory` / backgrounding to minimize UI process RSS. */
+    fun trimUiMemory() {
+        _ui.update {
+            it.copy(
+                installedApps = emptyList(),
+                logs = emptyList(),
+                diagnostics = null,
+            )
+        }
+    }
+
+    fun unlockKillSwitch() {
+        val intent = Intent(appContext, LoneShieldVpnService::class.java)
+            .setAction(VpnIpc.ACTION_UNLOCK_KILL_SWITCH)
+        appContext.startService(intent)
+        showToast("Kill Switch unlocked")
     }
 
     fun destroy() {
@@ -222,12 +232,44 @@ class AppStateHolder(private val appContext: Context) {
         }
     }
 
+    fun updateServer(updated: ServerNode) {
+        mutateState { st ->
+            st.copy(servers = st.servers.map { if (it.id == updated.id) updated else it })
+        }
+        showToast("Saved ${updated.name}")
+    }
+
     fun deleteServer(id: String) {
         mutateState { st ->
             val rem = st.servers.filterNot { it.id == id }
             val nextActive = if (st.activeServerId == id) rem.firstOrNull()?.id else st.activeServerId
             st.copy(servers = rem, activeServerId = nextActive)
         }
+    }
+
+    fun deleteUnreachableServers() {
+        val lats = _ui.value.latencies
+        val deadIds = lats.filterValues { it == null }.keys
+        if (deadIds.isEmpty()) {
+            showToast("No unreachable servers to remove")
+            return
+        }
+        mutateState { st ->
+            val rem = st.servers.filterNot { deadIds.contains(it.id) }
+            val nextActive = if (rem.any { it.id == st.activeServerId }) st.activeServerId else rem.firstOrNull()?.id
+            st.copy(servers = rem, activeServerId = nextActive)
+        }
+        _ui.update { it.copy(latencies = it.latencies - deadIds) }
+        showToast("Removed ${deadIds.size} unreachable server(s)")
+    }
+
+    fun deleteLocalServers() {
+        mutateState { st ->
+            val rem = st.servers.filter { it.subscriptionId != null }
+            val nextActive = if (rem.any { it.id == st.activeServerId }) st.activeServerId else rem.firstOrNull()?.id
+            st.copy(servers = rem, activeServerId = nextActive)
+        }
+        showToast("Cleared local servers")
     }
 
     fun deleteSubscription(subId: String) {
@@ -320,16 +362,46 @@ class AppStateHolder(private val appContext: Context) {
         }
     }
 
-    fun pingAllServers() {
-        val nodes = _ui.value.persisted.servers
+    fun refreshSingleSubscription(subId: String, pingAfter: Boolean = true) {
+        val sub = _ui.value.persisted.subscriptions.find { it.id == subId } ?: return
+        scope.launch {
+            _ui.update { it.copy(busyTag = "sub-$subId") }
+            try {
+                val fetched = withContext(Dispatchers.IO) { SubscriptionFetcher.fetch(sub.url, sub.id) }
+                mutateState { st ->
+                    val (merged, updatedSub) = SubscriptionFetcher.mergeServers(st.servers, sub, fetched)
+                    st.copy(
+                        servers = merged,
+                        subscriptions = st.subscriptions.map { if (it.id == sub.id) updatedSub else it },
+                        activeServerId = if (merged.any { it.id == st.activeServerId }) st.activeServerId else merged.firstOrNull()?.id,
+                    )
+                }
+                showToast("Updated ${sub.name} (${fetched.servers.size} servers)")
+                if (pingAfter) {
+                    val subNodes = _ui.value.persisted.servers.filter { it.subscriptionId == subId }
+                    pingServers(subNodes, tag = "ping-sub-$subId")
+                }
+            } catch (e: Exception) {
+                showToast(e.message ?: "Failed to update ${sub.name}")
+            } finally {
+                _ui.update { it.copy(busyTag = null) }
+            }
+        }
+    }
+
+    fun pingServers(nodes: List<ServerNode>, tag: String = "ping_all") {
         if (nodes.isEmpty()) return
         scope.launch {
-            _ui.update { it.copy(busyTag = "ping_all") }
+            _ui.update { it.copy(busyTag = tag) }
             LatencyProber.measureBatchTcpPings(nodes) { id, ms ->
                 _ui.update { it.copy(latencies = it.latencies + (id to ms)) }
             }
             _ui.update { it.copy(busyTag = null) }
         }
+    }
+
+    fun pingAllServers() {
+        pingServers(_ui.value.persisted.servers, tag = "ping_all")
     }
 
     fun selectFastestCached() {
@@ -505,13 +577,4 @@ class AppStateHolder(private val appContext: Context) {
             res.onFailure { e -> showToast(e.message ?: "Update download failed") }
         }
     }
-
-    fun localLanIpv4(): String? = runCatching {
-        NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            .filter { it.isUp && !it.isLoopback && !it.name.startsWith("tun") }
-            .flatMap { it.inetAddresses.toList() }
-            .filterIsInstance<Inet4Address>()
-            .firstOrNull { it.isSiteLocalAddress && !it.hostAddress.orEmpty().startsWith("172.19.") }
-            ?.hostAddress
-    }.getOrNull()
 }
