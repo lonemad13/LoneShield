@@ -33,6 +33,7 @@ use windows::Win32::Security::Cryptography::{
 use zeroize::Zeroize;
 use zeroize::Zeroizing;
 
+#[cfg(windows)]
 pub const APP_FOLDER_NAME: &str = "LoneShield";
 
 #[derive(Clone, Debug)]

@@ -183,6 +183,7 @@ impl SingleInstanceGuard {
         }
         let file = std::fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&lock_path)
@@ -336,10 +337,12 @@ pub fn resolve_physical_interface(tun_name: &str) -> Option<String> {
         let flags = u32::from_str_radix(cols[3], 16).unwrap_or(0);
         let metric = cols[6].parse::<u32>().unwrap_or(u32::MAX);
         // RTF_UP (0x1) and Destination == 0.0.0.0
-        if dest == "00000000" && (flags & 0x1) != 0 && !is_excluded_interface(iface, tun_name) {
-            if best.as_ref().is_none_or(|(m, _)| metric < *m) {
-                best = Some((metric, iface.to_string()));
-            }
+        if dest == "00000000"
+            && (flags & 0x1) != 0
+            && !is_excluded_interface(iface, tun_name)
+            && best.as_ref().is_none_or(|(m, _)| metric < *m)
+        {
+            best = Some((metric, iface.to_string()));
         }
     }
     best.map(|(_, iface)| iface)
@@ -529,16 +532,14 @@ pub fn spawn_shutdown_listener(
         let _ = std::thread::Builder::new()
             .name("loneshield-ipc".into())
             .spawn(move || {
-                for incoming in listener.incoming() {
-                    if let Ok(mut stream) = incoming {
-                        let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
-                        let mut buf = [0u8; 64];
-                        if let Ok(n) = stream.read(&mut buf) {
-                            if std::str::from_utf8(&buf[..n])
-                                .is_ok_and(|s| s.contains("ACTIVATE"))
-                            {
-                                on_activate();
-                            }
+                for mut stream in listener.incoming().flatten() {
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+                    let mut buf = [0u8; 64];
+                    if let Ok(n) = stream.read(&mut buf) {
+                        if std::str::from_utf8(&buf[..n])
+                            .is_ok_and(|s| s.contains("ACTIVATE"))
+                        {
+                            on_activate();
                         }
                     }
                 }

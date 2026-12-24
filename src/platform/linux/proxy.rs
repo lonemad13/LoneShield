@@ -119,10 +119,8 @@ fn detect_desktop() -> &'static str {
     let desk = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if desk.contains("kde") || desk.contains("plasma") {
-        if kde_tools().is_some() {
-            return "kde";
-        }
+    if (desk.contains("kde") || desk.contains("plasma")) && kde_tools().is_some() {
+        return "kde";
     }
     if cmd_exists("gsettings") && gsettings_get("org.gnome.system.proxy", "mode").is_some() {
         return "gnome";
@@ -188,9 +186,8 @@ pub fn enable_system_proxy(state_file: &Path, port: u16) -> Result<(), String> {
         let tmp = state_file.with_extension(format!("tmp-{}", crate::state::new_id()));
         std::fs::write(&tmp, body)
             .map_err(|e| format!("Failed to save system proxy baseline: {e}"))?;
-        atomic_replace_file(&tmp, state_file).map_err(|e| {
+        atomic_replace_file(&tmp, state_file).inspect_err(|_| {
             let _ = std::fs::remove_file(&tmp);
-            e
         })?;
     }
 
