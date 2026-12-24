@@ -3,7 +3,7 @@
 
 use crate::ui::locale::is_rtl;
 use crate::ui::theme;
-use crate::win::updater::{DownloadProgress, UpdateInfo};
+use crate::platform::updater::{DownloadProgress, UpdateInfo};
 use cpui::{t, Align, Bitmap, ColorStop, GradientShape, IconName, Rect, Ui};
 use std::sync::Arc;
 use std::time::{Duration, Instant};

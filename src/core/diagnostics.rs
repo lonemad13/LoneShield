@@ -9,7 +9,9 @@ use crate::core::{ConnectionState, TunnelSnapshot};
 use crate::state::{
     now_ms, AppPaths, AppSettings, ServerNode, TunnelMode, AUTO_DNS, FALLBACK_DIRECT_DNS,
 };
-use crate::win::{firewall, is_elevated, resolve_physical_dns, resolve_physical_interface};
+use crate::platform::{
+    can_use_tun, firewall, resolve_physical_dns, resolve_physical_interface, safe_redirect_policy,
+};
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
@@ -127,7 +129,7 @@ pub async fn run_quick_diagnostics(
     let ua = format!("LoneShield/{}", env!("CARGO_PKG_VERSION"));
     let direct_client = reqwest::Client::builder()
         .no_proxy()
-        .redirect(crate::win::safe_redirect_policy(false))
+        .redirect(safe_redirect_policy(false))
         .timeout(Duration::from_secs(6))
         .user_agent(&ua)
         .build()
@@ -158,7 +160,7 @@ pub async fn run_quick_diagnostics(
         .and_then(|p| {
             reqwest::Client::builder()
                 .proxy(p)
-                .redirect(crate::win::safe_redirect_policy(false))
+                .redirect(safe_redirect_policy(false))
                 .timeout(Duration::from_secs(6))
                 .user_agent(&ua)
                 .build()
@@ -528,8 +530,9 @@ async fn check_system_core(
     ds: &DatasetStatus,
     settings: &AppSettings,
 ) -> DiagnosticCheck {
-    let has_core = paths.find_singbox(&settings.singbox_path).is_some();
-    let admin = is_elevated();
+    let core_exe = paths.find_singbox(&settings.singbox_path);
+    let has_core = core_exe.is_some();
+    let admin = can_use_tun(core_exe.as_deref());
     let ks_file = paths.killswitch_file();
     let ks = tokio::task::spawn_blocking(move || firewall::is_active(&ks_file))
         .await

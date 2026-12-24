@@ -120,14 +120,16 @@ impl DatasetManager {
             }
             if parsed
                 .host_str()
-                .is_none_or(crate::win::is_unsafe_redirect_host)
+                .is_none_or(crate::platform::is_unsafe_redirect_host)
             {
                 return Err("Refusing dataset download from local/private network address".into());
             }
         }
 
         let staging = self.staging_dir();
-        if crate::win::is_reparse_point(&self.root) || crate::win::is_reparse_point(&staging) {
+        if crate::platform::is_reparse_point(&self.root)
+            || crate::platform::is_reparse_point(&staging)
+        {
             return Err("Refusing to write datasets through symlink/junction".into());
         }
         let _ = std::fs::remove_dir_all(&staging);

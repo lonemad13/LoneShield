@@ -31,9 +31,9 @@ use crate::ui::flags::{clean_server_label, country_flag_canvas, extract_country_
 use crate::ui::locale::{country_search_keywords, normalize_search, rtl_right_align};
 use crate::ui::logs::{LogFilterKind, LogRouteFilter};
 use crate::ui::splash::{render_splash, SplashAction, SplashState};
-use crate::win::autostart::{self, RunningApp};
-use crate::win::updater::{DownloadProgress, UpdateInfo};
-use crate::win::SingleInstanceGuard;
+use crate::platform::autostart;
+use crate::platform::updater::{DownloadProgress, UpdateInfo};
+use crate::platform::{RunningApp, SingleInstanceGuard};
 #[cfg(debug_assertions)]
 use cpui::{ClipboardImage, Context, Offscreen};
 use cpui::{
@@ -743,7 +743,8 @@ impl LoneShieldApp {
     pub fn trigger_refresh_lan_ip(&mut self) {
         self.lan_ip_fetched = true;
         self.spawn_job("lan-ip", async move {
-            let ip = tokio::task::spawn_blocking(|| crate::win::local_lan_ipv4(TUN_ADAPTER_NAME))
+            let ip =
+                tokio::task::spawn_blocking(|| crate::platform::local_lan_ipv4(TUN_ADAPTER_NAME))
                 .await
                 .ok()
                 .flatten();
@@ -2256,7 +2257,7 @@ impl LoneShieldApp {
                             CmdAction::ToggleRouting,
                         ));
                     }
-                    if snap.elevated {
+                    if snap.can_kill_switch {
                         actions.push((
                             IconName::Shield,
                             t!("dash-kill-switch-short").to_string(),
@@ -2610,7 +2611,7 @@ impl LoneShieldApp {
                     }
                 }
                 CmdAction::ToggleKillSwitch => {
-                    if snap.elevated {
+                    if snap.can_kill_switch {
                         let next = !s.kill_switch;
                         self.update_settings(|cfg| cfg.kill_switch = next);
                     }
@@ -2792,7 +2793,7 @@ impl App for LoneShieldApp {
         }
         self.window_open = false;
         self.ctrl.supervisor.set_ui_visibility(false, false);
-        crate::win::trim_working_set();
+        crate::platform::trim_working_set();
         true
     }
 
@@ -2840,7 +2841,7 @@ impl App for LoneShieldApp {
             } else {
                 self.window_open = false;
                 self.ctrl.supervisor.set_ui_visibility(false, false);
-                crate::win::trim_working_set();
+                crate::platform::trim_working_set();
             }
         }
 

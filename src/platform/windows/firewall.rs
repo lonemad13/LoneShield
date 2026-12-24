@@ -10,7 +10,7 @@
 //!   DHCP) — overriding all Windows Firewall Allow rules and working even if Defender Firewall is
 //!   off, while automatically cleaning up if LoneShield is forcibly terminated or Windows reboots.
 
-use crate::win::{adapter_luid_by_name, has_adapter_named, plain_path};
+use crate::platform::{adapter_luid_by_name, has_adapter_named, plain_path};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;

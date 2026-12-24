@@ -1,12 +1,12 @@
 // Hide the console window in release builds on Windows.
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod core;
 mod parser;
+mod platform;
 mod service;
 mod state;
 mod ui;
-mod win;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -55,12 +55,11 @@ fn main() {
         }
     };
 
-    // Security (SEC-07): Native Win32 kernel Mutex (`Global\` with admin-only SD when elevated)
-    // eliminates predictable Named Pipe squatting and `ImpersonateNamedPipeClient` EoP.
+    // Security (SEC-07): Native Win32 kernel Mutex / Linux POSIX flock + Unix socket guard.
     let instance = if screenshots_dir.is_some() {
         None
     } else {
-        match win::SingleInstanceGuard::acquire(&single_instance_scope) {
+        match platform::SingleInstanceGuard::acquire(&single_instance_scope) {
             Ok(Some(guard)) => Some(guard),
             Ok(None) => return, // Signaled existing instance to focus; exit cleanly.
             Err(e) => {
@@ -68,7 +67,7 @@ fn main() {
                     "Single-instance lock unavailable; exiting to protect state.\n\n{e}"
                 );
                 eprintln!("LoneShield: {msg}");
-                win::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
+                platform::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
                 return;
             }
         }
@@ -89,7 +88,7 @@ fn main() {
         Err(e) => {
             let msg = format!("Failed to initialize async runtime:\n\n{e}");
             eprintln!("LoneShield: {msg}");
-            win::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
+            platform::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
             return;
         }
     };
@@ -118,7 +117,7 @@ fn main() {
         Err(e) => {
             let msg = format!("Failed to initialize LoneShield:\n\n{e}");
             eprintln!("LoneShield: {msg}");
-            win::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
+            platform::show_fatal_error_dialog("LoneShield — Startup Error", &msg);
             return;
         }
     };
@@ -143,7 +142,7 @@ fn main() {
         .unwrap_or_else(|| "LoneShieldShutdownWindow".to_string());
     let activate_flag = instance.as_ref().map(|i| i.activation_flag());
     let activate_ctrl = std::sync::Arc::clone(&ctrl);
-    win::spawn_shutdown_listener(
+    platform::spawn_shutdown_listener(
         window_class,
         move || {
             if let Ok(mini_rt) = tokio::runtime::Builder::new_current_thread()
@@ -166,12 +165,12 @@ fn main() {
     if let Err(e) = cpui::run_in_background(ui::shared_options(initial_dark), app) {
         let msg = format!("Fatal UI error:\n\n{e:?}");
         eprintln!("LoneShield: {msg}");
-        win::show_fatal_error_dialog("LoneShield — UI Error", &msg);
+        platform::show_fatal_error_dialog("LoneShield — UI Error", &msg);
     }
 
     // Safety-net cleanup if UI event loop exits without going through `pending_quit`.
     if exit_ctrl.supervisor.snapshot().state.is_active()
-        || win::firewall::is_active(&exit_ctrl.paths.killswitch_file())
+        || platform::firewall::is_active(&exit_ctrl.paths.killswitch_file())
         || exit_ctrl.paths.sysproxy_file().exists()
         || exit_ctrl.paths.lan_firewall_file().exists()
     {

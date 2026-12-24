@@ -47,6 +47,7 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
             "p30world.com",
             "sarzamindownload.com",
         ],
+        #[cfg(windows)]
         processes: &[
             "eitaa.exe",
             "bale.exe",
@@ -72,6 +73,34 @@ pub const BUILTIN_PACKS: &[BuiltinPack] = &[
             "mofid.exe",
             "easytrader.exe",
             "blubank.exe",
+        ],
+        #[cfg(not(windows))]
+        processes: &[
+            "eitaa",
+            "eitaa-desktop",
+            "bale",
+            "rubika",
+            "soroushplus",
+            "soroush",
+            "igap",
+            "gap",
+            "shad",
+            "skyroom",
+            "aparat",
+            "filimo",
+            "namava",
+            "telewebion",
+            "digikala",
+            "snapp",
+            "tapsi",
+            "divar",
+            "sheypoor",
+            "nobitex",
+            "wallex",
+            "ramzinex",
+            "mofid",
+            "easytrader",
+            "blubank",
         ],
     },
     BuiltinPack {
@@ -669,9 +698,18 @@ mod tests {
             }
         );
 
+        #[cfg(windows)]
+        let (eitaa_in, eitaa_out, eitaa_path) = (
+            "Eitaa.exe",
+            "eitaa.exe",
+            r"C:\Program Files\Eitaa\Eitaa.exe",
+        );
+        #[cfg(not(windows))]
+        let (eitaa_in, eitaa_out, eitaa_path) = ("Eitaa", "eitaa", "/usr/bin/Eitaa");
+
         let res_ir_proc = evaluate_route(
             "cdn.example.net",
-            Some("Eitaa.exe"),
+            Some(eitaa_in),
             TunnelMode::Vpn,
             true,
             RoutingMode::Smart,
@@ -687,9 +725,10 @@ mod tests {
             res_ir_proc.reason,
             RouteMatchReason::PackRule {
                 pack_id: "iran_apps".into(),
-                value: "eitaa.exe".into()
+                value: eitaa_out.into()
             }
         );
+        let _ = eitaa_path;
 
         // Per-App Split Tunneling Whitelist mode: selected app -> Proxy, other apps -> Direct!
         let split_apps = vec!["chrome.exe".into(), "telegram.exe".into()];
@@ -731,10 +770,15 @@ mod tests {
 
     #[test]
     fn route_tester_matches_singbox_for_paths_ipv4_mapped_global_and_whitelist() {
-        // Full Windows path normalizes cleanly to basename for iran_apps pack
+        #[cfg(windows)]
+        let (eitaa_path, eitaa_bin) = (r"C:\Program Files\Eitaa\Eitaa.exe", "eitaa.exe");
+        #[cfg(not(windows))]
+        let (eitaa_path, eitaa_bin) = ("/usr/bin/Eitaa", "eitaa");
+
+        // Full path normalizes cleanly to basename for iran_apps pack
         let res_path = evaluate_route(
             "api.example.com",
-            Some(r"C:\Program Files\Eitaa\Eitaa.exe"),
+            Some(eitaa_path),
             TunnelMode::Vpn,
             true,
             RoutingMode::Smart,
@@ -764,8 +808,8 @@ mod tests {
         assert_eq!(res_v4mapped.action, RuleAction::Direct);
         assert_eq!(res_v4mapped.reason, RouteMatchReason::PrivateIp);
 
-        // OnlySelected + ai pack: unselected app stays Direct; explicitly whitelisted eitaa.exe goes Proxy!
-        let wl = vec!["eitaa.exe".into()];
+        // OnlySelected + ai pack: unselected app stays Direct; explicitly whitelisted eitaa goes Proxy!
+        let wl = vec![eitaa_bin.into()];
         let res_unselected_ai = evaluate_route(
             "api.openai.com",
             Some("notepad.exe"),
@@ -784,7 +828,7 @@ mod tests {
 
         let res_whitelisted_eitaa = evaluate_route(
             "api.openai.com",
-            Some("eitaa.exe"),
+            Some(eitaa_bin),
             TunnelMode::Vpn,
             true,
             RoutingMode::Smart,

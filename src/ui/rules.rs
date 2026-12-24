@@ -894,7 +894,7 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
     let mut catalog = app.split_apps_catalog.clone();
     for exe in &selected_apps {
         if !catalog.iter().any(|a| a.exe.eq_ignore_ascii_case(exe)) {
-            catalog.push(crate::win::autostart::RunningApp {
+            catalog.push(crate::platform::RunningApp {
                 exe: exe.clone(),
                 title: exe.clone(),
             });
@@ -902,7 +902,7 @@ fn render_split_tunnel_dialog(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &A
     }
     for exe in proc_rules.keys() {
         if !catalog.iter().any(|a| a.exe.eq_ignore_ascii_case(exe)) {
-            catalog.push(crate::win::autostart::RunningApp {
+            catalog.push(crate::platform::RunningApp {
                 exe: exe.clone(),
                 title: exe.clone(),
             });

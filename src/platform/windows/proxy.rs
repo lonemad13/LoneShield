@@ -3,7 +3,7 @@
 //! atomically in sync with registry values, prevents baseline poisoning (`127.0.0.1`), recovers
 //! stuck proxies even if `sysproxy.json` is missing, and syncs interactive user hives on OTS-UAC.
 
-use crate::win::{atomic_replace_file, current_user_sid_string, process_user_sid_string};
+use crate::platform::{atomic_replace_file, current_user_sid_string, process_user_sid_string};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::Mutex;

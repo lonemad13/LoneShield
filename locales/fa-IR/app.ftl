@@ -75,8 +75,8 @@ step-wait-api = برقراری تونل و کنترلر
 step-ready = اعمال حفاظت و تایید
 prereq-no-server = حداقل یک سرور یا لینک اشتراک اضافه کنید.
 prereq-no-datasets = برای حالت هوشمند، دیتاست مسیریابی ایران را دانلود کنید.
-prereq-no-singbox = فایل sing-box.exe در پوشه برنامه پیدا نشد.
-prereq-no-admin = حالت VPN/گیمینگ به دسترسی Administrator نیاز دارد (یا حالت پروکسی را انتخاب کنید).
+prereq-no-singbox = فایل هسته sing-box در پوشه برنامه پیدا نشد.
+prereq-no-admin = حالت VPN/گیمینگ به دسترسی سطح بالا (یا CAP_NET_ADMIN در لینوکس) نیاز دارد (یا حالت پروکسی را انتخاب کنید).
 prereq-download-datasets = دانلود دیتاست ایران
 
 # خانه
@@ -251,7 +251,7 @@ split-dialog-title = تفکیک برنامه‌ها (Split Tunneling)
 split-mode-all-apps = همه برنامه‌ها (با استثنا)
 split-mode-only-selected = فقط برنامه‌های انتخابی (Whitelist)
 split-mode-all-desc = تمام برنامه‌ها از حالت هوشمند/سراسری پیروی می‌کنند؛ می‌توانید هر برنامه را مستقیم یا پروکسی کنید.
-split-mode-only-desc = فقط برنامه‌های انتخاب‌شده (همراه با DNS) از فیلترشکن رد می‌شوند و کل ویندوز مستقیم می‌ماند.
+split-mode-only-desc = فقط برنامه‌های انتخاب‌شده (همراه با DNS) از فیلترشکن رد می‌شوند و بقیه سیستم مستقیم می‌ماند.
 split-empty-whitelist-warn = برای فعال شدن این حالت حداقل یک برنامه انتخاب کنید؛ در غیر این صورت مسیریابی عادی می‌ماند.
 split-search-placeholder = جستجوی برنامه در حال اجرا یا محبوب…
 split-custom-placeholder = افزودن فایل اجرایی سفارشی (مثلاً obs64.exe)
@@ -312,14 +312,14 @@ diag-detail-dns-proxy = درخواست DNS از طریق تونل پروکسی �
 diag-detail-tunnel-active = تونل فعال — { $server } ({ $ms } ms)
 diag-detail-tunnel-pending = تونل فعال — { $server } (در حال بررسی پینگ…)
 diag-detail-no-server = سرور فعالی انتخاب نشده است
-diag-detail-no-singbox = فایل sing-box.exe پیدا نشد
+diag-detail-no-singbox = فایل هسته sing-box پیدا نشد
 diag-detail-probe-ok = سرور { $name } ({ $proto }) — { $ms } ms
 diag-detail-core-ok = هسته sing-box (آماده)
 diag-detail-core-missing = هسته sing-box (یافت نشد)
 diag-detail-ds-ok = دیتاست ایران (آماده)
 diag-detail-ds-missing = دیتاست ایران (دانلود نشده)
-diag-detail-admin-yes = دسترسی ادمین (بله)
-diag-detail-admin-no = دسترسی ادمین (فقط پروکسی)
+diag-detail-admin-yes = دسترسی TUN (فعال)
+diag-detail-admin-no = دسترسی TUN (فقط پروکسی)
 diag-detail-ks-on = کیل‌سوئیچ (فعال)
 
 # گزارش‌ها
@@ -362,8 +362,8 @@ settings-kill-switch = کیل‌سوئیچ (مسدودسازی خارج از ت�
 settings-block-ipv6 = مسدودسازی نشت IPv6 (حالت TUN)
 settings-unlock-network = باز کردن شبکه
 settings-system-proxy = تنظیم خودکار پروکسی سیستم
-settings-autostart = اجرا هم‌زمان با ویندوز (در نوار اعلان)
-settings-admin-required = نیازمند دسترسی Administrator
+settings-autostart = اجرا هم‌زمان با سیستم (در نوار اعلان)
+settings-admin-required = نیازمند دسترسی سطح بالا
 settings-minimize-tray = کوچک کردن در System Tray هنگام بستن
 settings-global-hotkey = کلید میانبر (Ctrl+Alt+L)
 settings-hotkey-conflict = کلید میانبر Ctrl+Alt+L توسط برنامه دیگری اشغال شده است.
@@ -380,7 +380,7 @@ settings-dns-private = حالت DNS خصوصی اکید (ضد مسمومیت)
 settings-dns-private-desc = از ارسال نام دامنه‌های خارجی به سرورهای DNS داخلی جلوگیری می‌کند.
 
 settings-section-core = هسته sing-box و شبکه
-settings-singbox-path = مسیر سفارشی sing-box.exe (اختیاری)
+settings-singbox-path = مسیر سفارشی sing-box (اختیاری)
 settings-check-core = بررسی
 settings-proxy-port = پورت حالت پروکسی محلی
 settings-mtu = مقدار MTU تونل (۱۲۸۰ تا ۹۰۰۰)
@@ -417,8 +417,8 @@ settings-auto-update = بررسی و نصب خودکار بروزرسانی هن
 settings-check-updates = بررسی بروزرسانی
 settings-update-available = نسخه { $version } آماده نصب است!
 settings-up-to-date = شما از آخرین نسخه استفاده می‌کنید.
-settings-elevation-ok = اجرا با دسترسی Administrator (حالت TUN در دسترس است).
-settings-elevation-warn = اجرا بدون دسترسی Administrator (فقط حالت پروکسی در دسترس است).
+settings-elevation-ok = دسترسی حالت TUN فعال است (حالت‌های VPN و گیمینگ آماده هستند).
+settings-elevation-warn = اجرا بدون دسترسی TUN (فقط حالت پروکسی در دسترس است).
 
 # اعلان‌ها
 toast-backup-saved = فایل پشتیبان رمزنگاری‌شده ذخیره شد

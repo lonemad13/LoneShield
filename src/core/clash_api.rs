@@ -190,7 +190,7 @@ impl ClashMonitor {
             // Active Applications or Connection Logs (sing-box 1.14 reports `type: "mixed/probe-in"`).
             if c.metadata.conn_type.ends_with("/probe-in")
                 || c.metadata.inbound_name.eq_ignore_ascii_case("probe-in")
-                || (process == "loneshield.exe"
+                || ((process == "loneshield.exe" || process == "loneshield")
                     && matches!(
                         host.as_str(),
                         "cp.cloudflare.com"

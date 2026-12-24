@@ -12,7 +12,7 @@ use crate::state::{
 use serde_json::{json, Map, Value};
 use std::net::IpAddr;
 
-pub const TUN_ADAPTER_NAME: &str = "LoneShield";
+pub const TUN_ADAPTER_NAME: &str = crate::platform::tun_adapter_name();
 pub const OUTBOUND_DIRECT: &str = "direct";
 pub const OUTBOUND_PROXY: &str = "proxy";
 pub const INBOUND_PROBE: &str = "probe-in";
@@ -1058,6 +1058,10 @@ pub fn compile_tunnel_config(input: &CompileInput<'_>) -> Result<Value, String> 
         "rules": route_rules,
         "final": route_final
     });
+    #[cfg(target_os = "linux")]
+    if settings.tunnel_mode.uses_tun() {
+        route_obj["default_mark"] = json!(crate::platform::LINUX_SINGBOX_MARK);
+    }
     if !rule_sets.is_empty() {
         route_obj["rule_set"] = Value::Array(rule_sets);
     }
@@ -2324,10 +2328,14 @@ mod tests {
     #[test]
     fn only_selected_guards_packs_and_global_honors_user_direct_rules() {
         let node = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        #[cfg(windows)]
+        let wl_apps = vec!["eitaa.exe".into()];
+        #[cfg(not(windows))]
+        let wl_apps = vec!["eitaa".into(), "eitaa-desktop".into()];
         let settings = AppSettings {
             routing_mode: RoutingMode::Smart,
             app_split_mode: AppSplitMode::OnlySelected,
-            split_tunnel_apps: vec!["eitaa.exe".into()],
+            split_tunnel_apps: wl_apps,
             enabled_packs: vec!["iran_apps".into(), "ai".into()],
             ..Default::default()
         };
@@ -2396,5 +2404,48 @@ mod tests {
         assert!(grules.iter().any(|r| {
             r["outbound"] == OUTBOUND_DIRECT && r["domain_suffix"] == json!(["mybank.ir"])
         }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_tun_sets_default_mark_and_proxy_omits_it() {
+        let node = parse_uri("hy2://pw1@a.example.com:443?sni=a.example.com#A", None).unwrap();
+        let tun_cfg = compile_tunnel_config(&CompileInput {
+            node: Some(&node),
+            all_nodes: std::slice::from_ref(&node),
+            settings: &AppSettings {
+                tunnel_mode: TunnelMode::Vpn,
+                ..Default::default()
+            },
+            rules: &[],
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+            probe_port: None,
+        })
+        .unwrap();
+        assert_eq!(
+            tun_cfg["route"]["default_mark"],
+            json!(crate::platform::LINUX_SINGBOX_MARK)
+        );
+        assert_eq!(tun_cfg["inbounds"][0]["interface_name"], "loneshield0");
+
+        let proxy_cfg = compile_tunnel_config(&CompileInput {
+            node: Some(&node),
+            all_nodes: std::slice::from_ref(&node),
+            settings: &AppSettings {
+                tunnel_mode: TunnelMode::Proxy,
+                ..Default::default()
+            },
+            rules: &[],
+            datasets: None,
+            resolved_direct_dns: "217.218.155.155",
+            clash_api_port: 19090,
+            clash_api_secret: "secret",
+            probe_port: None,
+        })
+        .unwrap();
+        assert!(proxy_cfg["route"].get("default_mark").is_none());
     }
 }

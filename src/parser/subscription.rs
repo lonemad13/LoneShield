@@ -125,7 +125,7 @@ pub async fn fetch_subscription(
         return Err("Subscription URL must start with http:// or https://".into());
     }
     if let Some(host) = parsed_url.host_str() {
-        if crate::win::is_unsafe_redirect_host(host) {
+        if crate::platform::is_unsafe_redirect_host(host) {
             return Err("Refusing subscription fetch from local/private network address".into());
         }
     } else {

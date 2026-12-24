@@ -42,7 +42,8 @@ pub fn generate_lan_password() -> String {
         .collect()
 }
 
-/// Normalizes an executable name or path (e.g. `C:\Games\Valorant.EXE`) into `valorant.exe`.
+/// Normalizes an executable name or path (e.g. `C:\Games\Valorant.EXE` or `/usr/bin/Firefox`)
+/// into a canonical lowercase basename (`valorant.exe` on Windows, `firefox` on Linux).
 pub fn normalize_program_name(input: &str) -> Result<String, String> {
     let name = input
         .trim()
@@ -51,17 +52,38 @@ pub fn normalize_program_name(input: &str) -> Result<String, String> {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
-    if name.len() <= 4
-        || name.len() > 255
-        || !name.ends_with(".exe")
-        || name.starts_with('.')
-        || name
-            .chars()
-            .any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+    #[cfg(windows)]
     {
-        return Err("Enter a valid Windows executable name such as chrome.exe".into());
+        if name.len() <= 4
+            || name.len() > 255
+            || !name.ends_with(".exe")
+            || name.starts_with('.')
+            || name
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        {
+            return Err("Enter a valid Windows executable name such as chrome.exe".into());
+        }
+        Ok(name)
     }
-    Ok(name)
+    #[cfg(not(windows))]
+    {
+        if name.is_empty()
+            || name.len() > 255
+            || name.starts_with('.')
+            || name.chars().any(|c| {
+                c.is_control()
+                    || c.is_whitespace()
+                    || matches!(
+                        c,
+                        ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\'' | ';' | '$' | '`'
+                    )
+            })
+        {
+            return Err("Enter a valid executable name such as firefox or google-chrome".into());
+        }
+        Ok(name)
+    }
 }
 
 /// Accepts an IPv4/IPv6 literal or a valid RFC 1123 DNS hostname.
@@ -1077,7 +1099,13 @@ mod tests {
             normalize_program_name(r"C:\Program Files\Google\Chrome.EXE").unwrap(),
             "chrome.exe"
         );
+        #[cfg(windows)]
         assert!(normalize_program_name("not-an-exe").is_err());
+        #[cfg(not(windows))]
+        {
+            assert_eq!(normalize_program_name("/usr/bin/Firefox").unwrap(), "firefox");
+            assert!(normalize_program_name("bad name").is_err());
+        }
         assert!(normalize_program_name("bad*name.exe").is_err());
     }
 

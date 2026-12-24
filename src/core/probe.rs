@@ -9,8 +9,8 @@
 //!    DNS pre-resolution (identical to v2rayN `Ctrl+P` / V2Box TCP Ping).
 
 use crate::core::singbox::{compile_batch_probe_config, compile_probe_config};
+use crate::platform::{configure_tokio_command, pin_tcp_socket_v4, PhysicalBind};
 use crate::state::{new_id, ServerNode, DEFAULT_PING_URL};
-use crate::win::CREATE_NO_WINDOW;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -317,24 +317,24 @@ pub async fn measure_socks5_http_rtt(
 }
 
 /// Instant direct TCPing for a single node (v2rayN `Ctrl+P` / V2Box TCP Ping style).
-/// When `physical_if_index` is supplied (while TUN is active), pins IPv4 sockets via
-/// `IP_UNICAST_IF` so TCPing measures direct physical-NIC latency instead of looping through TUN.
+/// When `physical_bind` is supplied (while TUN is active), pins IPv4 sockets to the physical NIC
+/// (`IP_UNICAST_IF` on Windows, `SO_BINDTODEVICE` on Linux) so TCPing bypasses TUN.
 pub async fn measure_tcp_ping(
     node: &ServerNode,
-    physical_if_index: Option<u32>,
+    physical_bind: Option<PhysicalBind>,
 ) -> Result<u64, String> {
     let host = node.server.trim();
     if host.is_empty() || node.port == 0 || host == "0" || host == "0.0.0.0" {
         return Err("Invalid server host or port".into());
     }
     let addr = resolve_tcp_target(host, node.port).await?;
-    tcp_connect_rtt(addr, physical_if_index).await
+    tcp_connect_rtt(addr, physical_bind.as_ref()).await
 }
 
 /// Instant batch TCPing for all servers with shared DNS pre-resolution (finishes in < 0.5s!).
 pub async fn measure_batch_tcp_pings<F>(
     nodes: &[ServerNode],
-    physical_if_index: Option<u32>,
+    physical_bind: Option<PhysicalBind>,
     on_result: F,
 ) -> Vec<(String, Option<u64>)>
 where
@@ -394,9 +394,10 @@ where
         let Ok(permit) = sem.clone().acquire_owned().await else {
             break;
         };
+        let bind_clone = physical_bind.clone();
         handles.push(tokio::spawn(async move {
             let _p = permit;
-            let ms = tcp_connect_rtt(SocketAddr::new(ip, port), physical_if_index)
+            let ms = tcp_connect_rtt(SocketAddr::new(ip, port), bind_clone.as_ref())
                 .await
                 .ok();
             cb(&id, ms);
@@ -446,14 +447,13 @@ async fn resolve_tcp_target(host: &str, port: u16) -> Result<SocketAddr, String>
     Ok(SocketAddr::new(ip, port))
 }
 
-async fn tcp_connect_rtt(addr: SocketAddr, physical_if_index: Option<u32>) -> Result<u64, String> {
-    use std::os::windows::io::AsRawSocket;
+async fn tcp_connect_rtt(addr: SocketAddr, physical_bind: Option<&PhysicalBind>) -> Result<u64, String> {
     for attempt in 0..2 {
         let start = Instant::now();
         let conn_fut = async {
-            if let (SocketAddr::V4(_), Some(if_idx)) = (addr, physical_if_index) {
+            if let (SocketAddr::V4(_), Some(bind)) = (addr, physical_bind) {
                 if let Ok(sock) = tokio::net::TcpSocket::new_v4() {
-                    let _ = crate::win::pin_socket_v4_to_if_index(sock.as_raw_socket(), if_idx);
+                    let _ = pin_tcp_socket_v4(&sock, bind);
                     return sock.connect(addr).await;
                 }
             }
@@ -495,8 +495,8 @@ async fn spawn_probe_json(
         .env("GOMEMLIMIT", "32MiB")
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
         .kill_on_drop(true);
+    configure_tokio_command(&mut cmd);
 
     let mut child = cmd
         .spawn()

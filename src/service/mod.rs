@@ -24,9 +24,11 @@ use crate::state::{
     PersistedState, PingMode, RoutingMode, RoutingRule, RuleAction, RuleKind, ServerNode,
     Subscription, TunnelMode, AUTO_DNS, FALLBACK_DIRECT_DNS,
 };
-use crate::win::{
-    autostart, firewall, is_elevated, physical_network_signature, proxy, resolve_physical_dns,
-    resolve_physical_if_index, resolve_physical_interface, updater, CREATE_NO_WINDOW,
+use crate::platform::{
+    autostart, can_autostart, can_use_kill_switch, can_use_tun, configure_tokio_command, firewall,
+    is_elevated, physical_network_signature, proxy, remove_tun_routes, resolve_physical_bind,
+    resolve_physical_dns, resolve_physical_interface, safe_redirect_policy, singbox_binary_name,
+    updater, PhysicalBind,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -71,7 +73,9 @@ pub struct AppSnapshot {
     pub tunnel: Arc<TunnelSnapshot>,
     pub datasets: DatasetStatus,
     pub singbox_found: bool,
-    pub elevated: bool,
+    pub can_use_tun: bool,
+    pub can_autostart: bool,
+    pub can_kill_switch: bool,
     pub kill_switch_file_present: bool,
     pub config_diverged: bool,
     pub tray_rev: u64,
@@ -87,6 +91,7 @@ pub struct AppController {
     persisted_arc: Mutex<Arc<PersistedState>>,
     cached_fingerprint: Mutex<String>,
     cached_singbox_found: AtomicBool,
+    cached_can_use_tun: AtomicBool,
     cached_ks_file: AtomicBool,
     tray_rev: AtomicU64,
     pub supervisor: Arc<CoreSupervisor>,
@@ -129,7 +134,7 @@ impl AppController {
         }
         let http = reqwest::Client::builder()
             .user_agent(format!("LoneShield/{}", env!("CARGO_PKG_VERSION")))
-            .redirect(crate::win::safe_redirect_policy(false))
+            .redirect(safe_redirect_policy(false))
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
             .build()
@@ -140,7 +145,9 @@ impl AppController {
         }
 
         let datasets = Arc::new(DatasetManager::new(paths.datasets_dir.clone()));
-        let singbox_found = paths.find_singbox(&persisted.settings.singbox_path).is_some();
+        let singbox_exe = paths.find_singbox(&persisted.settings.singbox_path);
+        let singbox_found = singbox_exe.is_some();
+        let tun_ok = can_use_tun(singbox_exe.as_deref());
         let ks_present = firewall::is_active(&paths.killswitch_file());
         let initial_fp = Self::compute_fp_for(&persisted, &datasets.status());
         let persisted_arc = Arc::new(persisted.clone());
@@ -154,6 +161,7 @@ impl AppController {
             persisted_arc: Mutex::new(persisted_arc),
             cached_fingerprint: Mutex::new(initial_fp),
             cached_singbox_found: AtomicBool::new(singbox_found),
+            cached_can_use_tun: AtomicBool::new(tun_ok),
             cached_ks_file: AtomicBool::new(ks_present),
             tray_rev: AtomicU64::new(1),
             supervisor: Arc::new(CoreSupervisor::default()),
@@ -189,7 +197,7 @@ impl AppController {
         let _ = std::fs::create_dir_all(&paths.datasets_dir);
         let store = DpapiStore::new(paths.state_file());
         let http = reqwest::Client::builder()
-            .redirect(crate::win::safe_redirect_policy(false))
+            .redirect(safe_redirect_policy(false))
             .build()
             .unwrap();
         let persisted = PersistedState::default();
@@ -206,6 +214,7 @@ impl AppController {
             persisted_arc: Mutex::new(persisted_arc),
             cached_fingerprint: Mutex::new(initial_fp),
             cached_singbox_found: AtomicBool::new(singbox_found),
+            cached_can_use_tun: AtomicBool::new(true),
             cached_ks_file: AtomicBool::new(false),
             tray_rev: AtomicU64::new(1),
             supervisor: Arc::new(CoreSupervisor::default()),
@@ -250,10 +259,9 @@ impl AppController {
     pub fn refresh_state_cache(&self) {
         let _save_guard = self.save_mu.lock().unwrap_or_else(|e| e.into_inner());
         let cloned = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let singbox_found = self
-            .paths
-            .find_singbox(&cloned.settings.singbox_path)
-            .is_some();
+        let singbox_exe = self.paths.find_singbox(&cloned.settings.singbox_path);
+        let singbox_found = singbox_exe.is_some();
+        let tun_ok = self.elevated || can_use_tun(singbox_exe.as_deref());
         let fp = Self::compute_fp_for(&cloned, &self.datasets.status());
         *self.persisted_arc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(cloned);
         *self
@@ -262,6 +270,7 @@ impl AppController {
             .unwrap_or_else(|e| e.into_inner()) = fp;
         self.cached_singbox_found
             .store(singbox_found, Ordering::Release);
+        self.cached_can_use_tun.store(tun_ok, Ordering::Release);
         self.tray_rev.fetch_add(1, Ordering::AcqRel);
     }
 
@@ -355,7 +364,7 @@ impl AppController {
             if let Ok(proxy) = reqwest::Proxy::all(p_url) {
                 let mut builder = reqwest::Client::builder()
                     .proxy(proxy)
-                    .redirect(crate::win::safe_redirect_policy(false))
+                    .redirect(safe_redirect_policy(false))
                     .user_agent(&ua);
                 if fresh_pool {
                     builder = builder.pool_max_idle_per_host(0);
@@ -368,7 +377,7 @@ impl AppController {
         if fresh_pool {
             if let Ok(c) = reqwest::Client::builder()
                 .no_proxy()
-                .redirect(crate::win::safe_redirect_policy(false))
+                .redirect(safe_redirect_policy(false))
                 .pool_max_idle_per_host(0)
                 .user_agent(&ua)
                 .build()
@@ -398,7 +407,9 @@ impl AppController {
             tunnel,
             datasets,
             singbox_found: self.cached_singbox_found.load(Ordering::Acquire),
-            elevated: self.elevated,
+            can_use_tun: self.cached_can_use_tun.load(Ordering::Acquire),
+            can_autostart: self.elevated || can_autostart(),
+            can_kill_switch: self.elevated || can_use_kill_switch(),
             kill_switch_file_present: self.cached_ks_file.load(Ordering::Acquire),
             config_diverged,
             tray_rev: self.tray_rev.load(Ordering::Acquire),
@@ -470,10 +481,9 @@ impl AppController {
         let _save_guard = self.save_mu.lock().unwrap_or_else(|e| e.into_inner());
         let state = self.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
         self.store.save(&state)?;
-        let singbox_found = self
-            .paths
-            .find_singbox(&state.settings.singbox_path)
-            .is_some();
+        let singbox_exe = self.paths.find_singbox(&state.settings.singbox_path);
+        let singbox_found = singbox_exe.is_some();
+        let tun_ok = self.elevated || can_use_tun(singbox_exe.as_deref());
         let fp = Self::compute_fp_for(&state, &self.datasets.status());
         *self.persisted_arc.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(state);
         *self
@@ -482,6 +492,7 @@ impl AppController {
             .unwrap_or_else(|e| e.into_inner()) = fp;
         self.cached_singbox_found
             .store(singbox_found, Ordering::Release);
+        self.cached_can_use_tun.store(tun_ok, Ordering::Release);
         self.tray_rev.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -1138,10 +1149,10 @@ impl AppController {
         let ks = self.paths.killswitch_file();
         let sp = self.paths.sysproxy_file();
         let lan = self.paths.lan_firewall_file();
-        let elevated = self.elevated;
+        let can_fw = self.elevated || can_use_kill_switch();
         let errs = tokio::task::spawn_blocking(move || {
             let mut out = Vec::new();
-            if elevated {
+            if can_fw {
                 if let Err(e) = firewall::disable_kill_switch(&ks) {
                     out.push(format!("Kill Switch: {e}"));
                 }
@@ -1149,12 +1160,12 @@ impl AppController {
                     out.push(format!("LAN rules: {e}"));
                 }
             } else if ks.exists() {
-                out.push("Administrator rights required to unlock Windows Firewall".to_string());
+                out.push("Elevated privileges required to unlock the system firewall".to_string());
             }
             if let Err(e) = proxy::restore_system_proxy(&sp) {
                 out.push(format!("System proxy: {e}"));
             }
-            crate::win::remove_tun_routes(TUN_ADAPTER_NAME);
+            remove_tun_routes(TUN_ADAPTER_NAME);
             out
         })
         .await
@@ -1618,7 +1629,7 @@ impl AppController {
         let sb = self
             .paths
             .find_singbox(&settings.singbox_path)
-            .ok_or_else(|| "sing-box.exe not found".to_string())?;
+            .ok_or_else(|| format!("{} not found", singbox_binary_name()))?;
         let need_auto_dns = settings.direct_dns.trim().eq_ignore_ascii_case(AUTO_DNS);
         let custom_dns = settings.direct_dns.trim().to_string();
         let tun_active = {
@@ -1652,10 +1663,10 @@ impl AppController {
         })
     }
 
-    async fn resolve_tcp_physical_if_index(&self) -> Option<u32> {
+    async fn resolve_tcp_physical_bind(&self) -> Option<PhysicalBind> {
         let snap = self.supervisor.snapshot();
         if snap.state.is_active() && snap.tunnel_mode.uses_tun() && !snap.split_whitelist_active {
-            tokio::task::spawn_blocking(|| resolve_physical_if_index(TUN_ADAPTER_NAME))
+            tokio::task::spawn_blocking(|| resolve_physical_bind(TUN_ADAPTER_NAME))
                 .await
                 .ok()
                 .flatten()
@@ -1677,8 +1688,8 @@ impl AppController {
         };
         let res = match ping_mode {
             PingMode::Tcp => {
-                let phys_if = self.resolve_tcp_physical_if_index().await;
-                measure_tcp_ping(&node, phys_if).await
+                let phys_bind = self.resolve_tcp_physical_bind().await;
+                measure_tcp_ping(&node, phys_bind).await
             }
             PingMode::RealDelay => {
                 let env = self.resolve_probe_env().await?;
@@ -1759,8 +1770,8 @@ impl AppController {
         let c = Arc::clone(self);
         let results = match ping_mode {
             PingMode::Tcp => {
-                let phys_if = self.resolve_tcp_physical_if_index().await;
-                measure_batch_tcp_pings(&nodes, phys_if, move |id, latency| {
+                let phys_bind = self.resolve_tcp_physical_bind().await;
+                measure_batch_tcp_pings(&nodes, phys_bind, move |id, latency| {
                     c.latencies
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -2084,31 +2095,41 @@ impl AppController {
             };
             (chosen, saved)
         };
+        let bin_name = singbox_binary_name();
         let found_exe = self.paths.find_singbox(&path_str);
         if custom_path.is_none() || path_str.trim() == saved_path.trim() {
             self.cached_singbox_found
                 .store(found_exe.is_some(), Ordering::Release);
+            self.cached_can_use_tun.store(
+                self.elevated || can_use_tun(found_exe.as_deref()),
+                Ordering::Release,
+            );
             self.tray_rev.fetch_add(1, Ordering::AcqRel);
             self.wake_ui();
         }
         let exe = found_exe.ok_or_else(|| {
             if !path_str.trim().is_empty() && self.elevated {
-                "sing-box.exe not found (elevated mode requires an administrator-protected sing-box.exe path)".to_string()
+                format!("{bin_name} not found (elevated mode requires a root/administrator-protected {bin_name} path)")
             } else {
-                "sing-box.exe not found".to_string()
+                format!("{bin_name} not found")
             }
         })?;
-        let out = tokio::process::Command::new(&exe)
-            .arg("version")
-            .creation_flags(CREATE_NO_WINDOW)
+        let mut ver_cmd = tokio::process::Command::new(&exe);
+        ver_cmd.arg("version");
+        configure_tokio_command(&mut ver_cmd);
+        let out = ver_cmd
             .output()
             .await
-            .map_err(|e| format!("Failed to run sing-box.exe: {e}"))?;
+            .map_err(|e| format!("Failed to run {bin_name}: {e}"))?;
         if !out.status.success() {
             return Err(format!("sing-box exited with {}", out.status));
         }
-        if self.paths.find_singbox(&saved_path).is_some() {
+        if let Some(saved_exe) = self.paths.find_singbox(&saved_path) {
             self.cached_singbox_found.store(true, Ordering::Release);
+            self.cached_can_use_tun.store(
+                self.elevated || can_use_tun(Some(&saved_exe)),
+                Ordering::Release,
+            );
             self.tray_rev.fetch_add(1, Ordering::AcqRel);
             self.wake_ui();
         }

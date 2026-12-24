@@ -175,8 +175,8 @@ pub fn decrypt_backup(bytes: &[u8], password: &str) -> Result<PersistedState, St
 
 pub fn write_backup_file(path: &Path, state: &PersistedState, password: &str) -> Result<(), String> {
     use std::io::Write;
-    if crate::win::is_reparse_point(path)
-        || path.parent().is_some_and(crate::win::is_reparse_point)
+    if crate::platform::is_reparse_point(path)
+        || path.parent().is_some_and(crate::platform::is_reparse_point)
     {
         return Err("Refusing to write backup through a symbolic link or junction".into());
     }
@@ -198,7 +198,7 @@ pub fn write_backup_file(path: &Path, state: &PersistedState, password: &str) ->
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
-    crate::win::atomic_replace_file(&tmp, path).map_err(|e| {
+    crate::platform::atomic_replace_file(&tmp, path).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Failed to finalize backup file: {e}")
     })

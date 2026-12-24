@@ -6,10 +6,9 @@
 pub mod autostart;
 pub mod firewall;
 pub mod proxy;
-pub mod updater;
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::Ipv4Addr;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -579,94 +578,6 @@ fn security_is_admin_only(path: &Path, ancestor_mode: bool) -> bool {
         let _ = LocalFree(HLOCAL(sd.0));
         safe
     }
-}
-
-/// Checks whether a redirect target host/IP is unsafe (loopback, link-local, RFC1918/ULA,
-/// IPv6 site-local, NAT64 `64:ff9b::/96`, or unspecified).
-pub fn is_unsafe_redirect_host(host: &str) -> bool {
-    let h = host
-        .trim()
-        .trim_matches(['[', ']'])
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if h.is_empty() || h == "localhost" || h.ends_with(".localhost") || h.ends_with(".local") {
-        return true;
-    }
-    if let Ok(ip) = h.parse::<IpAddr>() {
-        return match ip {
-            IpAddr::V4(v4) => {
-                let oct = v4.octets();
-                v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || v4.is_multicast()
-                    || oct[0] == 0
-                    || (oct[0] == 100 && (oct[1] & 0xC0) == 64)
-            }
-            IpAddr::V6(v6) => {
-                if let Some(v4) = v6.to_ipv4_mapped() {
-                    return is_unsafe_redirect_host(&v4.to_string());
-                }
-                let seg = v6.segments();
-                v6.is_loopback()
-                    || v6.is_unspecified()
-                    || v6.is_multicast()
-                    || (seg[0] & 0xfe00) == 0xfc00
-                    || (seg[0] & 0xffc0) == 0xfe80
-                    || (seg[0] & 0xffc0) == 0xfec0
-                    || (seg[0] == 0x0064
-                        && seg[1] == 0xff9b
-                        && seg[2] == 0
-                        && seg[3] == 0
-                        && seg[4] == 0
-                        && seg[5] == 0)
-            }
-        };
-    }
-    false
-}
-
-/// Builds a `reqwest::redirect::Policy` blocking HTTPS->HTTP downgrades, SSRF to loopback/LAN/
-/// link-local addresses, and excessive redirect hops. When `github_only` is true, permits ONLY
-/// HTTPS redirects to `github.com` and `*.githubusercontent.com`.
-pub fn safe_redirect_policy(github_only: bool) -> reqwest::redirect::Policy {
-    reqwest::redirect::Policy::custom(move |attempt| {
-        if attempt.previous().len() >= 5 {
-            return attempt.error("Too many HTTP redirects");
-        }
-        let next = attempt.url();
-        let next_scheme = next.scheme();
-        if next_scheme != "https" && next_scheme != "http" {
-            return attempt.error("Refusing redirect to non-HTTP(S) scheme");
-        }
-        if github_only && next_scheme != "https" {
-            return attempt.error("Refusing non-HTTPS update redirect");
-        }
-        if attempt.previous().iter().any(|prev| prev.scheme() == "https") && next_scheme != "https"
-        {
-            return attempt.error("Refusing HTTPS-to-HTTP redirect downgrade");
-        }
-        let Some(host) = next.host_str() else {
-            return attempt.error("Refusing redirect without host");
-        };
-        if is_unsafe_redirect_host(host) {
-            return attempt.error("Refusing redirect to local/private network address");
-        }
-        if github_only {
-            let hl = host.to_ascii_lowercase();
-            let ok = hl == "github.com"
-                || hl == "api.github.com"
-                || hl == "objects.githubusercontent.com"
-                || hl == "release-assets.githubusercontent.com"
-                || hl.ends_with(".githubusercontent.com");
-            if !ok {
-                return attempt.error("Refusing update redirect to untrusted host");
-            }
-        }
-        attempt.follow()
-    })
 }
 
 /// Native Win32 kernel-Mutex single-instance guard (zero Named Pipe squatting / zero
@@ -1262,12 +1173,6 @@ pub fn show_fatal_error_dialog(title: &str, message: &str) {
     }
 }
 
-/// Shared timeout helper for safe external HTTP clients.
-#[allow(dead_code)]
-pub fn default_http_timeout() -> Duration {
-    Duration::from_secs(30)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1291,23 +1196,6 @@ mod tests {
         let q = ps_quote(tricky);
         assert!(!q.contains('\u{2019}'));
         assert!(q.contains("[char]0x2019"));
-    }
-
-    #[test]
-    fn unsafe_redirect_host_blocks_loopback_private_and_link_local() {
-        assert!(is_unsafe_redirect_host("localhost"));
-        assert!(is_unsafe_redirect_host("localhost."));
-        assert!(is_unsafe_redirect_host("foo.localhost."));
-        assert!(is_unsafe_redirect_host("127.0.0.1"));
-        assert!(is_unsafe_redirect_host("169.254.169.254"));
-        assert!(is_unsafe_redirect_host("192.168.1.1"));
-        assert!(is_unsafe_redirect_host("10.0.0.1"));
-        assert!(is_unsafe_redirect_host("::1"));
-        assert!(is_unsafe_redirect_host("::ffff:127.0.0.1"));
-        assert!(is_unsafe_redirect_host("fec0::1"));
-        assert!(is_unsafe_redirect_host("64:ff9b::127.0.0.1"));
-        assert!(!is_unsafe_redirect_host("github.com"));
-        assert!(!is_unsafe_redirect_host("1.1.1.1"));
     }
 
     #[test]

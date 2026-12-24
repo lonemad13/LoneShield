@@ -2,10 +2,11 @@
 //! Hardened against URL traversal, untrusted redirects, Unicode PowerShell injection,
 //! and elevated TOCTOU staging races, with full download cancellation support.
 
-use crate::win::{
-    ensure_admin_only_dir, hidden_command, is_elevated, is_reparse_point, plain_path,
-    powershell_exe, program_data_dir, safe_redirect_policy,
+use crate::platform::{
+    ensure_admin_only_dir, is_elevated, is_reparse_point, safe_redirect_policy,
 };
+#[cfg(windows)]
+use crate::platform::{hidden_command, plain_path, powershell_exe, program_data_dir};
 use futures_util::StreamExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -208,11 +209,30 @@ pub async fn check_latest_release(client: &reqwest::Client) -> Result<UpdateInfo
         .trim_start_matches(['v', 'V'])
         .to_string();
 
-    // Pair the installer asset strictly with its exact `<installer_name>.sha256` sibling!
+    // Pair the platform-appropriate installer asset strictly with its exact `<name>.sha256` sibling!
+    #[cfg(windows)]
     let installer_asset = rel
         .assets
         .iter()
         .find(|a| a.name.ends_with("_x64-setup.exe"));
+    #[cfg(target_os = "linux")]
+    let installer_asset = if std::env::var_os("APPIMAGE").is_some() {
+        rel.assets
+            .iter()
+            .find(|a| a.name.ends_with("_x86_64.AppImage"))
+            .or_else(|| rel.assets.iter().find(|a| a.name.ends_with("_amd64.deb")))
+    } else {
+        rel.assets
+            .iter()
+            .find(|a| a.name.ends_with("_amd64.deb"))
+            .or_else(|| {
+                rel.assets
+                    .iter()
+                    .find(|a| a.name.ends_with("_x86_64.AppImage"))
+            })
+    };
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let installer_asset: Option<&GhAsset> = None;
     let installer_url = installer_asset.map(|a| a.browser_download_url.clone());
     let sha256_url = installer_asset.and_then(|inst| {
         let expected_sum_name = format!("{}.sha256", inst.name);
@@ -234,18 +254,32 @@ pub async fn check_latest_release(client: &reqwest::Client) -> Result<UpdateInfo
     })
 }
 
-/// Returns the admin-protected staging directory for update installers (`<ProgramData>\LoneShield\updates`
-/// when elevated, eliminating Medium-integrity TOCTOU races in `%TEMP%`).
+/// Returns the protected staging directory for update packages.
 pub fn secure_update_staging_dir() -> Result<PathBuf, String> {
-    if is_elevated() {
-        let root = program_data_dir().join(crate::state::APP_FOLDER_NAME);
+    #[cfg(windows)]
+    {
+        if is_elevated() {
+            let root = program_data_dir().join(crate::state::APP_FOLDER_NAME);
+            ensure_admin_only_dir(&root)?;
+            let dir = root.join("updates");
+            ensure_admin_only_dir(&dir)?;
+            Ok(dir)
+        } else {
+            let dir = std::env::temp_dir().join("LoneShield-Update");
+            std::fs::create_dir_all(&dir).map_err(|e| format!("Temp dir error: {e}"))?;
+            Ok(dir)
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let root = if is_elevated() {
+            PathBuf::from("/var/lib/loneshield")
+        } else {
+            crate::platform::user_config_base().join("loneshield")
+        };
         ensure_admin_only_dir(&root)?;
         let dir = root.join("updates");
         ensure_admin_only_dir(&dir)?;
-        Ok(dir)
-    } else {
-        let dir = std::env::temp_dir().join("LoneShield-Update");
-        std::fs::create_dir_all(&dir).map_err(|e| format!("Temp dir error: {e}"))?;
         Ok(dir)
     }
 }
@@ -337,15 +371,22 @@ pub async fn download_and_verify_installer(
     }
 
     let update_dir = secure_update_staging_dir()?;
+    let ext = if inst_filename.ends_with(".AppImage") {
+        "AppImage"
+    } else if inst_filename.ends_with(".deb") {
+        "deb"
+    } else {
+        "exe"
+    };
     let installer_path =
-        update_dir.join(format!("LoneShield-setup-{}.exe", crate::state::new_id()));
+        update_dir.join(format!("LoneShield-setup-{}.{ext}", crate::state::new_id()));
     if is_reparse_point(&installer_path) {
         return Err("Refusing to write update installer through reparse point".into());
     }
     let mut cleanup_guard = StagingFileGuard(Some(installer_path.clone()));
 
     let mut hasher = Sha256::new();
-    let mut header_magic = Vec::with_capacity(2);
+    let mut header_magic = Vec::with_capacity(8);
     let mut total_written = 0usize;
     let mut file = tokio::fs::File::create(&installer_path)
         .await
@@ -371,8 +412,8 @@ pub async fn download_and_verify_installer(
             if total_written > MAX_INSTALLER_BYTES {
                 return Err("Installer download exceeded 200 MB limit".into());
             }
-            if header_magic.len() < 2 {
-                let need = 2 - header_magic.len();
+            if header_magic.len() < 8 {
+                let need = 8 - header_magic.len();
                 header_magic.extend_from_slice(&bytes[..need.min(bytes.len())]);
             }
             hasher.update(&bytes);
@@ -397,8 +438,14 @@ pub async fn download_and_verify_installer(
         return Err("Update cancelled".into());
     }
 
-    if total_written < MIN_INSTALLER_BYTES || header_magic.as_slice() != b"MZ" {
-        return Err("Downloaded file is not a valid Windows executable".into());
+    let valid_magic = match ext {
+        "exe" => header_magic.starts_with(b"MZ"),
+        "AppImage" => header_magic.starts_with(b"\x7fELF"),
+        "deb" => header_magic.starts_with(b"!<arch>\n"),
+        _ => false,
+    };
+    if total_written < MIN_INSTALLER_BYTES || !valid_magic {
+        return Err("Downloaded file is not a valid installer package".into());
     }
 
     let actual = hex::encode(hasher.finalize());
@@ -410,14 +457,13 @@ pub async fn download_and_verify_installer(
     Ok((installer_path, expected_sha256))
 }
 
-/// Re-verifies SHA-256 inside the admin-protected staging directory right before launching the
-/// NSIS installer silently in place. Passes all dynamic paths and arguments via environment
-/// variables and uses `-LiteralPath` everywhere to eliminate PowerShell injection and bracket/quote bugs.
+/// Re-verifies SHA-256 and installs/launches the verified update package.
+#[cfg(windows)]
 pub fn launch_installer(installer_path: &Path, expected_sha256: &str) -> Result<(), String> {
     if is_reparse_point(installer_path) {
         return Err("Refusing to launch installer through reparse point".into());
     }
-    if is_elevated() && !crate::win::is_path_admin_protected(installer_path) {
+    if is_elevated() && !crate::platform::is_path_admin_protected(installer_path) {
         return Err("Refusing to launch elevated installer from a user-writable directory".into());
     }
     let exe = std::env::current_exe().map_err(|e| format!("Cannot resolve current exe: {e}"))?;
@@ -459,6 +505,93 @@ pub fn launch_installer(installer_path: &Path, expected_sha256: &str) -> Result<
         .spawn()
         .map_err(|e| format!("Failed to start updater process: {e}"))?;
     Ok(())
+}
+
+/// Re-verifies SHA-256 and installs the verified Linux `.AppImage` or `.deb` package.
+#[cfg(target_os = "linux")]
+pub fn launch_installer(installer_path: &Path, expected_sha256: &str) -> Result<(), String> {
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+
+    if is_reparse_point(installer_path) {
+        return Err("Refusing to launch installer through symlink".into());
+    }
+    if is_elevated() && !crate::platform::is_path_admin_protected(installer_path) {
+        return Err("Refusing to launch elevated installer from a user-writable directory".into());
+    }
+
+    // Re-verify SHA-256 directly before executing/replacing.
+    let mut f = std::fs::File::open(installer_path)
+        .map_err(|e| format!("Failed to open staged update: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16384];
+    loop {
+        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    drop(f);
+    let actual = hex::encode(hasher.finalize());
+    if actual != expected_sha256.to_ascii_lowercase() {
+        let _ = std::fs::remove_file(installer_path);
+        return Err("SHA-256 checksum mismatch right before install".into());
+    }
+
+    let ext = installer_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("");
+    if ext == "AppImage" {
+        std::fs::set_permissions(installer_path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| format!("Failed to chmod AppImage: {e}"))?;
+        if let Some(target_appimage) = std::env::var_os("APPIMAGE").map(PathBuf::from) {
+            if is_reparse_point(&target_appimage) {
+                return Err("Refusing to overwrite symlink AppImage target".into());
+            }
+            let tmp_dest = target_appimage.with_extension("AppImage.new");
+            std::fs::copy(installer_path, &tmp_dest)
+                .map_err(|e| format!("Failed to stage AppImage copy: {e}"))?;
+            std::fs::set_permissions(&tmp_dest, std::fs::Permissions::from_mode(0o755))
+                .map_err(|e| format!("Failed to chmod staged AppImage: {e}"))?;
+            std::fs::rename(&tmp_dest, &target_appimage)
+                .map_err(|e| format!("Failed to replace AppImage: {e}"))?;
+            let _ = std::fs::remove_file(installer_path);
+            std::process::Command::new(&target_appimage)
+                .spawn()
+                .map_err(|e| format!("Failed to relaunch updated AppImage: {e}"))?;
+            return Ok(());
+        }
+        std::process::Command::new(installer_path)
+            .spawn()
+            .map_err(|e| format!("Failed to launch updated AppImage: {e}"))?;
+        return Ok(());
+    }
+
+    if ext == "deb" {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/loneshield"));
+        let inst_str = installer_path.to_string_lossy().to_string();
+        let exe_str = exe.to_string_lossy().to_string();
+        let script = r#"
+sleep 0.5
+if [ "$(id -u)" -eq 0 ]; then
+  dpkg -i "$LONESHIELD_INST_PATH" && rm -f "$LONESHIELD_INST_PATH" && nohup "$LONESHIELD_APP_EXE" >/dev/null 2>&1 &
+elif command -v pkexec >/dev/null 2>&1; then
+  pkexec dpkg -i "$LONESHIELD_INST_PATH" && rm -f "$LONESHIELD_INST_PATH" && nohup "$LONESHIELD_APP_EXE" >/dev/null 2>&1 &
+fi
+"#;
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .env("LONESHIELD_INST_PATH", &inst_str)
+            .env("LONESHIELD_APP_EXE", &exe_str)
+            .spawn()
+            .map_err(|e| format!("Failed to launch .deb updater: {e}"))?;
+        return Ok(());
+    }
+
+    Err(format!("Unsupported Linux update package: {}", installer_path.display()))
 }
 
 #[cfg(test)]

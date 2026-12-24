@@ -1690,6 +1690,7 @@ dependencies = [
  "cpui-test",
  "futures-util",
  "hex",
+ "libc",
  "percent-encoding",
  "qrcode",
  "rand 0.8.8",

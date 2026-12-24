@@ -9,34 +9,56 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  version:
+    name: Validate Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      prerelease: ${{ steps.check.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify Cargo.toml version matches tag and prevent overwriting live releases
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          v="$(sed -n 's/^version[[:space:]]*=[[:space:]]*"\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ -z "$v" ]]; then
+            echo "Could not find version in Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag="${GITHUB_REF#refs/tags/v}"
+            if [[ "$tag" != "$v" ]]; then
+              echo "Tag v${tag} does not match Cargo.toml version ${v}" >&2
+              exit 1
+            fi
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            if gh release view "v${v}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+              echo "Refusing to overwrite existing published release v${v} via workflow_dispatch. Bump Cargo.toml version first." >&2
+              exit 1
+            fi
+          fi
+          echo "version=${v}" >> "${GITHUB_OUTPUT}"
+          if [[ "$v" == *-* ]]; then
+            echo "prerelease=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "prerelease=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+  build-windows:
+    name: Build Windows x64 Installer
+    needs: version
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
-      - name: Verify Cargo.toml version matches tag and prevent overwriting live releases
-        id: version
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $v = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          if (-not $v) { throw "Could not find version in Cargo.toml" }
-          $ref = $env:GITHUB_REF
-          if ($ref -like "refs/tags/v*") {
-            $tag = $ref.Substring("refs/tags/v".Length)
-            if ($tag -ne $v) { throw "Tag v$tag does not match Cargo.toml version $v" }
-          } elseif ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
-            gh release view "v$v" --repo "${{ github.repository }}" 2>$null
-            if ($LASTEXITCODE -eq 0) {
-              throw "Refusing to overwrite existing published release v$v via workflow_dispatch. Bump Cargo.toml version first."
-            }
-          }
-          "version=$v" >> $env:GITHUB_OUTPUT
-          $isPre = if ($v -match '-') { 'true' } else { 'false' }
-          "prerelease=$isPre" >> $env:GITHUB_OUTPUT
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
 
       - name: Run unit and UI tests
         run: cargo test --release --locked
@@ -44,7 +66,7 @@ jobs:
       - name: Build release executable
         run: cargo build --release --locked
 
-      - name: Fetch sing-box core
+      - name: Fetch sing-box core (Windows)
         shell: pwsh
         run: ./scripts/fetch-singbox.ps1 -Dest dist/bin
 
@@ -54,21 +76,100 @@ jobs:
           if (-not (Test-Path "C:\Program Files (x86)\NSIS\makensis.exe")) {
             choco install nsis --version=3.10 -y --no-progress
           }
-          $ver = "${{ steps.version.outputs.version }}"
+          $ver = "${{ needs.version.outputs.version }}"
           $viVer = ($ver -split '-')[0]
           & "C:\Program Files (x86)\NSIS\makensis.exe" "/DVERSION=$ver" "/DVI_VERSION=$viVer" installer/loneshield.nsi
           $setup = "dist/LoneShield_${ver}_x64-setup.exe"
           $hash = (Get-FileHash -Algorithm SHA256 -Path $setup).Hash.ToLowerInvariant()
           "$hash  LoneShield_${ver}_x64-setup.exe" | Set-Content -Encoding ascii "$setup.sha256"
 
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-windows
+          path: |
+            dist/LoneShield_${{ needs.version.outputs.version }}_x64-setup.exe
+            dist/LoneShield_${{ needs.version.outputs.version }}_x64-setup.exe.sha256
+          if-no-files-found: error
+
+  build-linux:
+    name: Build Linux x64 Packages (.deb / .AppImage / .tar.gz)
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Install Linux UI & Packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libfontconfig1-dev \
+            libx11-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            dpkg-dev \
+            file
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: clippy
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Run Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Run unit and UI tests
+        run: cargo test --release --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Fetch sing-box core (Linux)
+        run: bash scripts/fetch-singbox.sh 1.14.8 dist/bin
+
+      - name: Build Linux packages (.deb, .AppImage, .tar.gz) and SHA-256 checksums
+        run: bash scripts/build-linux-packages.sh "${{ needs.version.outputs.version }}" target/release/loneshield dist/bin/sing-box dist
+
+      - name: Upload Linux release assets
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux
+          path: |
+            dist/LoneShield_${{ needs.version.outputs.version }}_amd64.deb
+            dist/LoneShield_${{ needs.version.outputs.version }}_amd64.deb.sha256
+            dist/LoneShield_${{ needs.version.outputs.version }}_x86_64.AppImage
+            dist/LoneShield_${{ needs.version.outputs.version }}_x86_64.AppImage.sha256
+            dist/LoneShield_${{ needs.version.outputs.version }}_linux-x86_64.tar.gz
+            dist/LoneShield_${{ needs.version.outputs.version }}_linux-x86_64.tar.gz.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish Unified GitHub Release
+    needs: [version, build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@fa0a91b85d4f404e444e00e005971372dc801d16 # v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: List release assets
+        run: ls -lh release-assets/
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
-          tag_name: v${{ steps.version.outputs.version }}
-          name: LoneShield v${{ steps.version.outputs.version }}
-          prerelease: ${{ steps.version.outputs.prerelease == 'true' }}
+          tag_name: v${{ needs.version.outputs.version }}
+          name: LoneShield v${{ needs.version.outputs.version }}
+          prerelease: ${{ needs.version.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: |
-            dist/LoneShield_${{ steps.version.outputs.version }}_x64-setup.exe
-            dist/LoneShield_${{ steps.version.outputs.version }}_x64-setup.exe.sha256
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_x64-setup.exe
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_x64-setup.exe.sha256
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_amd64.deb
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_amd64.deb.sha256
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_x86_64.AppImage
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_x86_64.AppImage.sha256
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_linux-x86_64.tar.gz
+            release-assets/LoneShield_${{ needs.version.outputs.version }}_linux-x86_64.tar.gz.sha256
           fail_on_unmatched_files: true

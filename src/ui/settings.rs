@@ -171,8 +171,8 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
 
                             let mut autostart = snap.persisted.settings.autostart;
                             setting_row(ui, t!("settings-autostart").to_string(), None, |ui| {
-                                let sw = ui.switch(&mut autostart, "").disabled(!snap.elevated);
-                                let resp = if !snap.elevated {
+                                let sw = ui.switch(&mut autostart, "").disabled(!snap.can_autostart);
+                                let resp = if !snap.can_autostart {
                                     sw.tooltip(t!("settings-admin-required"))
                                 } else {
                                     sw
@@ -347,8 +347,8 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
 
                             let mut ks = snap.persisted.settings.kill_switch;
                             setting_row(ui, t!("settings-kill-switch").to_string(), None, |ui| {
-                                let sw = ui.switch(&mut ks, "").disabled(!snap.elevated);
-                                let resp = if !snap.elevated {
+                                let sw = ui.switch(&mut ks, "").disabled(!snap.can_kill_switch);
+                                let resp = if !snap.can_kill_switch {
                                     sw.tooltip(t!("settings-admin-required"))
                                 } else {
                                     sw
@@ -844,7 +844,7 @@ pub fn render_settings(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnaps
                             }
 
                             hairline(ui);
-                            if snap.elevated {
+                            if snap.can_use_tun {
                                 let elev = t!("settings-elevation-ok").to_string();
                                 let txt = ui.text(&elev).text_sm().muted();
                                 if rtl {

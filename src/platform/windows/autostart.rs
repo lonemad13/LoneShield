@@ -1,7 +1,7 @@
 //! Windows elevated startup scheduled task (with admin-ACL enforcement and env-var parameter
 //! passing) and visible application enumeration (for Gaming mode & Split Tunneling).
 
-use crate::win::{is_path_admin_protected, plain_path, run_ps_with_env};
+use crate::platform::{is_path_admin_protected, plain_path, run_ps_with_env, RunningApp};
 use std::collections::BTreeMap;
 use std::path::Path;
 use windows::core::PWSTR;
@@ -15,14 +15,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const TASK_NAME: &str = "LoneShield-Autostart";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RunningApp {
-    pub exe: String,
-    pub title: String,
-}
-
 pub fn set_autostart(enabled: bool, exe_path: &Path) -> Result<(), String> {
-    if !crate::win::is_elevated() {
+    if !crate::platform::is_elevated() {
         return Err("Administrator privileges are required to change Windows autostart".into());
     }
     if enabled {

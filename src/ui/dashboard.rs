@@ -84,7 +84,7 @@ fn render_prerequisites(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppSnap
     let needs_server = snap.persisted.servers.is_empty();
     let needs_datasets = settings.routing_mode == RoutingMode::Smart && !snap.datasets.ready;
     let needs_singbox = !snap.singbox_found;
-    let needs_admin = settings.tunnel_mode.uses_tun() && !snap.elevated;
+    let needs_admin = settings.tunnel_mode.uses_tun() && !snap.can_use_tun;
 
     if !(needs_server || needs_datasets || needs_singbox || needs_admin) {
         return;
@@ -751,8 +751,8 @@ fn render_connection_stage(ui: &mut Ui<'_>, app: &mut LoneShieldApp, snap: &AppS
                             .gap(6)
                             .children(|ui| {
                                 let mut draw_sw = |ui: &mut Ui<'_>| {
-                                    let sw = ui.switch(&mut ks, "").disabled(!snap.elevated);
-                                    let resp = if !snap.elevated {
+                                    let sw = ui.switch(&mut ks, "").disabled(!snap.can_kill_switch);
+                                    let resp = if !snap.can_kill_switch {
                                         sw.tooltip(t!("settings-admin-required"))
                                     } else {
                                         sw

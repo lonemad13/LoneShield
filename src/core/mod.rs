@@ -20,9 +20,9 @@ use crate::state::{
     new_id, now_ms, AppPaths, AppSettings, RoutingMode, RoutingRule, ServerNode, TunnelMode,
     AUTO_DNS, FALLBACK_DIRECT_DNS,
 };
-use crate::win::{
-    firewall, is_elevated, is_singbox_pid, kill_pid, proxy, remove_tun_routes,
-    resolve_physical_dns, CREATE_NO_WINDOW,
+use crate::platform::{
+    can_use_kill_switch, can_use_tun, configure_tokio_command, firewall, is_elevated,
+    is_singbox_pid, kill_pid, proxy, remove_tun_routes, resolve_physical_dns, singbox_binary_name,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -314,7 +314,7 @@ pub async fn cleanup_network_standalone(paths: &AppPaths) {
     let _ = std::fs::remove_file(paths.config_file());
 
     let ks_file = paths.killswitch_file();
-    if is_elevated() && firewall::is_active(&ks_file) {
+    if can_use_kill_switch() && firewall::is_active(&ks_file) {
         let _ = tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_file)).await;
     }
 
@@ -322,7 +322,7 @@ pub async fn cleanup_network_standalone(paths: &AppPaths) {
     let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_file)).await;
 
     let lan_file = paths.lan_firewall_file();
-    if lan_file.exists() && is_elevated() {
+    if lan_file.exists() && can_use_kill_switch() {
         let _ = tokio::task::spawn_blocking(move || firewall::remove_lan_rules(&lan_file)).await;
     }
 
@@ -427,7 +427,7 @@ impl CoreSupervisor {
             let _ = std::fs::remove_file(paths.config_file());
         }
 
-        let elevated = is_elevated();
+        let can_fw = can_use_kill_switch();
 
         let ks_file = paths.killswitch_file();
         let ks_active = {
@@ -437,7 +437,7 @@ impl CoreSupervisor {
                 .unwrap_or(false)
         };
         if ks_active {
-            if elevated {
+            if can_fw {
                 let ks_clone = ks_file.clone();
                 let res =
                     tokio::task::spawn_blocking(move || firewall::disable_kill_switch(&ks_clone))
@@ -446,7 +446,7 @@ impl CoreSupervisor {
                 match res {
                     Ok(()) => logbook.push_system(
                         "info",
-                        "Restored Windows Firewall defaults from previous session",
+                        "Restored system firewall defaults from previous session",
                     ),
                     Err(e) => logbook.push_system(
                         "error",
@@ -456,7 +456,7 @@ impl CoreSupervisor {
             } else {
                 logbook.push_system(
                     "error",
-                    "Kill Switch marker detected from previous session — run as Administrator to unlock Windows Firewall.",
+                    "Kill Switch marker detected from previous session — elevated privileges are required to unlock the firewall.",
                 );
             }
         }
@@ -468,7 +468,7 @@ impl CoreSupervisor {
             .unwrap_or_else(|e| Err(e.to_string()))
         {
             Ok(()) if had_sp_file => {
-                logbook.push_system("info", "Restored Windows system proxy settings");
+                logbook.push_system("info", "Restored system proxy settings");
             }
             Ok(()) => {}
             Err(e) => {
@@ -478,7 +478,7 @@ impl CoreSupervisor {
 
         let lan_file = paths.lan_firewall_file();
         if lan_file.exists() {
-            if elevated {
+            if can_fw {
                 let lan_clone = lan_file.clone();
                 match tokio::task::spawn_blocking(move || firewall::remove_lan_rules(&lan_clone))
                     .await
@@ -495,7 +495,7 @@ impl CoreSupervisor {
             } else {
                 logbook.push_system(
                     "info",
-                    "Stale LAN firewall marker present; administrator rights needed to remove rule.",
+                    "Stale LAN firewall marker present; elevated privileges needed to remove rule.",
                 );
             }
         }
@@ -634,19 +634,26 @@ impl CoreSupervisor {
             }};
         }
 
-        // Step 1 (Pre-flight): Validate elevation, sing-box binary, datasets, DNS, and config
+        // Step 1 (Pre-flight): Validate sing-box binary, TUN privileges, datasets, DNS, and config
         // BEFORE stopping any currently running tunnel!
-        if uses_tun && !is_elevated() {
+        let bin_name = singbox_binary_name();
+        let Some(singbox_exe) = paths.find_singbox(&settings.singbox_path) else {
+            fail_preflight!(format!(
+                "{bin_name} was not found. Install the full LoneShield package or set the sing-box path in Settings."
+            ));
+        };
+
+        if uses_tun && !can_use_tun(Some(&singbox_exe)) {
+            #[cfg(windows)]
             fail_preflight!(
                 "Administrator rights are required for VPN/Gaming TUN mode. Run LoneShield as administrator or switch to Proxy mode."
             );
+            #[cfg(not(windows))]
+            fail_preflight!(format!(
+                "VPN/Gaming TUN mode requires CAP_NET_ADMIN on sing-box or root privileges. Install the .deb package, run `sudo setcap cap_net_admin,cap_net_raw,cap_net_bind_service=+ep {}`, or switch to Proxy mode.",
+                singbox_exe.display()
+            ));
         }
-
-        let Some(singbox_exe) = paths.find_singbox(&settings.singbox_path) else {
-            fail_preflight!(
-                "sing-box.exe was not found. Install the full LoneShield package or set the sing-box path in Settings."
-            );
-        };
 
         let resolved_ds = if settings.routing_mode == RoutingMode::Smart {
             match datasets.resolve() {
@@ -735,8 +742,8 @@ impl CoreSupervisor {
             check_cmd
                 .args(["check", "-c"])
                 .arg(&staging_cfg_path)
-                .creation_flags(CREATE_NO_WINDOW)
                 .kill_on_drop(true);
+            configure_tokio_command(&mut check_cmd);
             let check_out = tokio::select! {
                 biased;
                 _ = cancel_rx.changed() => {
@@ -758,7 +765,7 @@ impl CoreSupervisor {
                 }
                 Ok(Err(e)) => {
                     let _ = std::fs::remove_file(&staging_cfg_path);
-                    fail_preflight!(format!("Cannot execute sing-box.exe: {e}"));
+                    fail_preflight!(format!("Cannot execute {bin_name}: {e}"));
                 }
                 Err(_) => {
                     let _ = std::fs::remove_file(&staging_cfg_path);
@@ -780,7 +787,7 @@ impl CoreSupervisor {
         if had_live_tunnel {
             self.stop_running_inner(paths, logbook, !keep_kill_switch)
                 .await;
-        } else if !keep_kill_switch && is_elevated() {
+        } else if !keep_kill_switch && can_use_kill_switch() {
             let ks_check = paths.killswitch_file();
             let ks_active = tokio::task::spawn_blocking(move || firewall::is_active(&ks_check))
                 .await
@@ -856,8 +863,8 @@ impl CoreSupervisor {
             .env("GOMEMLIMIT", "48MiB")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
             .kill_on_drop(true);
+        configure_tokio_command(&mut cmd);
 
         let mut child = match cmd.spawn() {
             Ok(c) => c,
@@ -1006,11 +1013,11 @@ impl CoreSupervisor {
         on_notify();
 
         let need_ks = settings.kill_switch && uses_tun;
-        let need_lan_fw = settings.lan_share && is_elevated();
-        if settings.lan_share && !is_elevated() {
+        let need_lan_fw = settings.lan_share && can_use_kill_switch();
+        if settings.lan_share && !can_use_kill_switch() {
             logbook.push_system(
                 "info",
-                "LAN sharing active without admin rights; allow port manually in Windows Firewall if devices cannot connect.",
+                "LAN sharing active without firewall privileges; allow the LAN port manually in your firewall if devices cannot connect.",
             );
         }
         let app_exe_opt = if need_ks {
@@ -1081,7 +1088,8 @@ impl CoreSupervisor {
                     let _ = tokio::task::spawn_blocking(move || proxy::restore_system_proxy(&sp_undo))
                         .await;
                 }
-                if (matches!(lan_res, Ok(true)) || paths.lan_firewall_file().exists()) && is_elevated()
+                if (matches!(lan_res, Ok(true)) || paths.lan_firewall_file().exists())
+                    && can_use_kill_switch()
                 {
                     let _fw = self.firewall_lock.lock().await;
                     let lan_undo = paths.lan_firewall_file();
@@ -1456,7 +1464,7 @@ impl CoreSupervisor {
         };
 
         let fw_task = async {
-            if !is_elevated() {
+            if !can_use_kill_switch() {
                 return;
             }
             let _fw = self.firewall_lock.lock().await;
