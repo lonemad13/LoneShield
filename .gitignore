@@ -3,3 +3,9 @@
 *.log
 *.new.png
 *.diff.png
+*.jks
+*.keystore
+android/.gradle/
+android/local.properties
+android/**/build/
+android/app/libs/*.aar

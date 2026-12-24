@@ -71,3 +71,35 @@ jobs:
           name: loneshield-linux-x64
           path: target/release/loneshield
           if-no-files-found: error
+
+  build-and-test-android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: true
+
+      - name: Cache compiled libbox.aar (sing-box 1.14.8 low-memory)
+        id: libbox-cache
+        uses: actions/cache@v4
+        with:
+          path: android/app/libs/libbox.aar
+          key: libbox-android-1.14.8-lowmem-v1-${{ hashFiles('scripts/build-libbox-android.sh') }}
+
+      - name: Build lean libbox.aar
+        if: steps.libbox-cache.outputs.cache-hit != 'true'
+        run: bash scripts/build-libbox-android.sh 1.14.8 android/app/libs/libbox.aar
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.11.1
+
+      - name: Run Android unit tests and build debug APKs
+        run: gradle -p android testDebugUnitTest assembleDebug --stacktrace

@@ -5,8 +5,8 @@
 <h1>LoneShield</h1>
 
 <p>
-  <strong>Fast, lightweight, native Windows &amp; Linux proxy manager built on sing-box with smart Iran routing.</strong><br/>
-  مدیر هوشمند، سریع و سبک پروکسی برای ویندوز و لینوکس با مسیریابی خودکار ایران و رابط دوزبانه فارسی/انگلیسی
+  <strong>Fast, lightweight, native Windows, Linux &amp; Android proxy manager built on sing-box with smart Iran routing.</strong><br/>
+  مدیر هوشمند، سریع و سبک پروکسی برای ویندوز، لینوکس و اندروید با مسیریابی خودکار ایران و رابط دوزبانه فارسی/انگلیسی
 </p>
 
 <p>
@@ -15,7 +15,8 @@
   </a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0ea5e9?style=for-the-badge&logo=windows" alt="Windows x64" />
   <img src="https://img.shields.io/badge/Linux-x86__64%20(.deb%20%7C%20AppImage)-10b981?style=for-the-badge&logo=linux" alt="Linux x64" />
-  <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20sing--box-f97316?style=for-the-badge&logo=rust" alt="Rust + sing-box" />
+  <img src="https://img.shields.io/badge/Android-7.0%2B%20APK-3ddc84?style=for-the-badge&logo=android" alt="Android APK" />
+  <img src="https://img.shields.io/badge/Built%20with-Rust%20%2B%20Kotlin%20%2B%20sing--box-f97316?style=for-the-badge" alt="Rust + Kotlin + sing-box" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-22c55e?style=for-the-badge" alt="MIT License" />
   </a>
@@ -58,7 +59,7 @@
 
 ## Overview
 
-**LoneShield** is a native desktop proxy client for **Windows** and **Linux** written in Rust (no Electron or WebView) powered by `sing-box`. It connects in under a second, uses minimal RAM and CPU, and routes Iranian sites and apps directly while sending international traffic through your selected proxy.
+**LoneShield** is a native proxy client for **Windows**, **Linux**, and **Android** powered by `sing-box 1.14.8`. It connects in under a second, uses minimal RAM and battery, and routes Iranian sites and apps directly while sending international traffic through your selected proxy.
 
 ### Download & Install
 
@@ -84,6 +85,11 @@ All installers bundle `sing-box` automatically and include a `.sha256` checksum 
   tar -xzf LoneShield_1.0.0_linux-x86_64.tar.gz
   cd LoneShield-1.0.0-linux-x86_64 && ./install.sh
   ```
+
+#### Android (7.0+)
+- **Recommended (most modern phones):** Download **`LoneShield_1.0.0_android-arm64-v8a.apk`**
+- **Universal (arm64 + armv7):** Download **`LoneShield_1.0.0_android-universal.apk`**
+- Built with an isolated `:vpn` service process, `sing-box` `with_low_memory` core + `28 MiB` Go memory cap, screen-off pause/wake, native kernel Per-App Split Tunneling (with automatic Iranian banking & messenger bypass), Camera QR scanner, Quick Settings Tile, and `.lsbackup` compatibility with Windows & Linux!
 
 ### Features
 
@@ -146,7 +152,7 @@ bash scripts/build-linux-packages.sh 1.0.0 target/release/loneshield dist/bin/si
 
 ## فارسی
 
-**LoneShield** یک اپلیکیشن بومی، سبک و سریع مدیریت پروکسی برای **ویندوز و لینوکس** است که با **Rust** و بر پایه هسته **sing-box** ساخته شده است. بدون نیاز به WebView یا مرورگر داخلی اجرا می‌شود، زیر یک ثانیه متصل می‌شود و سایت‌ها و برنامه‌های ایرانی را به‌صورت هوشمند و مستقیم عبور می‌دهد.
+**LoneShield** یک اپلیکیشن بومی، سبک و سریع مدیریت پروکسی برای **ویندوز، لینوکس و اندروید** بر پایه هسته **sing-box** است. زیر یک ثانیه متصل می‌شود، کمترین رم و باتری را مصرف می‌کند و سایت‌ها و برنامه‌های ایرانی را به‌صورت هوشمند و مستقیم عبور می‌دهد.
 
 ### دانلود و نصب
 
@@ -170,6 +176,11 @@ bash scripts/build-linux-packages.sh 1.0.0 target/release/loneshield dist/bin/si
   ```bash
   tar -xzf LoneShield_1.0.0_linux-x86_64.tar.gz && cd LoneShield-1.0.0-linux-x86_64 && ./install.sh
   ```
+
+**اندروید (نسخه ۷ به بالا):**
+- **پیشنهادی (اغلب گوشی‌های جدید):** فایل **`LoneShield_1.0.0_android-arm64-v8a.apk`**
+- **همگانی (همه پردازنده‌ها):** فایل **`LoneShield_1.0.0_android-universal.apk`**
+- مجهز به پردازش مجزای `:vpn` با محدودیت رم ۲۸ مگابایتی (`with_low_memory`)، توقف خودکار در خاموشی صفحه برای حفظ باتری، اسکنر QR دوربین، کاشی تنظیمات سریع، تفکیک اپلیکیشن‌های گوشی و همراه بانک‌های ایرانی، و سازگاری کامل بکاپ `.lsbackup` با ویندوز و لینوکس!
 
 ### امکانات کاربردی
 
