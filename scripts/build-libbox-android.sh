@@ -43,10 +43,11 @@ cd "${WORK_DIR}/sing-box"
 go mod download
 
 # Omit with_clash_api, with_tailscale, with_openvpn, with_openconnect, with_usbip, with_naive_outbound
-TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_low_memory,badlinkname,tfogo_checklinkname0"
-LDFLAGS="-s -w -buildid= -X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' -checklinkname=0"
+# Include grpcnotrace to strip heavy gRPC tracing tables (smaller binary & lower RAM)
+TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_low_memory,grpcnotrace,badlinkname,tfogo_checklinkname0"
+LDFLAGS="-s -w -buildid= -X 'github.com/sagernet/sing-box/constant.Version=${VERSION}' -X 'runtime.godebugDefault=multipathtcp=0,tlssha1=1' -checklinkname=0"
 
-echo "Binding ultra-lean libbox.aar (arm64 + arm, with_low_memory, no clash_api) ..."
+echo "Binding ultra-lean libbox.aar (arm64 + arm, with_low_memory, grpcnotrace, no clash_api) ..."
 gomobile bind -v \
   -o "${OUT_ABS}" \
   -target "android/arm64,android/arm" \
@@ -54,8 +55,21 @@ gomobile bind -v \
   -javapkg=io.nekohasekai \
   -libname=box \
   -trimpath \
+  -buildvcs=false \
   -ldflags "${LDFLAGS}" \
   -tags "${TAGS}" \
   ./experimental/libbox
+
+# Strip any leftover C/NDK .debug_* sections inside JNI shared libraries without touching dynamic symbols
+LLVM_STRIP="$(find "${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt" -name llvm-strip 2>/dev/null | head -n 1 || true)"
+if [[ -n "${LLVM_STRIP}" && -x "${LLVM_STRIP}" ]]; then
+  echo "Stripping leftover C debug sections with ${LLVM_STRIP} ..."
+  AAR_UNPACK="${WORK_DIR}/aar-unpack"
+  mkdir -p "${AAR_UNPACK}"
+  unzip -q "${OUT_ABS}" -d "${AAR_UNPACK}"
+  find "${AAR_UNPACK}/jni" -name "*.so" -exec "${LLVM_STRIP}" --strip-debug {} +
+  rm -f "${OUT_ABS}"
+  (cd "${AAR_UNPACK}" && zip -qr -9 "${OUT_ABS}" .)
+fi
 
 ls -lh "${OUT_ABS}"

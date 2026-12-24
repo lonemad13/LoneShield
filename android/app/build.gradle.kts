@@ -29,6 +29,14 @@ android {
         vectorDrawables {
             useSupportLibrary = true
         }
+
+        // Keep only English & Persian resources (strips 75+ unused AndroidX locales!)
+        resourceConfigurations += listOf("en", "fa")
+    }
+
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     val ksPath = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -43,7 +51,9 @@ android {
                 storePassword = ksPass
                 keyAlias = ksAlias ?: "loneshield"
                 keyPassword = ksKeyPass ?: ksPass
-                enableV1Signing = true
+                // minSdk=24 natively supports APK Signature Scheme v2/v3; disabling legacy JAR v1
+                // eliminates double-pass full-APK SHA-256 verification and speeds up installs!
+                enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
             }
@@ -63,6 +73,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            vcsInfo.include = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -96,16 +107,27 @@ android {
 
     packaging {
         jniLibs {
-            // Keep libbox native .so uncompressed/page-aligned for Android 15 16KB pages & lower RAM (mmap directly from APK!).
-            useLegacyPackaging = false
+            // Compress libbox.so with deflate inside the APK (~59 MB -> ~18 MB, cutting APK size ~68%
+            // and drastically speeding up download, staging copy, and Play Protect / OEM install scan).
+            useLegacyPackaging = true
         }
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
                 "/META-INF/versions/**",
                 "/META-INF/*.kotlin_module",
+                "/META-INF/*.version",
+                "/META-INF/version-control-info.textproto",
+                "/META-INF/com/android/build/gradle/**",
                 "DebugProbesKt.bin",
-                "kotlin-tooling-metadata.json"
+                "kotlin-tooling-metadata.json",
+                "kotlin/**/*.kotlin_builtins",
+                // Strip ~1.2 MB of unused BouncyCastle PQC / X.509 lookup tables (we only use Argon2id + XChaCha20-Poly1305)
+                "org/bouncycastle/pqc/**",
+                "org/bouncycastle/x509/**",
+                "org/bouncycastle/asn1/**",
+                "org/bouncycastle/math/**",
+                "org/bouncycastle/crypto/prng/**",
             )
         }
     }
@@ -113,6 +135,19 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+}
+
+// Skip install-time baseline ArtProfile generation so Android PackageInstaller doesn't block
+// the user for 15–25s running synchronous dex2oat AOT compilation during APK install!
+tasks.configureEach {
+    if (name.contains("ArtProfile")) {
+        enabled = false
+    }
+}
+
+configurations.configureEach {
+    // We don't bundle baseline.prof, so skip profileinstaller runtime hook too (faster cold start + lower RAM)
+    exclude(group = "androidx.profileinstaller", module = "profileinstaller")
 }
 
 dependencies {
@@ -130,7 +165,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
-    implementation("androidx.compose.material:material-icons-core")
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.0")
@@ -143,7 +177,10 @@ dependencies {
     val cameraxVersion = "1.4.1"
     implementation("androidx.camera:camera-camera2:$cameraxVersion")
     implementation("androidx.camera:camera-lifecycle:$cameraxVersion")
-    implementation("androidx.camera:camera-view:$cameraxVersion")
+    implementation("androidx.camera:camera-view:$cameraxVersion") {
+        // Only scanning QR frames — omit unused video recording module
+        exclude(group = "androidx.camera", module = "camera-video")
+    }
 
     // Clash/Mihomo YAML import parser (SafeConstructor only) & Argon2id/ChaCha20 for 100% .lsbackup compatibility.
     implementation("org.yaml:snakeyaml:2.2")

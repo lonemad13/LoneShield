@@ -163,7 +163,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: android/app/libs/libbox.aar
-          key: libbox-android-1.14.8-lowmem-v2-${{ hashFiles('scripts/build-libbox-android.sh') }}
+          key: libbox-android-1.14.8-lowmem-v3-${{ hashFiles('scripts/build-libbox-android.sh') }}
 
       - name: Build lean libbox.aar
         if: steps.libbox-cache.outputs.cache-hit != 'true'
